@@ -1,0 +1,12 @@
+A local `const` timeout promise awaited without `Promise.race` still fires.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const expiresAt = new Date(Date.now() + 60_000);
+  const timeout = new Promise((resolve) => setTimeout(resolve, 5_000));
+  await timeout;
+  if (stamp() < 0 || !expiresAt) throw new Error("unexpected");

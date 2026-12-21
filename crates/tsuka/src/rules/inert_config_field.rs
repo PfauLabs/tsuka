@@ -62,7 +62,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let Some(&cfg) = types_by_key.get(cfg_key) else {
             continue;
         };
-        if index.is_public(&cfg.key) || index.read_whole(&cfg.key) || has_unsafe_keys_use(index, &cfg.key) {
+        if index.is_public(&cfg.key) || index.read_whole_in_prod(&cfg.key) || has_unsafe_keys_use(index, &cfg.key) {
             continue;
         }
         let sites = load_sites.get(cfg_key).map(Vec::as_slice);
@@ -82,7 +82,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                     }
                 }
             }
-            if !read_in_prod {
+            if !read_in_prod && !index.field_read_structurally_in_prod(&field.key) {
                 findings.push(report(cfg, field, sites, test_reads));
             }
         }
@@ -124,5 +124,5 @@ fn report(cfg: &ConfigType, field: &ConfigField, sites: Option<&[&Location]>, te
 }
 
 fn has_unsafe_keys_use(index: &Index<'_>, key: &SymbolKey) -> bool {
-    index.refs_of(key).iter().any(|r| r.kind == RefKind::Keys { safe: false })
+    index.refs_of(key).iter().any(|r| r.kind == RefKind::Keys { safe: false } && !index.in_test(&r.at))
 }

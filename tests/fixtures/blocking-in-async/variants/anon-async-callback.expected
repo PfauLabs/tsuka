@@ -1,0 +1,2 @@
++ error[blocking-in-async]: async `tool("save")` calls blocking API directly: `child_process.execSync`
++ error[blocking-in-async]: sync `loadBackup` blocks the event loop via `fs.readFileSync` when called from async code

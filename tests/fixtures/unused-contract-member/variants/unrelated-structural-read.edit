@@ -1,0 +1,44 @@
+An unrelated interface calling a method with the same name does not suppress `unused-contract-member`.
+
+--- src/cache.ts
++++
+export interface Cache {
+  get(key: string): string | undefined;
+  flush(): void;
+}
+
+export class FastCache implements Cache {
+  get(_key: string) {
+    return undefined;
+  }
+  flush() {}
+}
+
+export class SlowCache implements Cache {
+  get(_key: string) {
+    return undefined;
+  }
+  flush() {}
+}
+
+export interface Pipe {
+  fd: number;
+  flush(): void;
+}
+
+export function drain(pipe: Pipe): void {
+  pipe.flush();
+}
+--- src/main.ts
+new Telemetry().setup();
++++
+new Telemetry().setup();
+
+import { FastCache, SlowCache, type Cache } from "./cache.js";
+
+function lookup(cache: Cache, key: string): string | undefined {
+  return cache.get(key);
+}
+
+lookup(new FastCache(), "x");
+lookup(new SlowCache(), "y");

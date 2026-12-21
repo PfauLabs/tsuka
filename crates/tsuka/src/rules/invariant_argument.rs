@@ -64,18 +64,35 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let Some((production, in_tests)) = split_calls(index, function) else {
             continue;
         };
+        let mut earlier_question = false;
+        let mut earlier_kept_question = false;
         for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
-            let Some(kind) = classify_param(position, param, &production, &in_tests) else {
-                continue;
-            };
-            let label = ParamLabel::new(param, position);
-            findings.push(match kind {
-                Invariant::NeverPassed => never_passed(function, param, &label, &production),
-                Invariant::AlwaysSame(value) => always_same(function, param, &label, value, &production),
-                Invariant::DefaultOverridden(default) => {
-                    default_overridden(function, param, &label, default, &production)
+            let kind = classify_param(position, param, &production, &in_tests);
+            let removed_by_invariant = matches!(kind, Some(Invariant::NeverPassed | Invariant::AlwaysSame(_)));
+            if let Some(kind) = kind {
+                let label = ParamLabel::new(param, position);
+                match kind {
+                    Invariant::NeverPassed => findings.push(never_passed(function, param, &label, &production)),
+                    Invariant::AlwaysSame(value) => {
+                        findings.push(always_same(function, param, &label, value, &production));
+                    }
+                    Invariant::DefaultOverridden(default) => {
+                        if !earlier_kept_question {
+                            let mut finding = default_overridden(function, param, &label, default, &production);
+                            if earlier_question {
+                                finding.autofix.clear();
+                            }
+                            findings.push(finding);
+                        }
+                    }
                 }
-            });
+            }
+            if param.question.is_some() {
+                earlier_question = true;
+                if !removed_by_invariant {
+                    earlier_kept_question = true;
+                }
+            }
         }
     }
     findings

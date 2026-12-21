@@ -1,0 +1,2 @@
+- error[undistinguished-error]: nothing tells `NotFoundError` apart from other errors
+- error[undistinguished-error]: nothing tells `ValidationError` apart from other errors

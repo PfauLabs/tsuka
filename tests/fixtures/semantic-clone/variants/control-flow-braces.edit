@@ -1,0 +1,58 @@
+Single-statement control-flow blocks with braces match their braceless equivalents.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
++++
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
+
+export function formatSigned(amount: number, currency: string): string {
+  if (amount < 0) {
+    return `${currency} 0.00`;
+  }
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
++++
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
+
+export const showSigned = (value: number, unit: string): string => {
+  if (value < 0) return `${unit} 0.00`;
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
+--- src/main.ts
+import { formatPrice } from "./billing/price.js";
+import { showTotal } from "./cart/total.js";
+
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"));
++++
+import { formatPrice, formatSigned } from "./billing/price.js";
+import { showTotal, showSigned } from "./cart/total.js";
+
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"), formatSigned(1, "EUR"), showSigned(2, "USD"));

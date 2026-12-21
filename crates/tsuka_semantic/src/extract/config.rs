@@ -122,12 +122,7 @@ impl Extractor<'_> {
             let Some(field_key) = self.decl_key(prop) else {
                 continue;
             };
-            let nested = prop
-                .initializer()
-                .and_then(|expr| self.resolve_chained_ident_decl(expr))
-                .and_then(|decl| self.decl_key(decl))
-                .into_iter()
-                .collect();
+            let nested = prop.initializer().map_or_else(Vec::new, |expr| self.zod_nested_schemas(expr));
             fields.push(ConfigField {
                 key: field_key,
                 at: self.loc(name),
@@ -172,6 +167,20 @@ impl Extractor<'_> {
                         self.facts.config_loads.push(ConfigLoad { target, at: self.loc(call), strong_source });
                     }
                 }
+            }
+            return;
+        }
+        // 3. Non-generic strong config loader call `loadConfig()`, `readAppConfig()`, `cleanEnv(...)`, etc.
+        if let Some(name) = member_or_ident(callee).map(|n| n.text())
+            && is_non_generic_config_loader_name(name)
+        {
+            let return_type = self.checker.get_type_at_location(call);
+            let mut targets = Vec::new();
+            self.collect_type_targets(return_type, 0, &mut targets);
+            targets.sort();
+            targets.dedup();
+            for target in targets {
+                self.facts.config_loads.push(ConfigLoad { target, at: self.loc(call), strong_source: false });
             }
         }
     }
@@ -317,7 +326,7 @@ impl Extractor<'_> {
 
     /// Unwraps chained calls on `z.object({ ... })` (`.strict()`, `.partial()`, `.default(...)`, `.refine(...)`, etc.)
     /// and returns the `{ ... }` object literal when the root call resolves to a `.d.ts` `z.object` declaration.
-    fn zod_object_shape(&mut self, expr: P<Node>) -> Option<P<Node>> {
+    pub(super) fn zod_object_shape(&mut self, expr: P<Node>) -> Option<P<Node>> {
         let mut cur = ast::skip_parentheses(expr);
         for _ in 0..8 {
             if cur.kind() != Kind::CallExpression {
@@ -363,6 +372,82 @@ impl Extractor<'_> {
         }
     }
 
+    fn zod_nested_schemas(&mut self, expr: P<Node>) -> Vec<SymbolKey> {
+        let mut out = Vec::new();
+        self.collect_zod_nested_schemas(expr, 0, &mut out);
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn collect_zod_nested_schemas(&mut self, expr: P<Node>, depth: u32, out: &mut Vec<SymbolKey>) {
+        if depth > 6 {
+            return;
+        }
+        let expr = ast::skip_parentheses(expr);
+        match expr.kind() {
+            Kind::Identifier => {
+                if let Some(decl) = self.resolve_decl(expr)
+                    && let Some(key) = self.decl_key(decl)
+                {
+                    out.push(key);
+                }
+            }
+            Kind::CallExpression => {
+                let Some(callee) = expr.expression().map(ast::skip_parentheses) else {
+                    return;
+                };
+                if let Some(name) = member_or_ident(callee).map(|n| n.text()) {
+                    let args = expr.arguments();
+                    match name {
+                        "array" | "optional" | "nullable" => {
+                            if let Some(&arg) = args.first() {
+                                self.collect_zod_nested_schemas(arg, depth + 1, out);
+                            }
+                        }
+                        "record" => match args {
+                            [only] => self.collect_zod_nested_schemas(*only, depth + 1, out),
+                            [_, value, ..] => self.collect_zod_nested_schemas(*value, depth + 1, out),
+                            [] => {}
+                        },
+                        "union" | "tuple" => {
+                            if let Some(&arg) = args.first() {
+                                let arg = ast::skip_parentheses(arg);
+                                if arg.kind() == Kind::ArrayLiteralExpression {
+                                    for &elem in arg.as_array_literal_expression().elements.nodes() {
+                                        self.collect_zod_nested_schemas(elem, depth + 1, out);
+                                    }
+                                }
+                            }
+                        }
+                        "discriminatedUnion" => {
+                            if let Some(&arg) = args.get(1) {
+                                let arg = ast::skip_parentheses(arg);
+                                if arg.kind() == Kind::ArrayLiteralExpression {
+                                    for &elem in arg.as_array_literal_expression().elements.nodes() {
+                                        self.collect_zod_nested_schemas(elem, depth + 1, out);
+                                    }
+                                }
+                            }
+                        }
+                        "intersection" => {
+                            for &arg in args.iter().take(2) {
+                                self.collect_zod_nested_schemas(arg, depth + 1, out);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if callee.kind() == Kind::PropertyAccessExpression
+                    && let Some(receiver) = callee.expression()
+                {
+                    self.collect_zod_nested_schemas(receiver, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn resolve_chained_ident_decl(&mut self, expr: P<Node>) -> Option<P<Node>> {
         let mut cur = ast::skip_parentheses(expr);
         for _ in 0..6 {
@@ -388,16 +473,31 @@ fn is_generic_config_loader_name(callee: P<Node>) -> bool {
         return false;
     };
     GENERIC_LOADER_EXACT.iter().any(|exact| name.eq_ignore_ascii_case(exact))
-        || GENERIC_LOADER_PREFIXES.iter().any(|prefix| {
-            name.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-        })
+        || GENERIC_LOADER_PREFIXES.iter().any(|prefix| starts_with_ascii_ci(name, prefix.as_bytes()))
+}
+
+fn is_non_generic_config_loader_name(name: &str) -> bool {
+    is_strong_loader_text(name)
+        || (["load", "read", "parse"].iter().any(|prefix| starts_with_ascii_ci(name, prefix.as_bytes()))
+            && ends_with_ascii_ci(name, b"config"))
+}
+
+fn starts_with_ascii_ci(text: &str, prefix: &[u8]) -> bool {
+    text.as_bytes().get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn ends_with_ascii_ci(text: &str, suffix: &[u8]) -> bool {
+    text.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| text.as_bytes().get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
 fn is_config_name(name: &str) -> bool {
     CONFIG_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
-fn is_zod_symbol(symbol: P<tsrs_ast::Symbol>) -> bool {
+pub(super) fn is_zod_symbol(symbol: P<tsrs_ast::Symbol>) -> bool {
     symbol.declarations().iter().any(|&decl| {
         let mut cur = decl.parent();
         while let Some(node) = cur {
@@ -450,7 +550,10 @@ fn contains_word_ci(text: &str, word: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_strong_loader_text;
+    use std::collections::BTreeMap;
+
+    use super::{is_non_generic_config_loader_name, is_strong_loader_text};
+    use crate::{FileOverride, Options, analyze_overlay};
 
     #[test]
     fn strong_loaders_name_the_format_as_a_word() {
@@ -460,5 +563,100 @@ mod tests {
         for text in ["customLoader", "atomLayer.get", "bottomLine", "Tomlinson.read"] {
             assert!(!is_strong_loader_text(text), "{text}");
         }
+    }
+
+    #[test]
+    fn non_generic_config_loader_names() {
+        for name in [
+            "loadConfig",
+            "loadAppConfig",
+            "readServerConfig",
+            "parseRuntimeConfig",
+            "cleanEnv",
+            "parseToml",
+            "cosmiconfigSync",
+        ] {
+            assert!(is_non_generic_config_loader_name(name), "{name}");
+        }
+        for name in ["getConfig", "getAppConfig", "load", "parse", "read", "config", "fetchConfig"] {
+            assert!(!is_non_generic_config_loader_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn zod_combinators_extract_nested_schemas() {
+        let dir = crate::tests::TempDir::new("zod-combinators");
+        let overlay = BTreeMap::from([
+            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
+            (
+                "src/zod.d.ts".to_owned(),
+                FileOverride::Replace(
+                    r#"
+                    declare module "zod" {
+                        export interface ZodType<T> {
+                            optional(): ZodType<T | undefined>;
+                            default(v: T): ZodType<T>;
+                            partial(): ZodType<Partial<T>>;
+                            min(n: number): ZodType<T>;
+                        }
+                        export const z: {
+                            string(): ZodType<string>;
+                            object<T>(shape: T): ZodType<T>;
+                            array<T>(item: ZodType<T>): ZodType<T[]>;
+                            record<V>(value: ZodType<V>): ZodType<Record<string, V>>;
+                            record<K, V>(key: ZodType<K>, value: ZodType<V>): ZodType<Record<string, V>>;
+                            optional<T>(item: ZodType<T>): ZodType<T | undefined>;
+                            nullable<T>(item: ZodType<T>): ZodType<T | null>;
+                            union<T>(items: readonly ZodType<T>[]): ZodType<T>;
+                            discriminatedUnion<T>(key: string, items: readonly ZodType<T>[]): ZodType<T>;
+                            tuple<T>(items: readonly ZodType<T>[]): ZodType<T>;
+                            intersection<A, B>(a: ZodType<A>, b: ZodType<B>): ZodType<A & B>;
+                        };
+                    }
+                    "#
+                    .to_owned(),
+                ),
+            ),
+            (
+                "src/config.ts".to_owned(),
+                FileOverride::Replace(
+                    r#"
+                    import { z } from "zod";
+                    const A = z.object({ a: z.string() });
+                    const B = z.object({ b: z.string() });
+                    const C = z.object({ c: z.string() });
+                    const D = z.object({ d: z.string() });
+                    const E = z.object({ e: z.string() });
+                    const F = z.object({ f: z.string() });
+                    const G = z.object({ g: z.string() });
+                    const H = z.object({ h: z.string() });
+                    export const RootConfig = z.object({
+                        arr: z.array(A.partial()).min(1),
+                        rec: z.record(z.string(), B).optional(),
+                        opt: z.optional(C),
+                        nul: z.nullable(D),
+                        uni: z.union([E, F]),
+                        disc: z.discriminatedUnion("kind", [G]),
+                        tup: z.tuple([H]),
+                        inter: z.intersection(A, B),
+                    });
+                    "#
+                    .to_owned(),
+                ),
+            ),
+        ]);
+        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+        let file = facts.files.iter().find(|f| f.path == "src/config.ts").unwrap();
+        let root = file.config_types.iter().find(|c| &*c.key.name == "RootConfig").unwrap();
+        let nested_by_field: BTreeMap<&str, Vec<&str>> =
+            root.fields.iter().map(|f| (&*f.key.name, f.nested.iter().map(|k| &*k.name).collect())).collect();
+        assert_eq!(nested_by_field["arr"], ["A"]);
+        assert_eq!(nested_by_field["rec"], ["B"]);
+        assert_eq!(nested_by_field["opt"], ["C"]);
+        assert_eq!(nested_by_field["nul"], ["D"]);
+        assert_eq!(nested_by_field["uni"], ["E", "F"]);
+        assert_eq!(nested_by_field["disc"], ["G"]);
+        assert_eq!(nested_by_field["tup"], ["H"]);
+        assert_eq!(nested_by_field["inter"], ["A", "B"]);
     }
 }

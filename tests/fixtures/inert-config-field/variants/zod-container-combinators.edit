@@ -1,0 +1,40 @@
+Zod container combinators (`z.array`, `z.record`) propagate loaded status to nested schemas.
+
+--- src/zod.d.ts
+    object<T extends Record<string, ZodType<unknown>>>(shape: T): ZodType<InferShape<T>>;
+  };
++++
+    object<T extends Record<string, ZodType<unknown>>>(shape: T): ZodType<InferShape<T>>;
+    array<T>(item: ZodType<T>): ZodType<T[]>;
+    record<K extends string, V>(key: ZodType<K>, value: ZodType<V>): ZodType<Record<K, V>>;
+  };
+
+--- src/config.ts
+export const EnvConfigSchema = z.object({
+  port: z.number(),
+  idleTimeoutMs: z.number(),
+});
++++
+const EndpointSchema = z.object({
+  url: z.string(),
+  unusedWeight: z.number(),
+});
+
+const BucketSchema = z.object({
+  name: z.string(),
+  unusedQuota: z.number(),
+});
+
+export const EnvConfigSchema = z.object({
+  port: z.number(),
+  idleTimeoutMs: z.number(),
+  endpoints: z.array(EndpointSchema),
+  buckets: z.record(z.string(), BucketSchema),
+});
+
+--- src/load.ts
+  return `${cfg.host}:${env.port}`;
++++
+  const firstUrl = env.endpoints[0]?.url ?? "";
+  const firstBucket = env.buckets.main?.name ?? "";
+  return `${cfg.host}:${env.port}:${firstUrl}:${firstBucket}`;

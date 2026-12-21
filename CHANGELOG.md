@@ -6,6 +6,20 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Sub-project `tsconfig.json` files inside a package subdirectory (such as `packages/vite/src/node/tsconfig.json`) now discover their enclosing `package.json` up to the repository boundary (ignoring workspace roots), resolve wildcard `exports` prefixes instead of marking the whole package public, and avoid falling back to all files when sibling or unmatched subpaths do not map into the sub-project. Packages declaring `"exports"` alongside `"bin"` or depending on `@modelcontextprotocol/sdk` / `@modelcontextprotocol/server` are no longer treated as CLI-only in `blocking-in-async`.
+- `overwide-contract` and `invariant-argument` no longer report or autofix making a parameter required when an earlier `?` parameter stays optional (which caused TS1016), and clear autofixes on chained optional or defaulted parameters when an earlier optional parameter cannot be autofixed.
+- `pass-through` now compares the explicit type annotation on `const fn: T = (...) => ...` declarations against the callee's signature, skips wrappers around mutable (`let`/`var`) function bindings, and catches wrappers whose static parameter default matches the callee's own default.
+- `module-cycle` now treats Vitest type-test files (`*.test-d.*`, `*.spec-d.*`) as test files and treats computed property names inside type-only members (`{ [SYM]: T }`) as type-only references instead of runtime edges.
+- `time-in-test` now treats `e2e.*` / `e2e-*` test files as E2E suites, scales the wide-margin `Date.now()` threshold when divided by `1000` (Unix seconds), and follows local `const` bindings for benign `Date.now()` fixtures and `Promise.race(...)` hang-guard timeouts.
+- `undistinguished-error` now recognizes bracket `err['name']` checks, test object-matcher `name` assertions (`toMatchObject`, `objectContaining`, `toEqual`, `toStrictEqual`), constructor `const` strings assigned to `this.name`, and `Error` subclasses with index signatures or `Object.assign(this, ...)`.
+- `blocking-in-async` now catches blocking calls inside anonymous `async` callbacks (such as MCP tool and IPC handlers), Promise combinators and synchronous iteration callbacks inside `async` functions (while still skipping event listeners such as `process.on("exit", ...)`), destructured `await import(...)` callees, and every reachable transitive blocking helper even when an `async` function also has a direct blocking call.
+- `stringly-matched-error` now resolves `const` string and `RegExp` needles, supports plain regex alternations (`/a|b/i`), extracts `reject(new Error(...))` inside `new Promise` executors, follows destructured `await import(...)` callees, and tracks error-object helper functions called from `catch` blocks.
+- `inert-config-field` no longer lets test-file whole-object reads or `keyof` uses hide unused config fields, seeds non-generic `load*Config`/`read*Config`/`parse*Config` functions, follows Zod container combinators (`z.array`, `z.record`, `z.optional`, `z.nullable`, `z.union`, `z.discriminatedUnion`, `z.tuple`, `z.intersection`) without marking nested schemas as whole-read, and recognizes structural production reads of config types and Zod schema outputs.
+- `semantic-clone` now unifies copy-pasted functions referencing identical top-level primitive `const` literals and normalizes single-statement control-flow `{ ... }` blocks.
+- `unused-contract-member` now uses type-fitted structural reads instead of untyped global property-name matching, and checks structural reads on implementing classes before suggesting or applying member removal.
+
 ## [0.4.2] - 2026-12-19
 
 ### Fixed

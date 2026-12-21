@@ -1,0 +1,3 @@
+- error[pass-through]: `loadUser` only passes its arguments on: loadUser → getUser → findUser
++ error[invariant-argument]: every call of `findUser` passes `id`, so its default `DEFAULT_ID` is never used
++ error[pass-through]: `loadUser` only passes its arguments to `getUser`

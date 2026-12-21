@@ -1,2 +1,1 @@
-- error[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code
 + error[blocking-in-async]: async `Renderer.render` calls blocking API directly: `child_process.execSync`

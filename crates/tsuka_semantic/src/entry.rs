@@ -38,6 +38,8 @@ const SERVER_DEPS: &[&str] = &[
     "apollo-server",
     "@apollo/server",
     "elysia",
+    "@modelcontextprotocol/sdk",
+    "@modelcontextprotocol/server",
 ];
 
 pub(crate) struct PackageSurface {
@@ -60,6 +62,7 @@ pub(crate) fn public_declarations(
     }
 
     let by_output = files_by_output_path(program, files);
+    let collector = EntryCollector { root, fs, by_output: &by_output };
     let mut entries = Vec::new();
     let mut cli_only_packages = BTreeSet::new();
     for (pkg_dir, pkg_files) in &packages {
@@ -67,22 +70,24 @@ pub(crate) fn public_declarations(
         let Some(text) = fs.read_file(&manifest_path) else {
             continue;
         };
-        let rel = crate::relative(root, pkg_dir);
+        let rel = crate::under_root(root, pkg_dir);
+        let is_ancestor = rel.is_none();
+        let is_root = rel == Some("");
         let manifest = match serde_json::from_str::<Value>(&text) {
             Ok(manifest) => manifest,
-            // A nested package with a broken manifest, such as a test fixture, publishes nothing.
-            Err(_) if !rel.is_empty() => continue,
+            // A nested or enclosing ancestor package with a broken manifest publishes nothing.
+            Err(_) if !is_root => continue,
             Err(source) => return Err(Error::Manifest { path: manifest_path, source }),
         };
         let private = manifest.get("private") == Some(&Value::Bool(true));
-        let nested = !rel.is_empty();
+        let nested = rel.is_some_and(|path| !path.is_empty());
         if is_cli_only_manifest(&manifest) {
-            cli_only_packages.insert(rel);
+            cli_only_packages.insert(rel.unwrap_or("").to_owned());
         }
         if nested && private {
             continue;
         }
-        collect_package_entries(pkg_dir, &manifest, private, pkg_files, &by_output, &mut entries);
+        collector.collect(pkg_dir, is_ancestor, &manifest, private, pkg_files, &mut entries);
     }
 
     if entries.is_empty() {
@@ -113,7 +118,7 @@ pub(crate) fn public_declarations(
 }
 
 fn is_cli_only_manifest(manifest: &Value) -> bool {
-    if manifest.get("bin").is_none() {
+    if manifest.get("bin").is_none() || manifest.get("exports").is_some() {
         return false;
     }
     let has_server_dep = ["dependencies", "peerDependencies", "optionalDependencies"].iter().any(|section| {
@@ -125,7 +130,8 @@ fn is_cli_only_manifest(manifest: &Value) -> bool {
     !has_server_dep
 }
 
-/// Groups each source file under the nearest ancestor directory (up to `root`) that contains a `package.json`.
+/// Groups each source file under its nearest package directory (up to `root`, or an enclosing ancestor package above
+/// `root`) that contains a `package.json`.
 fn group_by_package(root: &str, fs: &dyn FS, files: &[P<SourceFile>]) -> BTreeMap<String, Vec<P<SourceFile>>> {
     let mut package_of_dir: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut packages: BTreeMap<String, Vec<P<SourceFile>>> = BTreeMap::new();
@@ -141,27 +147,35 @@ fn group_by_package(root: &str, fs: &dyn FS, files: &[P<SourceFile>]) -> BTreeMa
     packages
 }
 
-/// The nearest directory from `dir` up to `root` that holds a `package.json`, caching every visited ancestor.
+/// The nearest directory from `dir` up to `root` — and above `root` up to `node_modules`, a `.git` repo boundary, or
+/// the filesystem root — that holds a `package.json`, caching every visited ancestor. Ancestor manifests above `root`
+/// that declare `"workspaces"` are ignored because a workspace root manifest is not the sub-project's own package.
 fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<String, Option<String>>) -> Option<String> {
     if let Some(cached) = cache.get(dir) {
         return cached.clone();
     }
+    crate::under_root(root, dir)?;
     let mut visited = Vec::new();
     let mut cur = dir.to_owned();
     let found = loop {
-        let Some(at_root) = crate::under_root(root, &cur).map(str::is_empty) else {
-            break None;
-        };
         if let Some(cached) = cache.get(&cur) {
             break cached.clone();
         }
+        let under = crate::under_root(root, &cur);
+        let above_root = under.is_none();
+        if above_root && cur.rsplit('/').next() == Some("node_modules") {
+            break None;
+        }
         let manifest = tspath::combine_paths(&cur, &["package.json"]);
         visited.push(cur.clone());
-        if fs.file_exists(&manifest) {
+        if fs.file_exists(&manifest) && !(above_root && is_workspace_manifest(fs, &manifest)) {
             break Some(cur);
         }
-        if at_root {
-            break None;
+        if above_root || under == Some("") {
+            let git = tspath::combine_paths(&cur, &[".git"]);
+            if fs.directory_exists(&git) || fs.file_exists(&git) {
+                break None;
+            }
         }
         let parent = tspath::get_directory_path(&cur);
         if parent == cur {
@@ -175,63 +189,157 @@ fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<Stri
     found
 }
 
-fn collect_package_entries(
-    pkg_dir: &str,
-    manifest: &Value,
-    private: bool,
-    pkg_files: &[P<SourceFile>],
-    by_output: &BTreeMap<String, P<SourceFile>>,
-    entries: &mut Vec<P<SourceFile>>,
-) {
-    let mut groups: Vec<Vec<&str>> = Vec::new();
-    let mut root_group = Vec::new();
-    for field in ["main", "module", "types", "typings"] {
-        if let Some(value) = manifest.get(field) {
-            collect_strings(value, &mut root_group);
-        }
-    }
-    if !root_group.is_empty() {
-        groups.push(root_group);
-    }
-    if let Some(exports) = manifest.get("exports") {
-        collect_export_groups(exports, &mut groups);
-    }
+fn is_workspace_manifest(fs: &dyn FS, manifest_path: &str) -> bool {
+    fs.read_file(manifest_path)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|manifest| manifest.get("workspaces").is_some())
+}
 
-    // `bin` targets are CLI executables rather than library API surfaces: resolve matching source files if any,
-    // without treating a JS wrapper shim as an unknown library export surface.
-    if let Some(bin) = manifest.get("bin") {
-        let mut bins = Vec::new();
-        collect_strings(bin, &mut bins);
-        for specifier in bins {
-            if !specifier.contains('*')
-                && let Some(file) = resolve_entry(pkg_dir, specifier, by_output)
-            {
-                entries.push(file);
+struct EntryCollector<'a> {
+    root: &'a str,
+    fs: &'a dyn FS,
+    by_output: &'a BTreeMap<String, P<SourceFile>>,
+}
+
+impl EntryCollector<'_> {
+    fn collect(
+        &self,
+        pkg_dir: &str,
+        is_ancestor: bool,
+        manifest: &Value,
+        private: bool,
+        pkg_files: &[P<SourceFile>],
+        entries: &mut Vec<P<SourceFile>>,
+    ) {
+        let mut groups: Vec<Vec<&str>> = Vec::new();
+        let mut root_group = Vec::new();
+        for field in ["main", "module", "types", "typings"] {
+            if let Some(value) = manifest.get(field) {
+                collect_strings(value, &mut root_group);
             }
         }
-    }
-
-    for group in &groups {
-        let code: Vec<&str> = group.iter().copied().filter(|s| is_code_specifier(s)).collect();
-        if code.is_empty() {
-            continue;
+        if !root_group.is_empty() {
+            groups.push(root_group);
         }
-        let mut has_pattern = false;
-        let mut matched = Vec::new();
-        for specifier in code {
-            if specifier.contains('*') {
-                has_pattern = true;
-            } else if let Some(file) = resolve_entry(pkg_dir, specifier, by_output) {
+        if let Some(exports) = manifest.get("exports") {
+            collect_export_groups(exports, &mut groups);
+        }
+
+        // `bin` targets are CLI executables rather than library API surfaces: resolve matching source files if any,
+        // without treating a JS wrapper shim as an unknown library export surface.
+        if let Some(bin) = manifest.get("bin") {
+            let mut bins = Vec::new();
+            collect_strings(bin, &mut bins);
+            for specifier in bins {
+                if !specifier.contains('*')
+                    && let Some(file) = resolve_entry(pkg_dir, specifier, self.by_output)
+                {
+                    entries.push(file);
+                }
+            }
+        }
+
+        let mut any_matched = false;
+        let mut fallback_needed = false;
+        for group in &groups {
+            let code: Vec<&str> = group.iter().copied().filter(|s| is_code_specifier(s)).collect();
+            if code.is_empty() {
+                continue;
+            }
+            let mut has_pattern = false;
+            let mut matched = Vec::new();
+            for &specifier in &code {
+                if specifier.contains('*') {
+                    has_pattern = true;
+                    match_wildcard_entries(pkg_dir, specifier, pkg_files, self.by_output, &mut matched);
+                } else if let Some(file) = resolve_entry(pkg_dir, specifier, self.by_output) {
+                    matched.push(file);
+                }
+            }
+            if !matched.is_empty() || has_pattern {
+                if !matched.is_empty() {
+                    any_matched = true;
+                }
+                entries.extend(matched);
+            } else if !private {
+                if !is_ancestor {
+                    entries.extend(pkg_files.iter().copied());
+                    return;
+                }
+                if code.iter().any(|specifier| specifier_targets_root(pkg_dir, self.root, self.fs, specifier)) {
+                    fallback_needed = true;
+                }
+            }
+        }
+        if is_ancestor && !any_matched && fallback_needed {
+            entries.extend(pkg_files.iter().copied());
+        }
+    }
+}
+
+fn match_wildcard_entries(
+    pkg_dir: &str,
+    specifier: &str,
+    pkg_files: &[P<SourceFile>],
+    by_output: &BTreeMap<String, P<SourceFile>>,
+    matched: &mut Vec<P<SourceFile>>,
+) {
+    let rel = specifier.strip_prefix("./").unwrap_or(specifier);
+    let prefix = rel.split('*').next().unwrap_or("");
+    let stripped = EMIT_PREFIXES.iter().find_map(|emit| prefix.strip_prefix(emit)).unwrap_or(prefix);
+    if stripped.is_empty() {
+        matched.extend(pkg_files.iter().copied());
+        return;
+    }
+    let src_prefix = format!("src/{stripped}");
+    let mut pkg_set: Option<BTreeSet<&'static str>> = None;
+    for &file in pkg_files {
+        if let Some(file_rel) = crate::under_root(pkg_dir, file.file_name())
+            && (file_rel.starts_with(stripped) || file_rel.starts_with(&src_prefix))
+        {
+            matched.push(file);
+        }
+    }
+    // Also match emitted output paths belonging to `pkg_files` (e.g. `outDir: "dist/esm"`).
+    let normalized = tspath::normalize_path(&tspath::combine_paths(pkg_dir, &[prefix]));
+    let raw_prefix =
+        if prefix.ends_with('/') && !normalized.ends_with('/') { format!("{normalized}/") } else { normalized };
+    for (out_path, &file) in by_output {
+        if out_path.starts_with(&raw_prefix) {
+            let names = pkg_set.get_or_insert_with(|| pkg_files.iter().map(|f| f.get().file_name()).collect());
+            if names.contains(file.get().file_name()) {
                 matched.push(file);
             }
         }
-        if !matched.is_empty() && !has_pattern {
-            entries.extend(matched);
-        } else if !private || has_pattern {
-            entries.extend(pkg_files.iter().copied());
-            return;
+    }
+}
+
+/// Whether an unmatched non-wildcard specifier in an enclosing ancestor `package.json` plausibly targets files under
+/// `root`, rather than a sibling sub-project outside `root`.
+fn specifier_targets_root(pkg_dir: &str, root: &str, fs: &dyn FS, specifier: &str) -> bool {
+    let direct = tspath::normalize_path(&tspath::combine_paths(pkg_dir, &[specifier]));
+    let candidates = entry_source_candidates(pkg_dir, specifier);
+
+    let mut existing_outside = false;
+    for candidate in &candidates {
+        if fs.file_exists(candidate) {
+            if crate::under_root(root, candidate).is_some() {
+                return true;
+            }
+            existing_outside = true;
         }
     }
+    if existing_outside {
+        return false;
+    }
+
+    let is_dts = [".d.ts", ".d.mts", ".d.cts"].iter().any(|ext| specifier.ends_with(ext));
+    if is_dts && fs.file_exists(&direct) && crate::under_root(root, &direct).is_none() {
+        return false;
+    }
+
+    crate::under_root(root, &direct).is_some()
+        || candidates.iter().any(|candidate| crate::under_root(root, candidate).is_some())
 }
 
 /// One group for each subpath of a subpath map (`{ ".": ..., "./utils": ... }`), or one for the whole field.
@@ -265,29 +373,51 @@ fn resolve_entry(pkg_dir: &str, specifier: &str, by_output: &BTreeMap<String, P<
     if let Some(&file) = by_output.get(&path).or_else(|| by_output.get(&format!("{path}.js"))) {
         return Some(file);
     }
+    entry_source_candidates(pkg_dir, specifier).into_iter().find_map(|candidate| by_output.get(&candidate).copied())
+}
+
+fn entry_source_candidates(pkg_dir: &str, specifier: &str) -> Vec<String> {
     let rel = specifier.strip_prefix("./").unwrap_or(specifier);
     let stem = strip_module_extension(rel);
-    let try_stem = |candidate: &str| {
-        SOURCE_EXTENSIONS.iter().find_map(|ext| {
-            let file_rel = format!("{candidate}{ext}");
-            let full = tspath::normalize_path(&tspath::combine_paths(pkg_dir, &[&file_rel]));
-            by_output.get(&full).copied()
-        })
+    let mut stems = Vec::new();
+    let push_with_index = |stems: &mut Vec<String>, base: &str| {
+        if !stems.iter().any(|existing| existing == base) {
+            stems.push(base.to_owned());
+        }
+        if !base.is_empty() && base != "index" && !base.ends_with("/index") {
+            let index = format!("{base}/index");
+            if !stems.contains(&index) {
+                stems.push(index);
+            }
+        }
     };
-    if let Some(file) = try_stem(stem) {
-        return Some(file);
-    }
+    push_with_index(&mut stems, stem);
     for prefix in EMIT_PREFIXES {
-        if let Some(rest) = stem.strip_prefix(prefix)
-            && let Some(file) = try_stem(&format!("src/{rest}")).or_else(|| try_stem(rest))
-        {
-            return Some(file);
+        if let Some(rest) = stem.strip_prefix(prefix) {
+            push_with_index(&mut stems, &format!("src/{rest}"));
+            push_with_index(&mut stems, rest);
+            if let Some((_, leaf)) = rest.rsplit_once('/')
+                && !leaf.is_empty()
+                && leaf != "index"
+            {
+                let sub_index = format!("src/{leaf}/index");
+                if !stems.contains(&sub_index) {
+                    stems.push(sub_index);
+                }
+            }
         }
     }
     if !stem.contains('/') {
-        return try_stem(&format!("src/{stem}"));
+        push_with_index(&mut stems, &format!("src/{stem}"));
     }
-    None
+    let mut paths = Vec::with_capacity(stems.len() * SOURCE_EXTENSIONS.len());
+    for candidate in stems {
+        for ext in SOURCE_EXTENSIONS {
+            let file_rel = format!("{candidate}{ext}");
+            paths.push(tspath::normalize_path(&tspath::combine_paths(pkg_dir, &[&file_rel])));
+        }
+    }
+    paths
 }
 
 fn strip_module_extension(path: &str) -> &str {
@@ -467,5 +597,169 @@ mod tests {
         std::fs::write(dir.path().join("package.json"), "{ broken").unwrap();
         let result = analyze(dir.path(), &Options { checkers: Some(1) });
         assert!(matches!(result, Err(Error::Manifest { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn ancestor_package_manifest_resolves_subproject_exports_without_leaking_siblings() {
+        let dir = TempDir::new("ancestor-manifest");
+        let pkg = dir.path().join("packages/vite");
+        let node = pkg.join("src/node");
+        let runner = pkg.join("src/module-runner");
+        let client = pkg.join("src/client");
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::create_dir_all(&runner).unwrap();
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{
+                "name": "vite",
+                "bin": { "vite": "bin/vite.js" },
+                "exports": {
+                    ".": "./dist/node/index.js",
+                    "./client": { "types": "./client.d.ts" },
+                    "./module-runner": "./dist/node/module-runner.js",
+                    "./dist/client/*": "./dist/client/*",
+                    "./types/*": { "types": "./types/*" }
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(pkg.join("client.d.ts"), "export interface ClientApi {}\n").unwrap();
+
+        std::fs::write(node.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(node.join("index.ts"), "export const publicNode = 1;\n").unwrap();
+        std::fs::write(node.join("helper.ts"), "export const internalNode = 2;\n").unwrap();
+
+        std::fs::write(runner.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(runner.join("index.ts"), "export const publicRunner = 3;\n").unwrap();
+        std::fs::write(runner.join("helper.ts"), "export const internalRunner = 4;\n").unwrap();
+
+        std::fs::write(client.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(client.join("client.ts"), "export const publicClient = 5;\n").unwrap();
+
+        let node_facts = analyze(&node, &Options { checkers: Some(1) }).unwrap();
+        let node_public: Vec<_> = node_facts.public.iter().map(|key| key.name.as_ref()).collect();
+        assert_eq!(node_public, ["publicNode"]);
+        assert!(node_facts.cli_only_packages.is_empty(), "library with exports is not cli-only");
+
+        let runner_facts = analyze(&runner, &Options { checkers: Some(1) }).unwrap();
+        let runner_public: Vec<_> = runner_facts.public.iter().map(|key| key.name.as_ref()).collect();
+        assert_eq!(runner_public, ["publicRunner"]);
+        assert!(runner_facts.cli_only_packages.is_empty(), "library with exports is not cli-only");
+
+        let client_facts = analyze(&client, &Options { checkers: Some(1) }).unwrap();
+        let client_public: Vec<_> = client_facts.public.iter().map(|key| key.name.as_ref()).collect();
+        assert_eq!(client_public, ["publicClient"]);
+
+        // An ancestor CLI-only package (`bin` without `exports` or server deps) still records `""` as cli-only.
+        let cli_pkg = dir.path().join("packages/my-cli");
+        let cli_src = cli_pkg.join("src");
+        std::fs::create_dir_all(&cli_src).unwrap();
+        std::fs::write(cli_pkg.join("package.json"), r#"{ "name": "my-cli", "bin": "./dist/cli.js" }"#).unwrap();
+        std::fs::write(cli_src.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(cli_src.join("cli.ts"), "export const run = () => {};\n").unwrap();
+        let cli_facts = analyze(&cli_src, &Options { checkers: Some(1) }).unwrap();
+        assert_eq!(cli_facts.cli_only_packages.iter().map(String::as_str).collect::<Vec<_>>(), [""]);
+    }
+
+    #[test]
+    fn ancestor_walk_ignores_workspace_root_and_stops_at_git_boundary() {
+        let dir = TempDir::new("ancestor-boundaries");
+        // Workspace root manifest above `root` is ignored.
+        let ws = dir.path().join("workspace");
+        let app = ws.join("packages/app");
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            ws.join("package.json"),
+            r#"{ "name": "mono", "workspaces": ["packages/*"], "main": "./packages/app/index.ts" }"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(app.join("index.ts"), "export const x = 1;\n").unwrap();
+        let ws_facts = analyze(&app, &Options { checkers: Some(1) }).unwrap();
+        assert!(ws_facts.public.is_empty(), "workspace root must be ignored: {:?}", ws_facts.public);
+
+        // `.git` file (worktree) stops ancestor walk before reaching outer package.json.
+        let outer = dir.path().join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(outer.join("package.json"), r#"{ "name": "outer", "main": "./inner/index.ts" }"#).unwrap();
+        std::fs::write(inner.join(".git"), "gitdir: ../.git/worktrees/inner\n").unwrap();
+        std::fs::write(inner.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(inner.join("index.ts"), "export const y = 2;\n").unwrap();
+        let inner_facts = analyze(&inner, &Options { checkers: Some(1) }).unwrap();
+        assert!(inner_facts.public.is_empty(), ".git boundary must stop walk: {:?}", inner_facts.public);
+
+        // Repo root's own non-workspace package.json is still found before stopping at `.git`.
+        let repo = dir.path().join("repo");
+        let src = repo.join("src");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(repo.join("package.json"), r#"{ "name": "lib", "main": "./dist/index.js" }"#).unwrap();
+        std::fs::write(src.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(src.join("index.ts"), "export const z = 3;\n").unwrap();
+        let repo_facts = analyze(&src, &Options { checkers: Some(1) }).unwrap();
+        let repo_public: Vec<_> = repo_facts.public.iter().map(|key| key.name.as_ref()).collect();
+        assert_eq!(repo_public, ["z"]);
+    }
+
+    #[test]
+    fn broken_ancestor_manifest_does_not_fail_analysis() {
+        let dir = TempDir::new("broken-ancestor");
+        let sub = dir.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.path().join("package.json"), "{ broken").unwrap();
+        std::fs::write(sub.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(sub.join("index.ts"), "export const a = 1;\n").unwrap();
+        let facts = analyze(&sub, &Options { checkers: Some(1) }).unwrap();
+        assert!(facts.public.is_empty());
+    }
+
+    #[test]
+    fn mcp_server_dependencies_exclude_package_from_cli_only() {
+        for dep in ["@modelcontextprotocol/sdk", "@modelcontextprotocol/server"] {
+            let dir = TempDir::new(dep.replace(['@', '/'], "-").as_str());
+            std::fs::create_dir_all(dir.path().join("src")).unwrap();
+            std::fs::write(dir.path().join("tsconfig.json"), "{}").unwrap();
+            std::fs::write(
+                dir.path().join("package.json"),
+                format!(
+                    r#"{{ "name": "mcp", "bin": {{ "mcp": "bin/cli.js" }}, "dependencies": {{ "{dep}": "^1.0.0" }} }}"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.path().join("src/index.ts"), "export const ok = true;\n").unwrap();
+            let facts = analyze(dir.path(), &Options { checkers: Some(1) }).unwrap();
+            assert!(facts.cli_only_packages.is_empty(), "{dep} must not be cli-only");
+        }
+    }
+
+    #[test]
+    fn library_with_bin_and_exports_is_not_cli_only_and_unmatched_ancestor_subpath_does_not_leak() {
+        let dir = TempDir::new("lib-bin-exports");
+        let node_dir = dir.path().join("src/node");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::write(
+            dir.path().join("package.json"),
+            r#"{
+                "name": "vite-like",
+                "bin": { "vite-like": "bin/cli.js" },
+                "exports": {
+                    ".": "./dist/node/index.js",
+                    "./internal": "./dist/node/internal.js"
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(node_dir.join("tsconfig.json"), r#"{ "include": ["."] }"#).unwrap();
+        std::fs::write(node_dir.join("index.ts"), "export { publicFn } from './api.js';\n").unwrap();
+        std::fs::write(node_dir.join("api.ts"), "export function publicFn() { return 1; }\n").unwrap();
+        std::fs::write(node_dir.join("internalIndex.ts"), "export function internalFn() { return 2; }\n").unwrap();
+
+        let facts = analyze(&node_dir, &Options { checkers: Some(1) }).unwrap();
+        assert!(facts.cli_only_packages.is_empty(), "package with exports must not be cli-only");
+        let public_names: Vec<_> = facts.public.iter().map(|key| key.name.as_ref()).collect();
+        assert_eq!(public_names, ["publicFn"], "unmatched ./internal must not mark all subproject files public");
     }
 }

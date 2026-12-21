@@ -1,0 +1,1 @@
++ error[semantic-clone]: `showRate` repeats the logic of `formatRate` in src/billing/price.ts

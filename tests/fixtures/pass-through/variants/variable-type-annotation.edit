@@ -1,0 +1,6 @@
+A variable declaration type annotation that narrows the signature prevents the wrapper from being a pass-through.
+
+--- src/service.ts
+export const loadUser = (id: string): User => getUser(id);
++++
+export const loadUser: (id: "1" | "2") => User = (id: string): User => getUser(id);

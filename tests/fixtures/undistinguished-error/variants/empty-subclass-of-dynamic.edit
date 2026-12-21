@@ -1,0 +1,25 @@
+An empty subclass of a dynamic-fields error is still undistinguished on its own.
+
+--- src/errors.ts
+export class TimeoutError extends AppError {}
++++
+export class TimeoutError extends AppError {}
+
+class DynamicError extends Error {
+  [key: string]: unknown;
+  constructor(extra: object) {
+    super();
+    Object.assign(this, extra);
+  }
+}
+
+export class SubError extends DynamicError {}
+--- src/main.ts
+import { NotFoundError, TimeoutError, ValidationError } from "./errors.js";
++++
+import { NotFoundError, SubError, TimeoutError, ValidationError } from "./errors.js";
+--- src/main.ts
+  throw new NotFoundError(id);
++++
+  if (id === "sub") throw new SubError({ detail: id });
+  throw new NotFoundError(id);

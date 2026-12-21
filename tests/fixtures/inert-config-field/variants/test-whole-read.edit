@@ -1,0 +1,26 @@
+Whole-object reads, spreads, and `Object.keys` inside a test file do not hide an inert config field.
+
+--- src/config.ts
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
++++
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+  extraUnused: boolean;
+}
+
+--- src/load.test.ts
++++
+import { type AppConfig } from "./config.js";
+
+declare function expect(value: unknown): { toEqual(expected: unknown): void };
+
+export function verifyConfig(cfg: AppConfig): string[] {
+  expect(cfg).toEqual({ ...cfg });
+  const copy = { ...cfg };
+  const serialized = JSON.stringify(copy);
+  return [...Object.keys(cfg), serialized];
+}

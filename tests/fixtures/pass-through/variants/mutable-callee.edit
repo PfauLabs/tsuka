@@ -1,0 +1,15 @@
+A wrapper calling a mutable `let` binding is a dynamic indirection, not a pass-through.
+
+--- src/service.ts
+export function createCache(size: number): Cache {
+  return new Cache(size);
+}
++++
+let makeCache = (size: number): Cache => {
+  const capped = size + 0;
+  return new Cache(capped);
+};
+
+export function createCache(size: number): Cache {
+  return makeCache(size);
+}

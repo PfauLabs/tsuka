@@ -1,0 +1,20 @@
+A local `const` binding of `Date.now()` used to measure elapsed time still fires `time-in-test`.
+
+--- test/clock.test.ts
+declare function it(name: string, body: () => Promise<void>): void;
+
+it("stamps the current time", async () => {
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
+});
++++
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: number): { toBeLessThan(bound: number): void };
+
+it("stamps the current time", async () => {
+  const start = Date.now();
+  expect(Date.now() - start).toBeLessThan(50);
+  if (stamp() < 0) throw new Error("unexpected");
+});

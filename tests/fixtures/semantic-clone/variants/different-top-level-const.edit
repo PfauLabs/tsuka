@@ -1,0 +1,18 @@
+Two functions using file-local `const` primitives with different values are not clones.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
++++
+const SCALE = 100;
+
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * SCALE) / SCALE;
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
++++
+const FACTOR = 1000;
+
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * FACTOR) / FACTOR;

@@ -1,0 +1,2 @@
++ error[pass-through]: `createPool` only passes its arguments to `new Pool`
++ error[pass-through]: `fetchUsers` only passes its arguments to `listUsers`

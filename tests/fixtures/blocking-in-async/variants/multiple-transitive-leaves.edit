@@ -1,0 +1,27 @@
+An async function with a direct blocking call still reports all reachable transitive blocking leaves.
+
+--- src/templates.ts
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
++++
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
+
+export function loadFallback(name: string): string {
+  return readFileSync(name, "utf8");
+}
+--- src/server.ts
+import { loadTemplate } from "./templates.js";
+
+export async function handleRequest(id: string): Promise<string> {
+  return loadTemplate(id).trim();
+}
++++
+import { loadFallback, loadTemplate } from "./templates.js";
+
+export async function handleRequest(id: string): Promise<string> {
+  execSync("probe");
+  return loadTemplate(id).trim() + loadFallback(id).trim();
+}

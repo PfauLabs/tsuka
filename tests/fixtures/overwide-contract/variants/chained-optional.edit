@@ -1,0 +1,6 @@
+Chained optional parameters that are both always passed can both be made required.
+
+--- src/users.ts
+export function greet(user: User | null, punctuation?: string): string {
++++
+export function greet(user?: User, punctuation?: string): string {

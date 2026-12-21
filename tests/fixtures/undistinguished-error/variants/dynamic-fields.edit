@@ -1,0 +1,44 @@
+An error subclass with an index signature or `Object.assign(this, ...)` in its constructor carries dynamic fields.
+
+--- src/errors.ts
+export class NotFoundError extends Error {}
+
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ValidationError";
+  }
+}
+
+class AppError extends Error {}
+
+export class TimeoutError extends AppError {}
++++
+export class NotFoundError extends Error {
+  constructor(extra: object) {
+    super();
+    Object.assign(this, extra);
+  }
+}
+
+export class ValidationError extends Error {
+  [key: string]: unknown;
+  constructor(message: string, extra: object) {
+    super(message);
+    Object.assign(this, extra);
+  }
+}
+
+class AppError extends Error {}
+
+export class TimeoutError extends AppError {
+  [key: string]: unknown;
+}
+--- src/main.ts
+  if (!id) throw new ValidationError("empty id");
+  if (id === "slow") throw new TimeoutError();
+  throw new NotFoundError(id);
++++
+  if (!id) throw new ValidationError("empty id", { field: "id" });
+  if (id === "slow") throw new TimeoutError();
+  throw new NotFoundError({ id });

@@ -87,6 +87,7 @@ pub(crate) fn file_facts(
         path: intern(&path),
         facts: FileFacts { kind, directives, path, outside, ..FileFacts::default() },
         enclosing: None,
+        anon_async: None,
         in_async: false,
         has_aliased_import,
     };
@@ -161,9 +162,14 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
             _ => {}
         }
     }
-    let e2e = in_e2e_dir || file_name.contains(".e2e.") || file_name.contains("-e2e.");
-    let test_file =
-        !e2e && [".test.", ".spec.", ".smoke.", ".vitest.", ".jest."].iter().any(|marker| file_name.contains(marker));
+    let has_test_marker = [".test.", ".spec.", ".test-d.", ".spec-d.", ".smoke.", ".vitest.", ".jest."]
+        .iter()
+        .any(|marker| file_name.contains(marker));
+    let e2e = in_e2e_dir
+        || file_name.contains(".e2e.")
+        || file_name.contains("-e2e.")
+        || ((in_test_dir || has_test_marker) && (file_name.starts_with("e2e.") || file_name.starts_with("e2e-")));
+    let test_file = !e2e && has_test_marker;
     let support = in_support_dir
         || [".stories.", ".test-helpers.", ".test-utils.", ".mock.", ".mocks.", ".fixture.", ".fixtures."]
             .iter()
@@ -193,6 +199,7 @@ struct Extractor<'a> {
     facts: FileFacts,
     path: Arc<str>,
     enclosing: Option<(SymbolKey, Location)>,
+    anon_async: Option<(SymbolKey, Location)>,
     in_async: bool,
     has_aliased_import: bool,
 }
@@ -204,6 +211,10 @@ impl Extractor<'_> {
 
     pub(super) fn enclosing_key(&self) -> Option<&SymbolKey> {
         self.enclosing.as_ref().map(|(key, _)| key)
+    }
+
+    pub(super) fn blocking_owner(&self) -> Option<&(SymbolKey, Location)> {
+        self.anon_async.as_ref().or(self.enclosing.as_ref())
     }
 
     pub(super) fn loc(&self, node: P<Node>) -> Location {
@@ -256,33 +267,52 @@ impl Extractor<'_> {
         let prod = self.is_production();
         let mut entered: Option<(SymbolKey, Location)> = None;
         let mut entered_async: Option<bool> = None;
+        let mut entered_anon_async: Option<Option<(SymbolKey, Location)>> = None;
         match node.kind() {
             Kind::FunctionDeclaration if prod && node.body().is_some() => {
                 entered = self.function(node, node);
                 entered_async = Some(is_async_fn(node));
+                entered_anon_async = Some(None);
+                if let Some((ref key, _)) = entered {
+                    self.scan_param_error_checks(node, key);
+                }
             }
             Kind::VariableDeclaration if prod => {
                 self.config_zod_schema(node);
                 if let Some(function) = callee_function(node) {
                     entered = self.function(node, function);
                     entered_async = Some(is_async_fn(function));
+                    entered_anon_async = Some(None);
+                    if let Some((ref key, _)) = entered {
+                        self.scan_param_error_checks(function, key);
+                    }
                 }
             }
             Kind::ArrowFunction | Kind::FunctionExpression if prod => {
                 // Only update async state for anonymous callbacks/closures not already entered via VariableDeclaration.
-                let is_var_init = node.parent().is_some_and(|parent| {
-                    parent.kind() == Kind::VariableDeclaration && parent.initializer() == Some(node)
-                });
+                let is_var_init = is_var_initializer(node);
                 if !is_var_init {
-                    entered_async = Some(is_async_fn(node));
+                    if is_async_fn(node) {
+                        if !self.in_async && !(self.enclosing.is_none() && is_iife(node)) {
+                            let (key, at) = self.anon_async_key(node);
+                            self.record_async_callable(&key, &at);
+                            entered_anon_async = Some(Some((key, at)));
+                            entered_async = Some(true);
+                        }
+                    } else if self.in_async && !preserves_async_context(node) {
+                        entered_async = Some(false);
+                        entered_anon_async = Some(None);
+                    }
                 }
             }
             Kind::Constructor | Kind::GetAccessor | Kind::SetAccessor if prod => {
                 entered_async = Some(false);
+                entered_anon_async = Some(None);
             }
             // Instance initializers run as part of the constructor; static ones run where the class is evaluated.
             Kind::PropertyDeclaration if prod && !ast::is_static(node) => {
                 entered_async = Some(false);
+                entered_anon_async = Some(None);
             }
             Kind::CallExpression => {
                 self.call(node);
@@ -298,17 +328,24 @@ impl Extractor<'_> {
                     self.test_call(node);
                 }
             }
-            Kind::NewExpression => self.new_expression(node),
+            Kind::NewExpression => {
+                self.new_expression(node);
+                if prod {
+                    self.promise_executor(node);
+                }
+            }
             Kind::MethodDeclaration if prod => {
                 self.body_shape(node, node);
                 if node.body().is_some() {
                     let is_async = is_async_fn(node);
                     entered_async = Some(is_async);
+                    entered_anon_async = Some(None);
                     if let Some(key) = self.decl_key(node) {
                         let at = self.name_loc(node);
                         if is_async {
                             self.record_async_callable(&key, &at);
                         }
+                        self.scan_param_error_checks(node, &key);
                         entered = Some((key, at));
                     }
                 }
@@ -366,10 +403,12 @@ impl Extractor<'_> {
             Kind::ThrowStatement if prod => self.throw_statement(node),
             Kind::TryStatement if prod => self.try_statement(node),
             Kind::CaseClause => self.name_compare(node),
+            Kind::PropertyAssignment if self.facts.kind == FileKind::Test => self.test_name_property(node),
             _ => {}
         }
         let outer = entered.map(|entry| self.enclosing.replace(entry));
         let outer_async = entered_async.map(|flag| std::mem::replace(&mut self.in_async, flag));
+        let outer_anon_async = entered_anon_async.map(|entry| std::mem::replace(&mut self.anon_async, entry));
         node.for_each_child(&mut |child| {
             self.visit(child);
             false
@@ -379,6 +418,96 @@ impl Extractor<'_> {
         }
         if let Some(outer_async) = outer_async {
             self.in_async = outer_async;
+        }
+        if let Some(outer_anon_async) = outer_anon_async {
+            self.anon_async = outer_anon_async;
+        }
+    }
+
+    fn anon_async_key(&self, node: P<Node>) -> (SymbolKey, Location) {
+        let name = self.anon_async_name(node);
+        let at = self.name_loc(node);
+        let key = SymbolKey { file: Arc::clone(&self.path), pos: token_pos_in(self.file, node), name: intern(&name) };
+        (key, at)
+    }
+
+    fn anon_async_name(&self, node: P<Node>) -> String {
+        if node.kind() == Kind::FunctionExpression
+            && let Some(name) = node.name()
+        {
+            let text = name.text();
+            if !text.is_empty() {
+                return text.to_owned();
+            }
+        }
+        let mut child = node;
+        while let Some(parent) = child.parent() {
+            if matches!(parent.kind(), Kind::ParenthesizedExpression | Kind::AsExpression | Kind::SatisfiesExpression) {
+                child = parent;
+            } else {
+                break;
+            }
+        }
+        if let Some(parent) = child.parent() {
+            match parent.kind() {
+                Kind::PropertyAssignment if parent.initializer() == Some(child) => {
+                    if let Some(name) = parent.name() {
+                        let text = key_name(name);
+                        if !text.is_empty() {
+                            return text.to_owned();
+                        }
+                    }
+                }
+                Kind::ExportAssignment => return "default".to_owned(),
+                Kind::CallExpression if parent.arguments().contains(&child) => {
+                    if let Some(callee) = parent.expression().and_then(member_or_ident) {
+                        let callee_name = callee.text();
+                        if let Some(first_str) = parent.arguments().first().and_then(|&arg| string_literal(arg)) {
+                            return format!("{callee_name}({first_str:?})");
+                        }
+                        return callee_name.to_owned();
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &self.enclosing {
+            Some((enclosing, _)) => format!("{} (async callback)", enclosing.name),
+            None => "<async callback>".to_owned(),
+        }
+    }
+
+    /// In test files, records `name: "..."` inside object matchers like `toMatchObject`, `objectContaining`,
+    /// `toEqual`, and `toStrictEqual` so `undistinguished-error` treats that error name as asserted.
+    fn test_name_property(&mut self, node: P<Node>) {
+        let Some(name) = node.name() else {
+            return;
+        };
+        if !matches!(name.kind(), Kind::Identifier | Kind::StringLiteral) || name.text() != "name" {
+            return;
+        }
+        let Some(value) = node.initializer().and_then(string_literal) else {
+            return;
+        };
+        let mut cur = node.parent();
+        for _ in 0..=4 {
+            let Some(parent) = cur else {
+                return;
+            };
+            match parent.kind() {
+                Kind::ObjectLiteralExpression | Kind::ArrayLiteralExpression | Kind::PropertyAssignment => {
+                    cur = parent.parent();
+                }
+                Kind::CallExpression => {
+                    if parent.expression().and_then(member_or_ident).is_some_and(|callee| {
+                        matches!(callee.text(), "toMatchObject" | "objectContaining" | "toEqual" | "toStrictEqual")
+                    }) {
+                        self.facts.name_compares.push(value.to_owned());
+                    }
+                    return;
+                }
+                _ => return,
+            }
         }
     }
 
@@ -436,11 +565,45 @@ impl Extractor<'_> {
 
     /// The key of a project function, class, or class/interface method.
     pub(super) fn callable_or_method_key(&mut self, symbol: P<Symbol>) -> Option<SymbolKey> {
+        self.resolve_callable_or_method(symbol).map(|(_, key)| key)
+    }
+
+    /// Resolves a project function, class, or class/interface method, unwrapping a single destructured
+    /// `const { foo } = await import("./mod")` binding when present.
+    pub(super) fn resolve_callable_or_method(&mut self, symbol: P<Symbol>) -> Option<(P<Symbol>, SymbolKey)> {
         let &declaration = symbol.declarations().first()?;
+        let (target_sym, declaration) = if declaration.kind() == Kind::BindingElement {
+            let resolved = self.resolve_dynamic_import_binding(declaration)?;
+            (resolved, *resolved.declarations().first()?)
+        } else {
+            (symbol, declaration)
+        };
         let callable =
             matches!(declaration.kind(), Kind::ClassDeclaration | Kind::MethodDeclaration | Kind::MethodSignature)
                 || callee_function(declaration).is_some();
-        if callable { self.decl_key(declaration) } else { None }
+        if callable { Some((target_sym, self.decl_key(declaration)?)) } else { None }
+    }
+
+    fn resolve_dynamic_import_binding(&mut self, declaration: P<Node>) -> Option<P<Symbol>> {
+        let pattern = declaration.parent().filter(|p| p.kind() == Kind::ObjectBindingPattern)?;
+        let var_decl = pattern.parent().filter(|p| p.kind() == Kind::VariableDeclaration)?;
+        let mut init = ast::skip_parentheses(var_decl.initializer()?);
+        while init.kind() == Kind::AwaitExpression {
+            init = ast::skip_parentheses(init.expression()?);
+        }
+        if init.kind() != Kind::CallExpression
+            || init.expression().is_none_or(|callee| callee.kind() != Kind::ImportKeyword)
+        {
+            return None;
+        }
+        let binding = declaration.as_binding_element();
+        let prop_name = binding.property_name().or(binding.name())?;
+        if !matches!(prop_name.kind(), Kind::Identifier | Kind::StringLiteral) {
+            return None;
+        }
+        let pattern_type = self.checker.get_type_at_location(pattern);
+        let prop_sym = self.checker.get_property_of_type_exported(pattern_type, prop_name.text())?;
+        Some(resolve_alias(self.checker, prop_sym))
     }
 
     /// The key of an enum member or of a module-level `const` that holds a literal. A `const` that holds an
@@ -567,6 +730,90 @@ pub(super) fn callee_function_or_method(declaration: P<Node>) -> Option<P<Node>>
 
 pub(super) fn is_async_fn(node: P<Node>) -> bool {
     ast::get_function_flags(Some(node)).contains(FunctionFlags::Async)
+}
+
+fn is_var_initializer(node: P<Node>) -> bool {
+    let mut cur = node;
+    while let Some(parent) = cur.parent() {
+        if parent.kind() == Kind::ParenthesizedExpression {
+            cur = parent;
+        } else {
+            return parent.kind() == Kind::VariableDeclaration && parent.initializer() == Some(cur);
+        }
+    }
+    false
+}
+
+fn is_iife(node: P<Node>) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if parent.kind() == Kind::ParenthesizedExpression {
+            child = parent;
+        } else {
+            return parent.kind() == Kind::CallExpression && parent.expression() == Some(child);
+        }
+    }
+    false
+}
+
+/// Whether a synchronous arrow/function expression runs directly within an enclosing `async` execution context:
+/// a sync IIFE, a Promise combinator (`.then`/`.catch`/`.finally`/`new Promise`), or a synchronous array/collection
+/// iteration callback (`.map`/`.forEach`/`.filter`/etc.).
+fn preserves_async_context(node: P<Node>) -> bool {
+    if is_iife(node) {
+        return true;
+    }
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if parent.kind() == Kind::ParenthesizedExpression {
+            child = parent;
+        } else {
+            break;
+        }
+    }
+    let Some(parent) = child.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        Kind::CallExpression => {
+            if !parent.arguments().contains(&child) {
+                return false;
+            }
+            let Some(callee) = parent.expression().map(ast::skip_parentheses) else {
+                return false;
+            };
+            callee.kind() == Kind::PropertyAccessExpression
+                && callee.name().is_some_and(|name| {
+                    matches!(
+                        name.text(),
+                        "then"
+                            | "catch"
+                            | "finally"
+                            | "forEach"
+                            | "map"
+                            | "flatMap"
+                            | "filter"
+                            | "reduce"
+                            | "reduceRight"
+                            | "some"
+                            | "every"
+                            | "find"
+                            | "findIndex"
+                            | "findLast"
+                            | "findLastIndex"
+                            | "sort"
+                    )
+                })
+        }
+        Kind::NewExpression => {
+            parent.arguments().first() == Some(&child)
+                && parent
+                    .expression()
+                    .map(ast::skip_parentheses)
+                    .is_some_and(|callee| callee.kind() == Kind::Identifier && callee.text() == "Promise")
+        }
+        _ => false,
+    }
 }
 
 /// A string, number, bigint, boolean or `null` literal, in canonical form.
@@ -716,6 +963,13 @@ mod tests {
         assert_eq!(classify_path("tests/db.mock.ts", false), FileKind::Support);
         assert_eq!(classify_path("tests/db.ts", false), FileKind::Test);
         assert_eq!(classify_path("src/app.ts", false), FileKind::Production);
+        assert_eq!(classify_path("src/types.test-d.ts", false), FileKind::Test);
+        assert_eq!(classify_path("src/types.spec-d.ts", false), FileKind::Test);
+        assert_eq!(classify_path("tests/e2e.test.ts", false), FileKind::Support);
+        assert_eq!(classify_path("tests/e2e-build.test.ts", false), FileKind::Support);
+        assert_eq!(classify_path("src/e2e.test.ts", false), FileKind::Support);
+        assert_eq!(classify_path("src/e2e-encryption.ts", false), FileKind::Production);
+        assert_eq!(classify_path("src/e2e.ts", false), FileKind::Production);
     }
 
     #[test]

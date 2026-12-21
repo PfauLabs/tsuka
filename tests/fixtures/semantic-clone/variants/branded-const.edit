@@ -1,0 +1,36 @@
+Two functions using module-level `const` bindings with non-`const` branded `as` assertions are not clones.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
++++
+type SepA = string & { readonly __brand: "A" };
+const SEP = "," as SepA;
+
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, SEP);
+  return `${currency} ${grouped}.${cents}`;
+}
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
++++
+type SepB = string & { readonly __brand: "B" };
+const SEP = "," as SepB;
+
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, SEP);
+  return `${unit} ${grouped}.${cents}`;
+};

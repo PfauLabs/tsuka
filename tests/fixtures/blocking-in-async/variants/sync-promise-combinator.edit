@@ -1,0 +1,32 @@
+Synchronous Promise combinator callbacks inside async functions preserve async context; event listeners stay silent.
+
+--- src/node.d.ts
+  export function existsSync(path: string): boolean;
++++
+  export function existsSync(path: string): boolean;
+  export function rmSync(path: string): void;
+--- src/server.ts
+import { execSync } from "node:child_process";
++++
+import { execSync } from "node:child_process";
+import { rmSync } from "node:fs";
+
+declare const proc: {
+  on(event: string, fn: () => void): void;
+};
+--- src/server.ts
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}
++++
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}
+
+export async function cleanup(path: string): Promise<void> {
+  await Promise.resolve().catch(() => rmSync(path));
+}
+
+export async function installHook(path: string): Promise<void> {
+  proc.on("exit", () => rmSync(path));
+}

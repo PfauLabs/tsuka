@@ -53,7 +53,7 @@ const NODE_BLOCKING: &[BlockingSpec] = &[
 
 impl Extractor<'_> {
     pub(super) fn blocking_call(&mut self, call: P<Node>) {
-        if self.enclosing.is_none() {
+        if self.blocking_owner().is_none() {
             return;
         }
         let Some(target) = call.expression().and_then(member_or_ident).filter(|name| name.kind() == Kind::Identifier)
@@ -72,7 +72,7 @@ impl Extractor<'_> {
         let Some((call_name, async_alt)) = classify_blocking(symbol) else {
             return;
         };
-        let Some((from, from_at)) = self.enclosing.clone() else {
+        let Some((from, from_at)) = self.blocking_owner().cloned() else {
             return;
         };
         self.facts.blocking_calls.push(BlockingCall {

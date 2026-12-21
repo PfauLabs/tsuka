@@ -61,7 +61,8 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
 }
 
 fn distinguished(index: &Index<'_>, class: &Class) -> bool {
-    index.read_whole(&class.key)
+    class.dynamic_fields
+        || index.read_whole(&class.key)
         || index.name_compared(&class.key.name)
         || class.error_names.iter().any(|name| index.name_compared(name))
         // A subclass of a project error that carries read fields (e.g. `code`, `statusCode`) specializes those

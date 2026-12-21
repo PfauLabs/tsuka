@@ -1,0 +1,39 @@
+Reading a config field through a structurally compatible interface in production counts as reading the field, while truly unread fields are still reported.
+
+--- src/config.ts
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
++++
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+  unusedFlag: boolean;
+}
+
+--- src/load.ts
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${cfg.host}:${env.port}`;
+}
++++
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+
+interface RetryLike {
+  host: string;
+  retryBudget: number;
+}
+
+function describeRetry(target: RetryLike): string {
+  return `${target.host}:${target.retryBudget}`;
+}
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${describeRetry(cfg)}:${env.port}`;
+}

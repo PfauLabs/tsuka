@@ -1,4 +1,5 @@
-use tsrs_ast::{self as ast, Kind, Node, Symbol};
+use tsrs_ast::{self as ast, Kind, Node, NodeFlags, Symbol};
+use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::blocking::declared_in_module;
@@ -32,41 +33,166 @@ impl Extractor<'_> {
             return;
         };
         let call_name = match symbol.name() {
-            "now" if owner_name(symbol) == Some("DateConstructor") && !benign_date_now(call) => ClockCall::DateNow,
+            "now" if owner_name(symbol) == Some("DateConstructor") && !self.benign_date_now(call) => ClockCall::DateNow,
             "hrtime" => ClockCall::Hrtime,
-            "setTimeout" if waits(call, Timer::Timeout, symbol) => ClockCall::SetTimeout,
-            "setInterval" if waits(call, Timer::Interval, symbol) => ClockCall::SetInterval,
+            "setTimeout" if self.waits(call, Timer::Timeout, symbol) => ClockCall::SetTimeout,
+            "setInterval" if self.waits(call, Timer::Interval, symbol) => ClockCall::SetInterval,
             _ => return,
         };
         self.facts.clock_reads.push(ClockRead { call: call_name, at: self.loc(call) });
     }
+
+    /// Whether a `setTimeout` or `setInterval` call waits for real time: it has a delay other than `0`, and it is not
+    /// a guard that fails a hanging test or a timeout raced against the real work.
+    fn waits(&mut self, call: P<Node>, timer: Timer, symbol: P<Symbol>) -> bool {
+        // `setTimeout(ms)` from `timers/promises` takes the delay first.
+        let promised = declared_in_module(symbol, "timers/promises");
+        let Some(delay) = call.arguments().get(usize::from(!promised)).map(|&delay| ast::skip_parentheses(delay))
+        else {
+            return false;
+        };
+        // The scanner gives numeric literals their canonical text, so `0.0`, `0x0` and `0_0` read `0` here too.
+        if delay.kind() == Kind::NumericLiteral && delay.text() == "0" {
+            return false;
+        }
+        if timer == Timer::Interval {
+            return true;
+        }
+        if !promised && call.arguments().first().is_some_and(|&callback| is_hang_guard_callback(callback)) {
+            return false;
+        }
+        !(const_number(delay).is_some_and(|ms| ms >= 1_000.0) && self.raced_timeout(call, promised))
+    }
+
+    fn raced_timeout(&mut self, call: P<Node>, promised: bool) -> bool {
+        if inside_promise_race(call) {
+            return true;
+        }
+        let Some(decl) = local_timeout_promise_decl(call, promised) else {
+            return false;
+        };
+        let Some((decl_name, symbol, block)) = local_const_binding(decl) else {
+            return false;
+        };
+        let mut refs = Vec::new();
+        collect_local_refs(self.checker, block, decl_name, symbol, &mut refs);
+        refs.into_iter().any(directly_inside_promise_race)
+    }
+
+    /// `Date.now()` used to build unique string IDs, construct a `new Date(...)` fixture, populate an object-literal
+    /// timestamp field (`{ ts: Date.now() }`), or offset by a wide margin (`>= 10_000` ms or `>= 10` s) does not
+    /// cause clock flakiness.
+    fn benign_date_now(&mut self, call: P<Node>) -> bool {
+        self.benign_date_now_from(call, DateNowState::default(), 0)
+    }
+
+    fn benign_date_now_from(&mut self, start: P<Node>, mut state: DateNowState, depth: u32) -> bool {
+        const MAX_LOCAL_CONST_DEPTH: u32 = 2;
+        let mut node = start;
+        while let Some(parent) = node.parent() {
+            match parent.kind() {
+                Kind::ParenthesizedExpression => {
+                    node = parent;
+                }
+                Kind::TemplateSpan => return true,
+                Kind::PropertyAssignment if !state.narrow_offset && parent.initializer() == Some(node) => return true,
+                Kind::ShorthandPropertyAssignment
+                    if !state.narrow_offset
+                        && parent.name() == Some(node)
+                        && parent.as_shorthand_property_assignment().object_assignment_initializer().is_none()
+                        && parent.parent().is_some_and(|gp| gp.kind() == Kind::ObjectLiteralExpression) =>
+                {
+                    return true;
+                }
+                Kind::VariableDeclaration if depth < MAX_LOCAL_CONST_DEPTH && parent.initializer() == Some(node) => {
+                    let Some((decl_name, symbol, block)) = local_const_binding(parent) else {
+                        return false;
+                    };
+                    let mut refs = Vec::new();
+                    collect_local_refs(self.checker, block, decl_name, symbol, &mut refs);
+                    return !refs.is_empty()
+                        && refs.into_iter().all(|reference| self.benign_date_now_from(reference, state, depth + 1));
+                }
+                Kind::PropertyAccessExpression
+                    if !state.narrow_offset
+                        && parent.expression() == Some(node)
+                        && parent.name().is_some_and(|name| name.text() == "toString") =>
+                {
+                    return true;
+                }
+                Kind::CallExpression => {
+                    let callee = parent.expression().map(ast::skip_parentheses);
+                    if !state.narrow_offset && callee.is_some_and(is_string_call) {
+                        return true;
+                    }
+                    if !state.narrow_offset && callee.is_some_and(is_math_rounding_call) {
+                        node = parent;
+                        continue;
+                    }
+                    return false;
+                }
+                Kind::NewExpression => {
+                    return parent.expression() != Some(node)
+                        && parent
+                            .expression()
+                            .map(ast::skip_parentheses)
+                            .is_some_and(|callee| callee.kind() == Kind::Identifier && callee.text() == "Date");
+                }
+                Kind::BinaryExpression => {
+                    let data = parent.as_binary_expression();
+                    let other = if data.left == node { data.right.get() } else { data.left };
+                    let other = ast::skip_parentheses(other);
+                    match data.operator_token.kind() {
+                        Kind::PlusToken
+                            if !state.narrow_offset
+                                && matches!(
+                                    other.kind(),
+                                    Kind::StringLiteral
+                                        | Kind::NoSubstitutionTemplateLiteral
+                                        | Kind::TemplateExpression
+                                ) =>
+                        {
+                            return true;
+                        }
+                        Kind::SlashToken
+                            if !state.narrow_offset
+                                && !state.in_seconds
+                                && data.left == node
+                                && const_number(other) == Some(1000.0) =>
+                        {
+                            state.in_seconds = true;
+                            node = parent;
+                        }
+                        Kind::PlusToken | Kind::MinusToken => {
+                            let wide_margin = if state.in_seconds { WIDE_MARGIN_MS / 1000.0 } else { WIDE_MARGIN_MS };
+                            if const_number(other).is_some_and(|value| value.abs() >= wide_margin) {
+                                return true;
+                            }
+                            // Still walk up to see if `new Date(Date.now() + 1000)` wraps it, but do not treat a
+                            // narrow-margin offset as a benign fixture property.
+                            state.narrow_offset = true;
+                            node = parent;
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct DateNowState {
+    in_seconds: bool,
+    narrow_offset: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Timer {
     Timeout,
     Interval,
-}
-
-/// Whether a `setTimeout` or `setInterval` call waits for real time: it has a delay other than `0`, and it is not
-/// a guard that fails a hanging test or a timeout raced against the real work.
-fn waits(call: P<Node>, timer: Timer, symbol: P<Symbol>) -> bool {
-    // `setTimeout(ms)` from `timers/promises` takes the delay first.
-    let promised = declared_in_module(symbol, "timers/promises");
-    let Some(delay) = call.arguments().get(usize::from(!promised)).map(|&delay| ast::skip_parentheses(delay)) else {
-        return false;
-    };
-    // The scanner gives numeric literals their canonical text, so `0.0`, `0x0` and `0_0` read `0` here too.
-    if delay.kind() == Kind::NumericLiteral && delay.text() == "0" {
-        return false;
-    }
-    if timer == Timer::Interval {
-        return true;
-    }
-    if !promised && call.arguments().first().is_some_and(|&callback| is_hang_guard_callback(callback)) {
-        return false;
-    }
-    !(const_number(delay).is_some_and(|ms| ms >= 1_000.0) && inside_promise_race(call))
 }
 
 fn spies_on_date_now(call: P<Node>) -> bool {
@@ -77,73 +203,126 @@ fn spies_on_date_now(call: P<Node>) -> bool {
     object.kind() == Kind::Identifier && object.text() == "Date" && string_literal(*method) == Some("now")
 }
 
-/// `Date.now()` used to build unique string IDs, construct a `new Date(...)` fixture, populate an object-literal
-/// timestamp field (`{ ts: Date.now() }`), or offset by a wide margin (`>= 10_000` ms) does not cause clock flakiness.
-fn benign_date_now(call: P<Node>) -> bool {
-    let mut node = call;
-    let mut narrow_offset = false;
-    while let Some(parent) = node.parent() {
-        match parent.kind() {
-            Kind::ParenthesizedExpression => {
-                node = parent;
-            }
-            Kind::TemplateSpan => return true,
-            Kind::PropertyAssignment if !narrow_offset && parent.initializer() == Some(node) => return true,
-            Kind::PropertyAccessExpression
-                if !narrow_offset
-                    && parent.expression() == Some(node)
-                    && parent.name().is_some_and(|name| name.text() == "toString") =>
-            {
-                return true;
-            }
-            Kind::CallExpression => {
-                let callee = parent.expression().map(ast::skip_parentheses);
-                if !narrow_offset && callee.is_some_and(is_string_call) {
-                    return true;
-                }
-                if !narrow_offset && callee.is_some_and(is_math_rounding_call) {
-                    node = parent;
-                    continue;
-                }
-                return false;
-            }
-            Kind::NewExpression => {
-                return parent
-                    .expression()
-                    .map(ast::skip_parentheses)
-                    .is_some_and(|callee| callee.kind() == Kind::Identifier && callee.text() == "Date");
-            }
-            Kind::BinaryExpression => {
-                let data = parent.as_binary_expression();
-                let other = if data.left == node { data.right.get() } else { data.left };
-                let other = ast::skip_parentheses(other);
-                match data.operator_token.kind() {
-                    Kind::PlusToken
-                        if !narrow_offset
-                            && matches!(
-                                other.kind(),
-                                Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral | Kind::TemplateExpression
-                            ) =>
-                    {
-                        return true;
+/// If `decl` is a block-scoped `const x = ...` with a simple identifier name, returns `(name, symbol, block)`.
+fn local_const_binding(decl: P<Node>) -> Option<(P<Node>, P<Symbol>, P<Node>)> {
+    if decl.kind() != Kind::VariableDeclaration || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant) {
+        return None;
+    }
+    let name = decl.name().filter(|n| n.kind() == Kind::Identifier)?;
+    let symbol = decl.symbol()?;
+    let list = decl.parent().filter(|n| n.kind() == Kind::VariableDeclarationList)?;
+    let stmt = list.parent().filter(|n| n.kind() == Kind::VariableStatement)?;
+    let block = stmt.parent().filter(|n| n.kind() == Kind::Block)?;
+    Some((name, symbol, block))
+}
+
+/// Collects identifier references to `symbol` inside `root` (including nested callbacks), excluding `decl_name`.
+fn collect_local_refs(
+    checker: &mut Checker,
+    root: P<Node>,
+    decl_name: P<Node>,
+    symbol: P<Symbol>,
+    out: &mut Vec<P<Node>>,
+) {
+    root.for_each_child(&mut |child| {
+        if child.kind() == Kind::Identifier {
+            if child != decl_name {
+                let parent = child.parent();
+                let shorthand =
+                    parent.is_some_and(|p| p.kind() == Kind::ShorthandPropertyAssignment && p.name() == Some(child));
+                let skip = (ast::is_declaration_name(child) && !shorthand)
+                    || parent.is_some_and(|p| p.kind() == Kind::PropertyAccessExpression && p.name() == Some(child));
+                if !skip {
+                    let resolved = if shorthand {
+                        checker.get_shorthand_assignment_value_symbol(parent)
+                    } else {
+                        checker.get_symbol_at_location_exported(child)
+                    };
+                    if resolved == Some(symbol) {
+                        out.push(child);
                     }
-                    Kind::SlashToken if !narrow_offset && const_number(other) == Some(1000.0) => {
-                        node = parent;
-                    }
-                    Kind::PlusToken | Kind::MinusToken => {
-                        if const_number(other).is_some_and(|value| value.abs() >= WIDE_MARGIN_MS) {
-                            return true;
-                        }
-                        // Still walk up to see if `new Date(Date.now() + 1000)` wraps it, but do not treat a
-                        // narrow-margin offset as a benign fixture property.
-                        narrow_offset = true;
-                        node = parent;
-                    }
-                    _ => return false,
                 }
             }
-            _ => return false,
+            return false;
         }
+        collect_local_refs(checker, child, decl_name, symbol, out);
+        false
+    });
+}
+
+/// Walks up past enclosing parentheses, returning `(parent, child_of_parent)`.
+fn ascend_parens(mut node: P<Node>) -> Option<(P<Node>, P<Node>)> {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == Kind::ParenthesizedExpression {
+            node = parent;
+        } else {
+            return Some((parent, node));
+        }
+    }
+    None
+}
+
+/// Returns the `VariableDeclaration` binding a timeout promise when `call` is either directly `const t = setTimeout(ms)`
+/// (for `timers/promises`) or inside the executor of `const t = new Promise((r) => ... setTimeout(...) ...)`.
+fn local_timeout_promise_decl(call: P<Node>, promised: bool) -> Option<P<Node>> {
+    if promised
+        && let Some((parent, init)) = ascend_parens(call)
+        && parent.kind() == Kind::VariableDeclaration
+        && parent.initializer() == Some(init)
+    {
+        return Some(parent);
+    }
+    let mut cur = call.parent();
+    let executor = loop {
+        let node = cur?;
+        match node.kind() {
+            Kind::ArrowFunction | Kind::FunctionExpression => break node,
+            Kind::FunctionDeclaration
+            | Kind::MethodDeclaration
+            | Kind::GetAccessor
+            | Kind::SetAccessor
+            | Kind::Constructor
+            | Kind::SourceFile => return None,
+            _ => cur = node.parent(),
+        }
+    };
+    let (new_expr, executor_arg) = ascend_parens(executor)?;
+    if new_expr.kind() != Kind::NewExpression
+        || !new_expr
+            .expression()
+            .map(ast::skip_parentheses)
+            .is_some_and(|callee| callee.kind() == Kind::Identifier && callee.text() == "Promise")
+        || !new_expr.arguments().contains(&executor_arg)
+    {
+        return None;
+    }
+    let (decl, init) = ascend_parens(new_expr)?;
+    (decl.kind() == Kind::VariableDeclaration && decl.initializer() == Some(init)).then_some(decl)
+}
+
+fn directly_inside_promise_race(node: P<Node>) -> bool {
+    let mut cur = node.parent();
+    while let Some(ancestor) = cur {
+        if ancestor.kind() == Kind::CallExpression
+            && ancestor.expression().and_then(static_member_names) == Some(("Promise", "race"))
+        {
+            return true;
+        }
+        if matches!(
+            ancestor.kind(),
+            Kind::ArrowFunction
+                | Kind::FunctionExpression
+                | Kind::FunctionDeclaration
+                | Kind::MethodDeclaration
+                | Kind::GetAccessor
+                | Kind::SetAccessor
+                | Kind::Constructor
+                | Kind::Block
+                | Kind::SourceFile
+        ) {
+            return false;
+        }
+        cur = ancestor.parent();
     }
     false
 }
@@ -278,5 +457,54 @@ mod tests {
         let file = facts.files.iter().find(|file| file.path == "src/a.test.ts").unwrap();
         let calls: Vec<_> = file.clock_reads.iter().map(|read| (read.call.label(), read.at.column)).collect();
         assert_eq!(calls, [("setTimeout", 22), ("setInterval", 42), ("Date.now", 30)]);
+    }
+
+    #[test]
+    fn local_const_date_now_and_raced_timeouts_respect_edge_cases() {
+        let dir = crate::tests::TempDir::new("clock-local-const");
+        let overlay = BTreeMap::from([
+            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
+            (
+                "src/timers.d.ts".to_owned(),
+                FileOverride::Replace(
+                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#
+                        .to_owned(),
+                ),
+            ),
+            (
+                "src/a.test.ts".to_owned(),
+                FileOverride::Replace(
+                    r#"
+                    import { setTimeout as delay } from "node:timers/promises";
+
+                    export async function cases(work: () => Promise<void>, use: (v: unknown) => void) {
+                        const promised = delay(5_000);
+                        await Promise.race([work(), promised]);
+
+                        const now = Date.now();
+                        use(() => new Date(now + 60_000));
+
+                        const nowSec = Math.floor(Date.now() / 1000);
+                        use(nowSec + 100);
+
+                        const nested = new Promise((r) => {
+                            const inner = () => setTimeout(r, 5_000);
+                            inner();
+                        });
+                        await Promise.race([work(), nested]);
+
+                        const unused = Date.now();
+                        void 0;
+                    }
+                    "#
+                    .to_owned(),
+                ),
+            ),
+        ]);
+        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+        let file = facts.files.iter().find(|file| file.path == "src/a.test.ts").unwrap();
+        let calls: Vec<_> = file.clock_reads.iter().map(|read| (read.call.label(), read.at.line)).collect();
+        // Only the nested-function setTimeout (line 15) and the unused Date.now (line 20) should fire.
+        assert_eq!(calls, [("setTimeout", 15), ("Date.now", 20)]);
     }
 }

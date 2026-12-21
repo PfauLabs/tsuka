@@ -1,0 +1,3 @@
+- error[stringly-matched-error]: distinguishes errors from `openSession` by matching message text `"rate limited"` with `includes`
+- error[stringly-matched-error]: distinguishes errors from `openSession` by matching message text `"rate limited"` with `includes`
++ error[stringly-matched-error]: distinguishes errors from `openSession` by matching message text `"rate limited"` with `RegExp.test`

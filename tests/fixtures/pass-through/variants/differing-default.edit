@@ -1,0 +1,10 @@
+A wrapper with a different default value than the callee is not a pass-through.
+
+--- src/repo.ts
+  constructor(readonly size: number) {}
++++
+  constructor(readonly size: number = 10) {}
+--- src/service.ts
+export function createCache(size: number): Cache {
++++
+export function createCache(size: number = 20): Cache {

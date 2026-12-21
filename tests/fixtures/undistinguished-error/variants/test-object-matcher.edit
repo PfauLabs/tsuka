@@ -1,0 +1,15 @@
+A test asserting `{ name: "..." }` inside an object matcher tells the error apart.
+
+--- test/main.test.ts
++++
+import { find } from "../src/main.js";
+
+declare function expect(value: unknown): {
+  toMatchObject(expected: Record<string, unknown>): void;
+};
+
+try {
+  find("");
+} catch (error) {
+  expect(error).toMatchObject({ name: "ValidationError" });
+}

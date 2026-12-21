@@ -1,0 +1,37 @@
+Destructured dynamic `await import(...)` bindings (including renamed bindings) track call edges for catch matching.
+
+--- src/sub.ts
++++
+export function run(token: string): string {
+  throw new Error(`sub worker failed for ${token}`);
+}
+--- src/handler.ts
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
+
+export async function handleDynamic(token: string): Promise<string> {
+  try {
+    const { run: execute } = await import("./sub.js");
+    return execute(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("worker failed")) {
+      return "retry";
+    }
+    throw err;
+  }
+}

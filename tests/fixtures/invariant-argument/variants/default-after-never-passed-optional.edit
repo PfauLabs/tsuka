@@ -1,0 +1,10 @@
+A defaulted parameter after a never-passed optional `?` parameter is still reported (with autofix cleared).
+
+--- src/api.ts
+export function format(value: number, unit: string = "ms"): string {
++++
+export function format(value?: number, unit: string = "ms"): string {
+--- src/page.ts
+  return format(n, "s") + format(n + 1, "m") + draw("box") + draw("circle");
++++
+  return format(undefined, "s") + format(undefined, "m") + draw("box") + draw("circle");

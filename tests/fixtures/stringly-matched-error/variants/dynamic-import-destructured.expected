@@ -1,0 +1,1 @@
++ error[stringly-matched-error]: distinguishes errors from `run` by matching message text `"worker failed"` with `includes`

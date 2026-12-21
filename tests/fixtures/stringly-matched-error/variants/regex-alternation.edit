@@ -1,0 +1,42 @@
+Plain regex alternations emit one finding for the first matching branch; regexes with metacharacters stay silent.
+
+--- src/handler.ts
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && /rate limited|session rate/i.test(err.message)) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && /session (rate|limited)/i.test(err.message)) {
+      return "retry";
+    }
+    throw err;
+  });
+}

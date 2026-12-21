@@ -1,0 +1,45 @@
+Const string and const RegExp needles on the catch side are resolved through one hop.
+
+--- src/handler.ts
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+const RATE_LIMIT_PREFIX = "session rate limited";
+const RATE_LIMIT_RE = /rate limited/i;
+
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith(RATE_LIMIT_PREFIX)) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && RATE_LIMIT_RE.test(err.message)) {
+      return "retry";
+    }
+    throw err;
+  });
+}

@@ -5,7 +5,7 @@ use tsrs_checker::Type;
 use tsrs_core::P;
 
 use super::refs::COLLECTIONS;
-use super::{Extractor, declared_in_libs, errors, is_equality, string_literal, stubs, types};
+use super::{Extractor, declared_in_libs, errors, is_equality, static_member_names, string_literal, stubs, types};
 use crate::facts::{
     Class, ImplementsEntry, Interface, Member, MemberKind, MethodForward, SharedObject, SymbolKey, Variable, Visibility,
 };
@@ -39,6 +39,7 @@ impl Extractor<'_> {
             decorated: ast::has_decorators(class),
             error_names,
             message_template: error && passes_own_text(class),
+            dynamic_fields: error && has_dynamic_fields(class),
             type_params: types::type_params(class),
             members,
         });
@@ -86,7 +87,7 @@ impl Extractor<'_> {
         }
 
         let error = self.extends_error(declared, 0);
-        let error_names = if error { assigned_names(class) } else { Vec::new() };
+        let error_names = if error { self.assigned_names(class) } else { Vec::new() };
         (error, error_names, members)
     }
 
@@ -342,6 +343,57 @@ impl Extractor<'_> {
             self.facts.name_compares.push(name.to_owned());
         }
     }
+
+    /// String literals that a class assigns to `name`, in a property initializer or in its constructor,
+    /// including one hop through a `const` variable binding.
+    fn assigned_names(&mut self, class: P<Node>) -> Vec<String> {
+        let mut names = Vec::new();
+        for &member in class.members() {
+            match member.kind() {
+                Kind::PropertyDeclaration
+                    if member.name().is_some_and(|name| {
+                        matches!(name.kind(), Kind::Identifier | Kind::StringLiteral) && name.text() == "name"
+                    }) =>
+                {
+                    if let Some(init) = member.initializer()
+                        && let Some(name) = self.const_string_literal(init)
+                    {
+                        names.push(name.to_owned());
+                    }
+                }
+                Kind::Constructor => {
+                    let statements = member.body().map_or(&[][..], |body| body.statements());
+                    for &statement in statements {
+                        if let Some(rhs) = assigned_name_rhs(statement)
+                            && let Some(name) = self.const_string_literal(rhs)
+                        {
+                            names.push(name.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// String literal from `expr`, or one hop through a `const` identifier binding.
+    fn const_string_literal(&mut self, expr: P<Node>) -> Option<&'static str> {
+        if let Some(lit) = string_literal(expr) {
+            return Some(lit);
+        }
+        let rhs = ast::skip_parentheses(expr);
+        if rhs.kind() != Kind::Identifier {
+            return None;
+        }
+        let decl = self.resolve_decl(rhs)?;
+        if decl.kind() != Kind::VariableDeclaration
+            || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
+        {
+            return None;
+        }
+        decl.initializer().and_then(string_literal)
+    }
 }
 
 /// `new Map()` and the like.
@@ -372,7 +424,6 @@ fn this_member(node: P<Node>) -> Option<&'static str> {
     node.name().map(|name| name.text())
 }
 
-/// String literals that a class assigns to `name`, in a property initializer or in its constructor.
 /// Whether a constructor's `super(...)` call passes text of its own, beyond the parameters it forwards.
 fn passes_own_text(class: P<Node>) -> bool {
     let has_words = |argument: P<Node>| {
@@ -394,29 +445,41 @@ fn passes_own_text(class: P<Node>) -> bool {
         .any(|call| call.arguments().iter().any(|&argument| has_words(argument)))
 }
 
-fn assigned_names(class: P<Node>) -> Vec<String> {
-    let mut names = Vec::new();
-    for &member in class.members() {
-        match member.kind() {
-            Kind::PropertyDeclaration
-                if member.name().is_some_and(|name| {
-                    matches!(name.kind(), Kind::Identifier | Kind::StringLiteral) && name.text() == "name"
-                }) =>
-            {
-                names.extend(member.initializer().and_then(string_literal).map(str::to_owned));
-            }
-            Kind::Constructor => {
-                let statements = member.body().map_or(&[][..], |body| body.statements());
-                names.extend(statements.iter().filter_map(|&statement| assigned_name(statement).map(str::to_owned)));
-            }
-            _ => {}
-        }
-    }
-    names
+/// Whether a class declares an index signature or its constructor calls `Object.assign(this, ...)`.
+fn has_dynamic_fields(class: P<Node>) -> bool {
+    class.members().iter().any(|&member| match member.kind() {
+        Kind::IndexSignature => true,
+        Kind::Constructor => member.body().is_some_and(assigns_to_this),
+        _ => false,
+    })
 }
 
-/// The string literal in a `this.name = "..."` statement.
-fn assigned_name(statement: P<Node>) -> Option<&'static str> {
+/// Whether `node` contains `Object.assign(this, ...)` without crossing into nested functions or classes.
+fn assigns_to_this(node: P<Node>) -> bool {
+    if node.kind() == Kind::CallExpression
+        && node.expression().and_then(static_member_names) == Some(("Object", "assign"))
+        && matches!(node.arguments(), [first, _, ..] if ast::skip_parentheses(*first).kind() == Kind::ThisKeyword)
+    {
+        return true;
+    }
+    node.for_each_child(&mut |child| {
+        if matches!(
+            child.kind(),
+            Kind::FunctionDeclaration
+                | Kind::FunctionExpression
+                | Kind::ArrowFunction
+                | Kind::ClassDeclaration
+                | Kind::ClassExpression
+                | Kind::MethodDeclaration
+        ) {
+            return false;
+        }
+        assigns_to_this(child)
+    })
+}
+
+/// The right-hand side of a `this.name = <expr>` statement.
+fn assigned_name_rhs(statement: P<Node>) -> Option<P<Node>> {
     if statement.kind() != Kind::ExpressionStatement {
         return None;
     }
@@ -425,15 +488,21 @@ fn assigned_name(statement: P<Node>) -> Option<&'static str> {
     if data.operator_token.kind() != Kind::EqualsToken || this_member(data.left) != Some("name") {
         return None;
     }
-    string_literal(data.right.get())
+    Some(data.right.get())
 }
 
-/// The string literal that `node` compares some value's `name` with: `error.name === "NotFound"`, or a `case` of
-/// a `switch (error.name)`.
+/// The string literal that `node` compares some value's `name` with: `error.name === "NotFound"`,
+/// `error["name"] === "NotFound"`, or a `case` of a `switch (error.name)` / `switch (error["name"])`.
 fn compared_name(node: P<Node>) -> Option<&'static str> {
     let reads_name = |node: P<Node>| {
         let node = ast::skip_parentheses(node);
-        node.kind() == Kind::PropertyAccessExpression && node.name().is_some_and(|name| name.text() == "name")
+        match node.kind() {
+            Kind::PropertyAccessExpression => node.name().is_some_and(|name| name.text() == "name"),
+            Kind::ElementAccessExpression => {
+                string_literal(node.as_element_access_expression().argument_expression) == Some("name")
+            }
+            _ => false,
+        }
     };
     if node.kind() == Kind::CaseClause {
         let switch = node.parent()?.parent()?;

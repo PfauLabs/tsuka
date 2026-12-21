@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, Symbol, SymbolFlags};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
 use tsrs_checker::types::{ContextFlags, ObjectFlags, TypeFlags};
 use tsrs_core::P;
@@ -617,9 +617,41 @@ impl Extractor<'_> {
 
     fn collect_class_fields(&mut self) -> BTreeMap<String, Vec<ClassField>> {
         let mut classes = Vec::new();
+        let mut interfaces = Vec::new();
+        let mut type_aliases = Vec::new();
+        let mut zod_vars = Vec::new();
         for &file in self.files {
-            collect_classes(file.as_node(), &mut classes);
+            collect_structural_owners(file.as_node(), &mut classes, &mut interfaces, &mut type_aliases, &mut zod_vars);
         }
+        let mut implementing_classes: BTreeSet<P<Node>> = BTreeSet::new();
+        let mut implemented_ifaces: BTreeSet<P<Node>> = BTreeSet::new();
+        let mut worklist: Vec<P<Node>> = Vec::new();
+        for &class in &classes {
+            let Some(clause) = ast::get_heritage_clause(class, Kind::ImplementsKeyword) else {
+                continue;
+            };
+            for &named in clause.as_heritage_clause().types().nodes() {
+                if let Some(iface) = self.heritage_interface(named) {
+                    implementing_classes.insert(class);
+                    if implemented_ifaces.insert(iface) {
+                        worklist.push(iface);
+                    }
+                }
+            }
+        }
+        while let Some(iface) = worklist.pop() {
+            let Some(clause) = ast::get_heritage_clause(iface, Kind::ExtendsKeyword) else {
+                continue;
+            };
+            for &named in clause.as_heritage_clause().types().nodes() {
+                if let Some(base) = self.heritage_interface(named)
+                    && implemented_ifaces.insert(base)
+                {
+                    worklist.push(base);
+                }
+            }
+        }
+
         let mut fields: BTreeMap<String, Vec<ClassField>> = BTreeMap::new();
         for class in classes {
             let Some(symbol) = class.symbol() else {
@@ -627,7 +659,8 @@ impl Extractor<'_> {
             };
             let instance = self.checker.get_declared_type_of_symbol_exported(symbol);
             let generic = !class.type_parameters().is_empty();
-            for field in instance_fields(class) {
+            let include_methods = implementing_classes.contains(&class);
+            for field in structural_class_members(class, include_methods) {
                 let Some(name) = field.name() else {
                     continue;
                 };
@@ -637,7 +670,145 @@ impl Extractor<'_> {
                 }
             }
         }
+        for iface in interfaces {
+            if iface.flags().contains(NodeFlags::Ambient) {
+                continue;
+            }
+            let Some(symbol) = iface.symbol().filter(|symbol| symbol.declarations().len() == 1) else {
+                continue;
+            };
+            let Some(iface_key) = self.decl_key(iface) else {
+                continue;
+            };
+            if self.public.contains(&iface_key) {
+                continue;
+            }
+            let is_implemented = implemented_ifaces.contains(&iface);
+            let members = iface.members();
+            let callable = members.iter().any(|&member| {
+                !matches!(
+                    member.kind(),
+                    Kind::PropertySignature | Kind::MethodSignature | Kind::GetAccessor | Kind::SetAccessor
+                )
+            });
+            if callable {
+                continue;
+            }
+            let declared = self.checker.get_declared_type_of_symbol_exported(symbol);
+            let generic = !iface.type_parameters().is_empty();
+            for &member in members {
+                if !is_implemented && member.kind() != Kind::PropertySignature {
+                    continue;
+                }
+                let Some(name) = member.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
+                    continue;
+                };
+                let prop_name = ast::get_property_name_for_property_name_node(name);
+                if let Some(key) = self.decl_key(member) {
+                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
+                        class: iface,
+                        instance: declared,
+                        generic,
+                        key,
+                    });
+                }
+            }
+        }
+        for alias in type_aliases {
+            if alias.flags().contains(NodeFlags::Ambient) {
+                continue;
+            }
+            let Some(type_node) = alias.type_node().filter(|node| node.kind() == Kind::TypeLiteral) else {
+                continue;
+            };
+            let Some(alias_key) = self.decl_key(alias) else {
+                continue;
+            };
+            if self.public.contains(&alias_key) {
+                continue;
+            }
+            let declared = self.checker.get_type_from_type_node_exported(type_node);
+            let generic = !alias.type_parameters().is_empty();
+            for &member in type_node.members() {
+                if member.kind() != Kind::PropertySignature {
+                    continue;
+                }
+                let Some(name) = member.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
+                    continue;
+                };
+                let prop_name = ast::get_property_name_for_property_name_node(name);
+                if let Some(key) = self.decl_key(member) {
+                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
+                        class: alias,
+                        instance: declared,
+                        generic,
+                        key,
+                    });
+                }
+            }
+        }
+        for var in zod_vars {
+            let Some(init) = var.initializer() else {
+                continue;
+            };
+            let Some(shape) = self.zod_object_shape(init) else {
+                continue;
+            };
+            let Some(var_key) = self.decl_key(var) else {
+                continue;
+            };
+            if self.public.contains(&var_key) {
+                continue;
+            }
+            let Some(output_type) = self.zod_output_type(init) else {
+                continue;
+            };
+            for &prop in shape.properties() {
+                if prop.kind() != Kind::PropertyAssignment {
+                    continue;
+                }
+                let Some(name) = prop.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
+                    continue;
+                };
+                let prop_name = ast::get_property_name_for_property_name_node(name);
+                if let Some(key) = self.decl_key(prop) {
+                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
+                        class: var,
+                        instance: output_type,
+                        generic: false,
+                        key,
+                    });
+                }
+            }
+        }
         fields
+    }
+
+    /// Resolves the parsed output object type of a `z.object({ ... })` schema expression (stripping optionality).
+    fn zod_output_type(&mut self, init: P<Node>) -> Option<P<Type>> {
+        let schema_type = self.checker.get_type_at_location(init);
+        if let Some(parse_prop) = self.checker.get_property_of_type_exported(schema_type, "parse") {
+            let parse_type = self.checker.get_type_of_symbol_exported(parse_prop);
+            if let Some(&sig) =
+                self.checker.get_signatures_of_type_exported(parse_type, tsrs_checker::SignatureKind::Call).first()
+            {
+                let ret = self.checker.get_return_type_of_signature_exported(sig);
+                let ret = self.checker.get_non_nullable_type(ret);
+                if !ret.flags().intersects(TypeFlags::AnyOrUnknown) {
+                    return Some(ret);
+                }
+            }
+        }
+        self.reference_arguments(schema_type).first().map(|&t| self.checker.get_non_nullable_type(t))
+    }
+
+    fn heritage_interface(&mut self, named: P<Node>) -> Option<P<Node>> {
+        let name = match named.kind() {
+            Kind::TypeReference => Some(named.as_type_reference_node().type_name),
+            _ => named.expression(),
+        }?;
+        let decl = self.resolve_decl(name)?;
+        if decl.kind() == Kind::InterfaceDeclaration && self.decl_key(decl).is_some() { Some(decl) } else { None }
     }
 
     pub(super) fn destructured(&mut self, element: P<Node>) {
@@ -766,7 +937,9 @@ impl Extractor<'_> {
             t.types()
         } else {
             self.collect_whole_read_type(t, out);
-            self.reference_arguments(t)
+            // Passing a Zod schema builder (e.g. `z.array(SubSchema)`) does not hand out a parsed value of its
+            // inferred object type.
+            if t.symbol().is_some_and(super::config::is_zod_symbol) { &[] } else { self.reference_arguments(t) }
         };
         for &part in parts {
             self.collect_handed_out(part, depth + 1, out);
@@ -841,27 +1014,51 @@ impl Extractor<'_> {
     }
 }
 
-fn collect_classes(node: P<Node>, classes: &mut Vec<P<Node>>) {
+fn collect_structural_owners(
+    node: P<Node>,
+    classes: &mut Vec<P<Node>>,
+    interfaces: &mut Vec<P<Node>>,
+    type_aliases: &mut Vec<P<Node>>,
+    zod_vars: &mut Vec<P<Node>>,
+) {
     node.for_each_child(&mut |child| {
-        if child.kind() == Kind::ClassDeclaration {
-            classes.push(child);
+        match child.kind() {
+            Kind::ClassDeclaration => classes.push(child),
+            Kind::InterfaceDeclaration => interfaces.push(child),
+            Kind::TypeAliasDeclaration if child.type_node().is_some_and(|node| node.kind() == Kind::TypeLiteral) => {
+                type_aliases.push(child);
+            }
+            Kind::VariableDeclaration
+                if child.type_node().is_none() && child.initializer().is_some() && is_top_level_var(child) =>
+            {
+                zod_vars.push(child);
+            }
+            _ => {}
         }
-        collect_classes(child, classes);
+        collect_structural_owners(child, classes, interfaces, type_aliases, zod_vars);
         false
     });
 }
 
-/// The non-private instance fields of a class, parameter properties included.
-fn instance_fields(class: P<Node>) -> Vec<P<Node>> {
+/// The non-private instance fields of a class (parameter properties included), plus non-private instance methods and
+/// accessors when `include_methods` is set (for classes implementing a project interface).
+fn structural_class_members(class: P<Node>, include_methods: bool) -> Vec<P<Node>> {
     let visible = |node: P<Node>| {
         !ast::has_syntactic_modifier(node, ModifierFlags::Private | ModifierFlags::Static)
             && node.name().is_some_and(|name| name.kind() != Kind::PrivateIdentifier)
     };
-    let mut fields = Vec::new();
+    let mut members = Vec::new();
     for &member in class.members() {
         match member.kind() {
-            Kind::PropertyDeclaration if visible(member) => fields.push(member),
-            Kind::Constructor => fields.extend(
+            Kind::PropertyDeclaration if visible(member) => members.push(member),
+            Kind::MethodDeclaration | Kind::GetAccessor | Kind::SetAccessor
+                if include_methods
+                    && visible(member)
+                    && member.name().is_some_and(|name| name.kind() != Kind::ComputedPropertyName) =>
+            {
+                members.push(member);
+            }
+            Kind::Constructor => members.extend(
                 member
                     .parameters()
                     .iter()
@@ -871,7 +1068,7 @@ fn instance_fields(class: P<Node>) -> Vec<P<Node>> {
             _ => {}
         }
     }
-    fields
+    members
 }
 
 /// A project interface or type literal may describe a class's instances, so a member read through one, or through
@@ -879,8 +1076,12 @@ fn instance_fields(class: P<Node>) -> Vec<P<Node>> {
 fn structural(symbol: P<Symbol>) -> bool {
     symbol.declarations().is_empty()
         || symbol.declarations().iter().any(|&declaration| {
-            matches!(declaration.kind(), Kind::PropertySignature | Kind::MethodSignature)
-                && !in_declaration_file(declaration)
+            let is_structural_decl = matches!(declaration.kind(), Kind::PropertySignature | Kind::MethodSignature)
+                || (declaration.kind() == Kind::GetAccessor
+                    && declaration
+                        .parent()
+                        .is_some_and(|parent| matches!(parent.kind(), Kind::InterfaceDeclaration | Kind::TypeLiteral)));
+            is_structural_decl && !in_declaration_file(declaration)
         })
 }
 
@@ -920,7 +1121,10 @@ fn ref_kinds(identifier: P<Node>, reference: P<Node>) -> &'static [RefKind] {
             &[RefKind::Implements]
         };
     }
-    if ast::is_part_of_type_node(identifier) || ast::is_part_of_type_query(identifier) {
+    if ast::is_part_of_type_node(identifier)
+        || ast::is_part_of_type_query(identifier)
+        || in_type_computed_property_name(identifier)
+    {
         return &[RefKind::Type];
     }
     let Some(parent) = parent else {
@@ -950,6 +1154,41 @@ fn ref_kinds(identifier: P<Node>, reference: P<Node>) -> &'static [RefKind] {
     }
 }
 
+/// Whether `identifier` sits inside a computed property name (`[SYM]`, `[ns.SYM]`, `[(SYM)]`) on a type-level
+/// member signature (`PropertySignature`, `MethodSignature`, or `GetAccessor`/`SetAccessor` inside an interface or
+/// type literal). TypeScript erases these at emit time, so they are type-only references.
+fn in_type_computed_property_name(mut node: P<Node>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            Kind::ComputedPropertyName => {
+                return parent.parent().is_some_and(|owner| match owner.kind() {
+                    Kind::PropertySignature | Kind::MethodSignature => true,
+                    Kind::GetAccessor | Kind::SetAccessor => owner.parent().is_some_and(|container| {
+                        matches!(container.kind(), Kind::InterfaceDeclaration | Kind::TypeLiteral)
+                    }),
+                    _ => false,
+                });
+            }
+            Kind::PropertyAccessExpression
+            | Kind::ParenthesizedExpression
+            | Kind::ElementAccessExpression
+            | Kind::AsExpression
+            | Kind::SatisfiesExpression
+            | Kind::TypeAssertionExpression
+            | Kind::NonNullExpression
+            | Kind::PrefixUnaryExpression
+            | Kind::BinaryExpression
+            | Kind::ConditionalExpression
+            | Kind::TemplateExpression
+            | Kind::TemplateSpan => {
+                node = parent;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Whether the update or compound assignment that `reference` is the target of stands where its value is unused.
 fn result_unused(reference: P<Node>) -> bool {
     let target = skip_parenthesized_ancestors(reference);
@@ -967,5 +1206,70 @@ fn result_unused(reference: P<Node>) -> bool {
             data.operator_token.kind() == Kind::CommaToken && data.left == update
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use crate::facts::RefKind;
+    use crate::{FileOverride, Options, analyze_overlay};
+
+    fn analyze_files(name: &str, files: &[(&str, &str)]) -> crate::facts::ProgramFacts {
+        let dir = crate::tests::TempDir::new(name);
+        let mut overlay = BTreeMap::new();
+        overlay.insert("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned()));
+        for &(path, contents) in files {
+            overlay.insert(path.to_owned(), FileOverride::Replace(contents.to_owned()));
+        }
+        analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap()
+    }
+
+    #[test]
+    fn computed_property_names_in_type_positions_are_type_only() {
+        let facts = analyze_files(
+            "computed-prop-types",
+            &[
+                ("src/sym.ts", "export const DRAFT: unique symbol = Symbol('draft');\n"),
+                (
+                    "src/type-only.ts",
+                    r#"
+                    import { DRAFT } from "./sym.js";
+                    import * as ns from "./sym.js";
+                    export interface Box {
+                        [DRAFT]: string;
+                        [(DRAFT)](): void;
+                        get [ns.DRAFT](): number;
+                    }
+                    export type Alias = {
+                        [DRAFT]: boolean;
+                        [ns.DRAFT]: number;
+                    };
+                    "#,
+                ),
+                (
+                    "src/runtime.ts",
+                    r#"
+                    import { DRAFT } from "./sym.js";
+                    export const obj = { [DRAFT]: 1 };
+                    export class Holder {
+                        [DRAFT] = 2;
+                        [DRAFT]() {}
+                    }
+                    "#,
+                ),
+            ],
+        );
+
+        let type_only = facts.files.iter().find(|f| f.path == "src/type-only.ts").unwrap();
+        let type_refs: Vec<_> = type_only.refs.iter().filter(|r| r.to.name.as_ref() == "DRAFT").collect();
+        assert!(!type_refs.is_empty());
+        assert!(type_refs.iter().all(|r| r.kind == RefKind::Type), "expected only Type refs: {type_refs:?}");
+
+        let runtime = facts.files.iter().find(|f| f.path == "src/runtime.ts").unwrap();
+        let runtime_refs: Vec<_> = runtime.refs.iter().filter(|r| r.to.name.as_ref() == "DRAFT").collect();
+        assert_eq!(runtime_refs.len(), 3, "expected 3 runtime refs: {runtime_refs:?}");
+        assert!(runtime_refs.iter().all(|r| r.kind == RefKind::Read), "expected Read refs: {runtime_refs:?}");
     }
 }

@@ -670,7 +670,7 @@ fn cli_supports_dry_run_git_clean_check_baseline_and_check_hints() {
 }
 
 #[test]
-fn preserves_clean_fixes_alongside_preexisting_ts_error_and_rejects_ts1016() {
+fn preserves_clean_fixes_alongside_preexisting_ts_error_and_avoids_ts1016() {
     let dir = scratch("preexisting-and-ts1016");
     write_files(
         &dir,
@@ -685,27 +685,84 @@ fn preserves_clean_fixes_alongside_preexisting_ts_error_and_rejects_ts1016() {
                  \n\
                  export function format(prefix?: string, suffix?: string): string {\n\
                  \x20 return `${prefix ?? \"\"}${suffix ?? \"\"}`;\n\
+                 }\n\
+                 \n\
+                 export function pick(flag: boolean): string | null {\n\
+                 \x20 return flag ? \"a\" : \"b\";\n\
                  }\n",
             ),
             (
                 "src/main.ts",
-                "import { greet, format } from \"./api.js\";\n\
-                 console.log(greet(\"a\"), greet(\"b\"), format(undefined, \"!\"), format(\"hi\", \"?\"));\n",
+                "import { greet, format, pick } from \"./api.js\";\n\
+                 let chosen = pick(true);\n\
+                 chosen = null;\n\
+                 console.log(greet(\"a\"), greet(\"b\"), format(undefined, \"!\"), format(\"hi\", \"?\"), chosen);\n",
             ),
         ],
     );
 
     let options = Options { rules: BTreeSet::from(["overwide-contract"]), ..Options::default() };
+    // `format(suffix)` stays silent rather than emitting a TS1016-violating finding.
+    let before = tsuka::check(&dir, &options).unwrap();
+    assert!(
+        !before.findings.iter().any(|finding| finding.key.contains("format")),
+        "unexpected finding on `format`: {:?}",
+        before.findings.iter().map(|finding| &finding.key).collect::<Vec<_>>()
+    );
+
     let fixed = fix(&dir, &options, &allow_dirty()).unwrap();
     // `greet(name)` fixes cleanly despite the unrelated TS error in `broken_unrelated.ts`;
-    // `format(suffix)` would violate TS1016 (required parameter after optional `prefix?`) and is bisected out.
+    // `pick:return` introduces TS2322 (`chosen = null` after narrowing inferred `chosen` to `string`) and is bisected out.
     assert_eq!(fixed.applied.len(), 1);
     assert_eq!(fixed.broken.len(), 1);
-    assert!(fixed.broken[0].1.contains("TS1016"), "unexpected error: {}", fixed.broken[0].1);
+    assert!(fixed.broken[0].1.contains("TS2322"), "unexpected error: {}", fixed.broken[0].1);
 
     let api = fs::read_to_string(dir.join("src/api.ts")).unwrap();
     assert!(api.contains("export function greet(name: string): string {"));
     assert!(api.contains("export function format(prefix?: string, suffix?: string): string {"));
+    assert!(api.contains("export function pick(flag: boolean): string | null {"));
+}
+
+#[test]
+fn clears_autofix_on_chained_optional_and_default_after_never_passed_optional() {
+    let dir = scratch("chained-optional-and-default-after-optional");
+    write_files(
+        &dir,
+        &[
+            ("tsconfig.json", TSCONFIG),
+            (
+                "src/api.ts",
+                "export function pair(first?: string, second?: string): string {\n\
+                 \x20 first = first ?? \"fallback\";\n\
+                 \x20 return `${first}:${second ?? \"\"}`;\n\
+                 }\n\
+                 \n\
+                 export function tagged(prefix?: string, unit: string = \"ms\"): string {\n\
+                 \x20 return `${prefix ?? \"\"}:${unit}`;\n\
+                 }\n",
+            ),
+            (
+                "src/main.ts",
+                "import { pair, tagged } from \"./api.js\";\n\
+                 console.log(pair(\"a\", \"b\"), pair(\"c\", \"d\"), tagged(undefined, \"s\"), tagged(undefined, \"m\"));\n",
+            ),
+        ],
+    );
+
+    let options = Options { rules: BTreeSet::from(["overwide-contract", "invariant-argument"]), ..Options::default() };
+    let report = tsuka::check(&dir, &options).unwrap();
+    let keys: Vec<&str> = report.findings.iter().map(|finding| finding.key.as_str()).collect();
+    // `pair(first)` is unfixable (reassigned), so `pair(second)` must also have its autofix cleared;
+    // `tagged(prefix)` is NeverPassed (unfixable), so `tagged(unit)` DefaultOverridden must also clear autofix.
+    assert!(keys.contains(&"src/api.ts#pair(first)"), "keys: {keys:?}");
+    assert!(keys.contains(&"src/api.ts#pair(second)"), "keys: {keys:?}");
+    assert!(keys.contains(&"src/api.ts#tagged(prefix)"), "keys: {keys:?}");
+    assert!(keys.contains(&"src/api.ts#tagged(unit)"), "keys: {keys:?}");
+
+    let fixed = fix(&dir, &options, &allow_dirty()).unwrap();
+    assert!(fixed.applied.is_empty(), "applied: {:?}", fixed.applied);
+    assert!(fixed.broken.is_empty(), "broken: {:?}", fixed.broken);
+    assert_eq!(fixed.left.findings.len(), 4, "left: {:?}", fixed.left.findings);
 }
 
 #[test]
