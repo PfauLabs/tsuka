@@ -204,27 +204,12 @@ impl Extractor<'_> {
     fn same_static_default(&mut self, a: P<Node>, b: P<Node>) -> bool {
         let a = ast::skip_parentheses(a);
         let b = ast::skip_parentheses(b);
-        if let (Some(la), Some(lb)) = (literal(a), literal(b)) {
-            return la == lb;
+        match (self.arg_value(a), self.arg_value(b)) {
+            (ArgValue::Other, ArgValue::Other) => {
+                matches!((empty_literal(a), empty_literal(b)), (Some(ea), Some(eb)) if ea == eb)
+            }
+            (va, vb) => va == vb,
         }
-        if a.kind() == Kind::Identifier
-            && a.text() == "undefined"
-            && b.kind() == Kind::Identifier
-            && b.text() == "undefined"
-        {
-            return true;
-        }
-        if matches!(a.kind(), Kind::Identifier | Kind::PropertyAccessExpression)
-            && matches!(b.kind(), Kind::Identifier | Kind::PropertyAccessExpression)
-            && let Some(ka) = self.resolve(a).and_then(|symbol| self.constant_key(symbol))
-            && let Some(kb) = self.resolve(b).and_then(|symbol| self.constant_key(symbol))
-        {
-            return ka == kb;
-        }
-        if let (Some(ea), Some(eb)) = (empty_literal(a), empty_literal(b)) {
-            return ea == eb;
-        }
-        false
     }
 
     /// Whether the call fixes a type argument of a generic callee to a concrete type, as typed hooks such as

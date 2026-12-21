@@ -376,24 +376,6 @@ impl Extractor<'_> {
         }
         names
     }
-
-    /// String literal from `expr`, or one hop through a `const` identifier binding.
-    fn const_string_literal(&mut self, expr: P<Node>) -> Option<&'static str> {
-        if let Some(lit) = string_literal(expr) {
-            return Some(lit);
-        }
-        let rhs = ast::skip_parentheses(expr);
-        if rhs.kind() != Kind::Identifier {
-            return None;
-        }
-        let decl = self.resolve_decl(rhs)?;
-        if decl.kind() != Kind::VariableDeclaration
-            || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
-        {
-            return None;
-        }
-        decl.initializer().and_then(string_literal)
-    }
 }
 
 /// `new Map()` and the like.

@@ -252,6 +252,27 @@ impl Extractor<'_> {
         self.resolve(node)?.declarations().first().copied()
     }
 
+    /// If `node` (through parens/`as`/`satisfies`) is an identifier referencing a `const` variable, returns its
+    /// initializer expression.
+    pub(super) fn resolve_const_initializer(&mut self, node: P<Node>) -> Option<P<Node>> {
+        let inner = peel_type_wrappers(node)?;
+        if inner.kind() != Kind::Identifier {
+            return None;
+        }
+        let decl = self.resolve_decl(inner)?;
+        if decl.kind() != Kind::VariableDeclaration
+            || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
+        {
+            return None;
+        }
+        decl.initializer()
+    }
+
+    /// Reads a string literal directly or through one hop to a `const` variable initializer.
+    pub(super) fn const_string_literal(&mut self, node: P<Node>) -> Option<&'static str> {
+        string_literal(node).or_else(|| self.resolve_const_initializer(node).and_then(string_literal))
+    }
+
     pub(super) fn symbol_decl_key(&mut self, symbol: P<Symbol>) -> Option<SymbolKey> {
         let &declaration = symbol.declarations().first()?;
         self.decl_key(declaration)
@@ -732,50 +753,41 @@ pub(super) fn is_async_fn(node: P<Node>) -> bool {
     ast::get_function_flags(Some(node)).contains(FunctionFlags::Async)
 }
 
-fn is_var_initializer(node: P<Node>) -> bool {
-    let mut cur = node;
-    while let Some(parent) = cur.parent() {
+/// Walks up past enclosing parentheses, returning `(parent, child_of_parent)`.
+pub(super) fn ascend_parens(mut node: P<Node>) -> Option<(P<Node>, P<Node>)> {
+    while let Some(parent) = node.parent() {
         if parent.kind() == Kind::ParenthesizedExpression {
-            cur = parent;
+            node = parent;
         } else {
-            return parent.kind() == Kind::VariableDeclaration && parent.initializer() == Some(cur);
+            return Some((parent, node));
         }
     }
-    false
+    None
+}
+
+fn is_var_initializer(node: P<Node>) -> bool {
+    ascend_parens(node).is_some_and(|(parent, child)| {
+        parent.kind() == Kind::VariableDeclaration && parent.initializer() == Some(child)
+    })
 }
 
 fn is_iife(node: P<Node>) -> bool {
-    let mut child = node;
-    while let Some(parent) = child.parent() {
-        if parent.kind() == Kind::ParenthesizedExpression {
-            child = parent;
-        } else {
-            return parent.kind() == Kind::CallExpression && parent.expression() == Some(child);
-        }
-    }
-    false
+    ascend_parens(node)
+        .is_some_and(|(parent, child)| parent.kind() == Kind::CallExpression && parent.expression() == Some(child))
 }
 
 /// Whether a synchronous arrow/function expression runs directly within an enclosing `async` execution context:
 /// a sync IIFE, a Promise combinator (`.then`/`.catch`/`.finally`/`new Promise`), or a synchronous array/collection
 /// iteration callback (`.map`/`.forEach`/`.filter`/etc.).
 fn preserves_async_context(node: P<Node>) -> bool {
-    if is_iife(node) {
-        return true;
-    }
-    let mut child = node;
-    while let Some(parent) = child.parent() {
-        if parent.kind() == Kind::ParenthesizedExpression {
-            child = parent;
-        } else {
-            break;
-        }
-    }
-    let Some(parent) = child.parent() else {
+    let Some((parent, child)) = ascend_parens(node) else {
         return false;
     };
     match parent.kind() {
         Kind::CallExpression => {
+            if parent.expression() == Some(child) {
+                return true;
+            }
             if !parent.arguments().contains(&child) {
                 return false;
             }
@@ -836,12 +848,18 @@ pub(super) fn literal(node: P<Node>) -> Option<String> {
     }
 }
 
-/// The text of a string literal, seen through parentheses and `as` or `satisfies`.
-pub(super) fn string_literal(node: P<Node>) -> Option<&'static str> {
-    let mut node = ast::skip_parentheses(node);
+/// Strips surrounding parentheses, `as`, and `satisfies` wrappers from `node`.
+pub(super) fn peel_type_wrappers(mut node: P<Node>) -> Option<P<Node>> {
+    node = ast::skip_parentheses(node);
     while matches!(node.kind(), Kind::AsExpression | Kind::SatisfiesExpression) {
         node = ast::skip_parentheses(node.expression()?);
     }
+    Some(node)
+}
+
+/// The text of a string literal, seen through parentheses and `as` or `satisfies`.
+pub(super) fn string_literal(node: P<Node>) -> Option<&'static str> {
+    let node = peel_type_wrappers(node)?;
     matches!(node.kind(), Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral).then(|| node.text())
 }
 
@@ -944,7 +962,7 @@ mod tests {
     use super::*;
     use crate::{FileOverride, Options, analyze_overlay};
 
-    fn analyze_files(name: &str, files: &[(&str, &str)]) -> crate::facts::ProgramFacts {
+    pub(super) fn analyze_files(name: &str, files: &[(&str, &str)]) -> crate::facts::ProgramFacts {
         let dir = crate::tests::TempDir::new(name);
         let mut overlay = BTreeMap::new();
         overlay.insert("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned()));

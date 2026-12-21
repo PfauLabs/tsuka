@@ -214,21 +214,15 @@ fn used_on_union(index: &Index<'_>, classes: &[&Class], name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-
-    use crate::{Options, check};
-
     #[test]
     fn structural_read_on_implementing_class_keeps_class_method_in_autofix() {
-        let base = std::env::var_os("CARGO_TARGET_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let dir = base.join("tsuka-unit").join(format!("unused-contract-structural-class-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("tsconfig.json"), r#"{ "include": ["src"] }"#).unwrap();
-        std::fs::write(
-            dir.join("src/store.ts"),
-            r#"
+        let findings = super::super::tests::check_project(
+            "unused-contract-structural-class",
+            &["unused-contract-member"],
+            &[
+                (
+                    "store.ts",
+                    r#"
 export interface Store {
   get(key: string): string | undefined;
   size(): number;
@@ -245,11 +239,10 @@ export class NoStore implements Store {
   size() { return 0; }
 }
 "#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("src/main.ts"),
-            r#"
+                ),
+                (
+                    "main.ts",
+                    r#"
 import { MemoryStore, NoStore, type Store } from "./store.js";
 
 function read(store: Store, key: string) {
@@ -265,16 +258,12 @@ read(memory, "a");
 read(new NoStore(), "b");
 inspect(memory);
 "#,
-        )
-        .unwrap();
+                ),
+            ],
+        );
 
-        let options =
-            Options { rules: BTreeSet::from(["unused-contract-member"]), checkers: Some(1), ..Options::default() };
-        let outcome = check(&dir, &options).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-
-        assert_eq!(outcome.findings.len(), 1, "findings: {:?}", outcome.findings);
-        let finding = &outcome.findings[0];
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        let finding = &findings[0];
         assert_eq!(finding.message, "`Store.size` is never used through `Store`");
         assert_eq!(finding.fix, "remove `size` from `Store`; the classes keep it");
         assert_eq!(

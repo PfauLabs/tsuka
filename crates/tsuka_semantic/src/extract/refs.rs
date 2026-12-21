@@ -695,93 +695,67 @@ impl Extractor<'_> {
                 continue;
             }
             let declared = self.checker.get_declared_type_of_symbol_exported(symbol);
-            let generic = !iface.type_parameters().is_empty();
+            let owner =
+                StructuralOwner { node: iface, instance: declared, generic: !iface.type_parameters().is_empty() };
             for &member in members {
-                if !is_implemented && member.kind() != Kind::PropertySignature {
-                    continue;
-                }
-                let Some(name) = member.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
-                    continue;
-                };
-                let prop_name = ast::get_property_name_for_property_name_node(name);
-                if let Some(key) = self.decl_key(member) {
-                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
-                        class: iface,
-                        instance: declared,
-                        generic,
-                        key,
-                    });
+                if is_implemented || member.kind() == Kind::PropertySignature {
+                    self.push_structural_field(&mut fields, &owner, member);
                 }
             }
         }
-        for alias in type_aliases {
-            if alias.flags().contains(NodeFlags::Ambient) {
-                continue;
-            }
-            let Some(type_node) = alias.type_node().filter(|node| node.kind() == Kind::TypeLiteral) else {
-                continue;
-            };
-            let Some(alias_key) = self.decl_key(alias) else {
-                continue;
-            };
-            if self.public.contains(&alias_key) {
+        for (alias, type_node) in type_aliases {
+            if alias.flags().contains(NodeFlags::Ambient)
+                || self.decl_key(alias).is_none_or(|key| self.public.contains(&key))
+            {
                 continue;
             }
             let declared = self.checker.get_type_from_type_node_exported(type_node);
-            let generic = !alias.type_parameters().is_empty();
+            let owner =
+                StructuralOwner { node: alias, instance: declared, generic: !alias.type_parameters().is_empty() };
             for &member in type_node.members() {
-                if member.kind() != Kind::PropertySignature {
-                    continue;
-                }
-                let Some(name) = member.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
-                    continue;
-                };
-                let prop_name = ast::get_property_name_for_property_name_node(name);
-                if let Some(key) = self.decl_key(member) {
-                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
-                        class: alias,
-                        instance: declared,
-                        generic,
-                        key,
-                    });
+                if member.kind() == Kind::PropertySignature {
+                    self.push_structural_field(&mut fields, &owner, member);
                 }
             }
         }
-        for var in zod_vars {
-            let Some(init) = var.initializer() else {
-                continue;
-            };
+        for (var, init) in zod_vars {
             let Some(shape) = self.zod_object_shape(init) else {
                 continue;
             };
-            let Some(var_key) = self.decl_key(var) else {
-                continue;
-            };
-            if self.public.contains(&var_key) {
+            if self.decl_key(var).is_none_or(|key| self.public.contains(&key)) {
                 continue;
             }
             let Some(output_type) = self.zod_output_type(init) else {
                 continue;
             };
+            let owner = StructuralOwner { node: var, instance: output_type, generic: false };
             for &prop in shape.properties() {
-                if prop.kind() != Kind::PropertyAssignment {
-                    continue;
-                }
-                let Some(name) = prop.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
-                    continue;
-                };
-                let prop_name = ast::get_property_name_for_property_name_node(name);
-                if let Some(key) = self.decl_key(prop) {
-                    fields.entry(prop_name.to_string()).or_default().push(ClassField {
-                        class: var,
-                        instance: output_type,
-                        generic: false,
-                        key,
-                    });
+                if prop.kind() == Kind::PropertyAssignment {
+                    self.push_structural_field(&mut fields, &owner, prop);
                 }
             }
         }
         fields
+    }
+
+    fn push_structural_field(
+        &mut self,
+        fields: &mut BTreeMap<String, Vec<ClassField>>,
+        owner: &StructuralOwner,
+        member: P<Node>,
+    ) {
+        let Some(name) = member.name().filter(|name| name.kind() != Kind::ComputedPropertyName) else {
+            return;
+        };
+        let prop_name = ast::get_property_name_for_property_name_node(name);
+        if let Some(key) = self.decl_key(member) {
+            fields.entry(prop_name.to_string()).or_default().push(ClassField {
+                class: owner.node,
+                instance: owner.instance,
+                generic: owner.generic,
+                key,
+            });
+        }
     }
 
     /// Resolves the parsed output object type of a `z.object({ ... })` schema expression (stripping optionality).
@@ -1014,24 +988,32 @@ impl Extractor<'_> {
     }
 }
 
+struct StructuralOwner {
+    node: P<Node>,
+    instance: P<Type>,
+    generic: bool,
+}
+
 fn collect_structural_owners(
     node: P<Node>,
     classes: &mut Vec<P<Node>>,
     interfaces: &mut Vec<P<Node>>,
-    type_aliases: &mut Vec<P<Node>>,
-    zod_vars: &mut Vec<P<Node>>,
+    type_aliases: &mut Vec<(P<Node>, P<Node>)>,
+    zod_vars: &mut Vec<(P<Node>, P<Node>)>,
 ) {
     node.for_each_child(&mut |child| {
         match child.kind() {
             Kind::ClassDeclaration => classes.push(child),
             Kind::InterfaceDeclaration => interfaces.push(child),
-            Kind::TypeAliasDeclaration if child.type_node().is_some_and(|node| node.kind() == Kind::TypeLiteral) => {
-                type_aliases.push(child);
+            Kind::TypeAliasDeclaration => {
+                if let Some(type_node) = child.type_node().filter(|node| node.kind() == Kind::TypeLiteral) {
+                    type_aliases.push((child, type_node));
+                }
             }
-            Kind::VariableDeclaration
-                if child.type_node().is_none() && child.initializer().is_some() && is_top_level_var(child) =>
-            {
-                zod_vars.push(child);
+            Kind::VariableDeclaration if child.type_node().is_none() && is_top_level_var(child) => {
+                if let Some(init) = child.initializer() {
+                    zod_vars.push((child, init));
+                }
             }
             _ => {}
         }
@@ -1211,24 +1193,11 @@ fn result_unused(reference: P<Node>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use crate::facts::RefKind;
-    use crate::{FileOverride, Options, analyze_overlay};
-
-    fn analyze_files(name: &str, files: &[(&str, &str)]) -> crate::facts::ProgramFacts {
-        let dir = crate::tests::TempDir::new(name);
-        let mut overlay = BTreeMap::new();
-        overlay.insert("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned()));
-        for &(path, contents) in files {
-            overlay.insert(path.to_owned(), FileOverride::Replace(contents.to_owned()));
-        }
-        analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap()
-    }
 
     #[test]
     fn computed_property_names_in_type_positions_are_type_only() {
-        let facts = analyze_files(
+        let facts = super::super::tests::analyze_files(
             "computed-prop-types",
             &[
                 ("src/sym.ts", "export const DRAFT: unique symbol = Symbol('draft');\n"),

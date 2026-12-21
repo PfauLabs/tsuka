@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use tsuka_semantic::facts::{ErrorMessage, ErrorTextCheck, Location, SymbolKey, TextMatchMethod, ThrownError};
+use tsuka_semantic::facts::{ErrorCheckSource, ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError};
 
 use super::{Check, OVERWIDE, callable_key, callable_name, key, list, snippet};
 use crate::index::Index;
@@ -50,49 +50,26 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for file in index.production_files() {
         for check in &file.error_text_checks {
-            if !check.needles.iter().any(|needle| ErrorTextCheck::is_valid_needle(needle)) {
-                continue;
-            }
-            let candidates = collect_reachable_throws(
-                check.inline_throws.iter(),
-                check.try_callees.iter(),
-                &call_graph,
-                &throws_by_fn,
-            );
-            if let Some(finding) = first_matching_finding(
-                index,
-                &check.at,
-                check.holder.as_ref(),
-                check.method,
-                &check.needles,
-                check.case_insensitive,
-                &candidates,
-            ) {
-                findings.push(finding);
-            }
-        }
-        for pcheck in &file.param_error_checks {
-            if !pcheck.needles.iter().any(|needle| ErrorTextCheck::is_valid_needle(needle)) {
-                continue;
-            }
-            let Some(sources) = helper_sources.get(&(&pcheck.holder, pcheck.param_index)) else {
-                continue;
+            let candidates = match &check.source {
+                ErrorCheckSource::Catch { try_callees, inline_throws } => {
+                    collect_reachable_throws(inline_throws.iter(), try_callees.iter(), &call_graph, &throws_by_fn)
+                }
+                ErrorCheckSource::Param { param_index } => {
+                    let Some(holder) = check.holder.as_ref() else {
+                        continue;
+                    };
+                    let Some(sources) = helper_sources.get(&(holder, *param_index)) else {
+                        continue;
+                    };
+                    collect_reachable_throws(
+                        sources.inline_throws.iter().copied(),
+                        sources.try_callees.iter().copied(),
+                        &call_graph,
+                        &throws_by_fn,
+                    )
+                }
             };
-            let candidates = collect_reachable_throws(
-                sources.inline_throws.iter().copied(),
-                sources.try_callees.iter().copied(),
-                &call_graph,
-                &throws_by_fn,
-            );
-            if let Some(finding) = first_matching_finding(
-                index,
-                &pcheck.at,
-                Some(&pcheck.holder),
-                pcheck.method,
-                &pcheck.needles,
-                pcheck.case_insensitive,
-                &candidates,
-            ) {
+            if let Some(finding) = first_matching_finding(index, check, &candidates) {
                 findings.push(finding);
             }
         }
@@ -100,26 +77,12 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     findings
 }
 
-fn first_matching_finding(
-    index: &Index<'_>,
-    at: &Location,
-    holder: Option<&SymbolKey>,
-    method: TextMatchMethod,
-    needles: &[String],
-    case_insensitive: bool,
-    candidates: &[&ThrownError],
-) -> Option<Finding> {
-    for needle in needles {
-        if !ErrorTextCheck::is_valid_needle(needle) {
-            continue;
-        }
-        let matched: Vec<&ThrownError> = candidates
-            .iter()
-            .copied()
-            .filter(|thrown| matches_thrown(method, case_insensitive, needle, thrown))
-            .collect();
+fn first_matching_finding(index: &Index<'_>, check: &ErrorTextCheck, candidates: &[&ThrownError]) -> Option<Finding> {
+    for needle in &check.needles {
+        let matched: Vec<&ThrownError> =
+            candidates.iter().copied().filter(|thrown| matches_thrown(check, needle, thrown)).collect();
         if let Some(&first) = matched.first() {
-            return Some(report(index, at, holder, method, needle, first, &matched));
+            return Some(report(index, check, needle, first, &matched));
         }
     }
     None
@@ -170,8 +133,8 @@ fn collect_reachable_throws<'a>(
     out
 }
 
-fn matches_part(method: TextMatchMethod, case_insensitive: bool, needle: &str, part: &str) -> bool {
-    match (method, case_insensitive) {
+fn matches_part(check: &ErrorTextCheck, needle: &str, part: &str) -> bool {
+    match (check.method, check.case_insensitive) {
         (TextMatchMethod::Equals, false) => part == needle,
         (TextMatchMethod::Equals, true) => part.eq_ignore_ascii_case(needle),
         (TextMatchMethod::StartsWith, false) => part.starts_with(needle),
@@ -195,29 +158,27 @@ fn matches_part(method: TextMatchMethod, case_insensitive: bool, needle: &str, p
     }
 }
 
-fn matches_thrown(method: TextMatchMethod, case_insensitive: bool, needle: &str, thrown: &ThrownError) -> bool {
-    match method {
+fn matches_thrown(check: &ErrorTextCheck, needle: &str, thrown: &ThrownError) -> bool {
+    match check.method {
         TextMatchMethod::Equals => match &thrown.message {
-            ErrorMessage::Exact(msg) => matches_part(method, case_insensitive, needle, msg),
+            ErrorMessage::Exact(msg) => matches_part(check, needle, msg),
             ErrorMessage::Parts(_) => false,
         },
         TextMatchMethod::StartsWith => {
-            thrown.message.parts().first().is_some_and(|first| matches_part(method, case_insensitive, needle, first))
+            thrown.message.parts().first().is_some_and(|first| matches_part(check, needle, first))
         }
         TextMatchMethod::EndsWith => {
-            thrown.message.parts().last().is_some_and(|last| matches_part(method, case_insensitive, needle, last))
+            thrown.message.parts().last().is_some_and(|last| matches_part(check, needle, last))
         }
         TextMatchMethod::Includes | TextMatchMethod::RegexTest => {
-            thrown.message.parts().iter().any(|part| matches_part(method, case_insensitive, needle, part))
+            thrown.message.parts().iter().any(|part| matches_part(check, needle, part))
         }
     }
 }
 
 fn report(
     index: &Index<'_>,
-    at: &Location,
-    holder: Option<&SymbolKey>,
-    method: TextMatchMethod,
+    check: &ErrorTextCheck,
     matched_needle: &str,
     first: &ThrownError,
     matched: &[&ThrownError],
@@ -228,9 +189,9 @@ fn report(
     // functions of one file gets two keys.
     let thrower = first.from.as_ref().map_or_else(|| first.at.file.to_string(), |from| callable_key(index, from));
     let needle_lower = matched_needle.to_ascii_lowercase();
-    let finding_key = match holder {
-        Some(site) => key(&at.file, format_args!("{}>{thrower}:{needle_lower}", callable_name(index, site))),
-        None => key(&at.file, format_args!("{thrower}:{needle_lower}")),
+    let finding_key = match &check.holder {
+        Some(site) => key(&check.at.file, format_args!("{}>{thrower}:{needle_lower}", callable_name(index, site))),
+        None => key(&check.at.file, format_args!("{thrower}:{needle_lower}")),
     };
     let fix = match first.error_class.as_ref() {
         Some(cls) => format!(
@@ -245,10 +206,10 @@ fn report(
     Finding {
         rule: &RULE,
         key: finding_key,
-        at: at.clone(),
+        at: check.at.clone(),
         message: format!(
             "distinguishes errors from `{producer}` by matching message text `\"{needle}\"` with `{}`",
-            method.label()
+            check.method.label()
         ),
         evidence: vec![
             format!("matches thrown message at {}", list(matched.iter().map(|thrown| &thrown.at))),

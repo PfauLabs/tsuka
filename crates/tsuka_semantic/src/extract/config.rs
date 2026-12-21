@@ -410,18 +410,8 @@ impl Extractor<'_> {
                             [_, value, ..] => self.collect_zod_nested_schemas(*value, depth + 1, out),
                             [] => {}
                         },
-                        "union" | "tuple" => {
-                            if let Some(&arg) = args.first() {
-                                let arg = ast::skip_parentheses(arg);
-                                if arg.kind() == Kind::ArrayLiteralExpression {
-                                    for &elem in arg.as_array_literal_expression().elements.nodes() {
-                                        self.collect_zod_nested_schemas(elem, depth + 1, out);
-                                    }
-                                }
-                            }
-                        }
-                        "discriminatedUnion" => {
-                            if let Some(&arg) = args.get(1) {
+                        "union" | "tuple" | "discriminatedUnion" => {
+                            if let Some(&arg) = args.get(usize::from(name == "discriminatedUnion")) {
                                 let arg = ast::skip_parentheses(arg);
                                 if arg.kind() == Kind::ArrayLiteralExpression {
                                     for &elem in arg.as_array_literal_expression().elements.nodes() {
@@ -553,7 +543,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{is_non_generic_config_loader_name, is_strong_loader_text};
-    use crate::{FileOverride, Options, analyze_overlay};
 
     #[test]
     fn strong_loaders_name_the_format_as_a_word() {
@@ -585,12 +574,11 @@ mod tests {
 
     #[test]
     fn zod_combinators_extract_nested_schemas() {
-        let dir = crate::tests::TempDir::new("zod-combinators");
-        let overlay = BTreeMap::from([
-            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
-            (
-                "src/zod.d.ts".to_owned(),
-                FileOverride::Replace(
+        let facts = super::super::tests::analyze_files(
+            "zod-combinators",
+            &[
+                (
+                    "src/zod.d.ts",
                     r#"
                     declare module "zod" {
                         export interface ZodType<T> {
@@ -613,13 +601,10 @@ mod tests {
                             intersection<A, B>(a: ZodType<A>, b: ZodType<B>): ZodType<A & B>;
                         };
                     }
-                    "#
-                    .to_owned(),
+                    "#,
                 ),
-            ),
-            (
-                "src/config.ts".to_owned(),
-                FileOverride::Replace(
+                (
+                    "src/config.ts",
                     r#"
                     import { z } from "zod";
                     const A = z.object({ a: z.string() });
@@ -640,12 +625,10 @@ mod tests {
                         tup: z.tuple([H]),
                         inter: z.intersection(A, B),
                     });
-                    "#
-                    .to_owned(),
+                    "#,
                 ),
-            ),
-        ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+            ],
+        );
         let file = facts.files.iter().find(|f| f.path == "src/config.ts").unwrap();
         let root = file.config_types.iter().find(|c| &*c.key.name == "RootConfig").unwrap();
         let nested_by_field: BTreeMap<&str, Vec<&str>> =

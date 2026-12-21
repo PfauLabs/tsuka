@@ -3,7 +3,9 @@ use tsrs_checker::Checker;
 use tsrs_core::P;
 
 use super::blocking::declared_in_module;
-use super::{Extractor, declared_in_libs, member_or_ident, owner_name, static_member_names, string_literal};
+use super::{
+    Extractor, ascend_parens, declared_in_libs, member_or_ident, owner_name, static_member_names, string_literal,
+};
 use crate::facts::{ClockCall, ClockRead};
 
 const WIDE_MARGIN_MS: f64 = 10_000.0;
@@ -250,18 +252,6 @@ fn collect_local_refs(
     });
 }
 
-/// Walks up past enclosing parentheses, returning `(parent, child_of_parent)`.
-fn ascend_parens(mut node: P<Node>) -> Option<(P<Node>, P<Node>)> {
-    while let Some(parent) = node.parent() {
-        if parent.kind() == Kind::ParenthesizedExpression {
-            node = parent;
-        } else {
-            return Some((parent, node));
-        }
-    }
-    None
-}
-
 /// Returns the `VariableDeclaration` binding a timeout promise when `call` is either directly `const t = setTimeout(ms)`
 /// (for `timers/promises`) or inside the executor of `const t = new Promise((r) => ... setTimeout(...) ...)`.
 fn local_timeout_promise_decl(call: P<Node>, promised: bool) -> Option<P<Node>> {
@@ -412,31 +402,23 @@ fn root_name(callee: P<Node>) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
-    use crate::{FileOverride, Options, analyze_overlay};
+    use super::super::tests::analyze_files;
 
     #[test]
     fn promised_set_timeout_takes_the_delay_first() {
-        let dir = crate::tests::TempDir::new("promised-timeout");
-        let overlay = BTreeMap::from([
-            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
-            (
-                "src/timers.d.ts".to_owned(),
-                FileOverride::Replace(
-                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#
-                        .to_owned(),
+        let facts = analyze_files(
+            "promised-timeout",
+            &[
+                (
+                    "src/timers.d.ts",
+                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#,
                 ),
-            ),
-            (
-                "src/a.test.ts".to_owned(),
-                FileOverride::Replace(
-                    "import { setTimeout } from 'node:timers/promises';\nexport async function settle() { await setTimeout(50); }\n"
-                        .to_owned(),
+                (
+                    "src/a.test.ts",
+                    "import { setTimeout } from 'node:timers/promises';\nexport async function settle() { await setTimeout(50); }\n",
                 ),
-            ),
-        ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+            ],
+        );
         let file = facts.files.iter().find(|file| file.path == "src/a.test.ts").unwrap();
         let calls: Vec<_> = file.clock_reads.iter().map(|read| read.call.label()).collect();
         assert_eq!(calls, ["setTimeout"]);
@@ -444,16 +426,11 @@ mod tests {
 
     #[test]
     fn numeric_literals_count_in_any_spelling() {
-        let dir = crate::tests::TempDir::new("numeric-spellings");
         let source = "export function tick(f: () => void) {\n\
                       setTimeout(f, 0.0); setTimeout(f, 0x0); setTimeout(f, 0e0); setTimeout(f, 0_0);\n\
                       setInterval(f, 0b0); setTimeout(f, 0.5); setInterval(f, 10);\n\
                       return [Date.now() + 10_000, Date.now() + 1_0];\n}\n";
-        let overlay = BTreeMap::from([
-            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
-            ("src/a.test.ts".to_owned(), FileOverride::Replace(source.to_owned())),
-        ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+        let facts = analyze_files("numeric-spellings", &[("src/a.test.ts", source)]);
         let file = facts.files.iter().find(|file| file.path == "src/a.test.ts").unwrap();
         let calls: Vec<_> = file.clock_reads.iter().map(|read| (read.call.label(), read.at.column)).collect();
         assert_eq!(calls, [("setTimeout", 22), ("setInterval", 42), ("Date.now", 30)]);
@@ -461,19 +438,15 @@ mod tests {
 
     #[test]
     fn local_const_date_now_and_raced_timeouts_respect_edge_cases() {
-        let dir = crate::tests::TempDir::new("clock-local-const");
-        let overlay = BTreeMap::from([
-            ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
-            (
-                "src/timers.d.ts".to_owned(),
-                FileOverride::Replace(
-                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#
-                        .to_owned(),
+        let facts = analyze_files(
+            "clock-local-const",
+            &[
+                (
+                    "src/timers.d.ts",
+                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#,
                 ),
-            ),
-            (
-                "src/a.test.ts".to_owned(),
-                FileOverride::Replace(
+                (
+                    "src/a.test.ts",
                     r#"
                     import { setTimeout as delay } from "node:timers/promises";
 
@@ -496,12 +469,10 @@ mod tests {
                         const unused = Date.now();
                         void 0;
                     }
-                    "#
-                    .to_owned(),
+                    "#,
                 ),
-            ),
-        ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+            ],
+        );
         let file = facts.files.iter().find(|file| file.path == "src/a.test.ts").unwrap();
         let calls: Vec<_> = file.clock_reads.iter().map(|read| (read.call.label(), read.at.line)).collect();
         // Only the nested-function setTimeout (line 15) and the unused Date.now (line 20) should fire.

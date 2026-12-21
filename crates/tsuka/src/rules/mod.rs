@@ -133,8 +133,8 @@ mod tests {
         }
     }
 
-    /// The `(rule, key)` of every finding `rules` report on a project of `sources` under `src/`.
-    pub(super) fn keys(project: &str, rules: &[&'static str], sources: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+    /// Runs `rules` on a temporary project with `sources` under `src/` and returns its findings.
+    pub(super) fn check_project(project: &str, rules: &[&'static str], sources: &[(&str, &str)]) -> Vec<Finding> {
         let root = std::env::temp_dir().join(format!("tsuka-{project}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -146,7 +146,12 @@ mod tests {
         let options = crate::Options { rules: rules.iter().copied().collect(), ..crate::Options::default() };
         let outcome = crate::check(&root, &options);
         let _ = std::fs::remove_dir_all(&root);
-        outcome.unwrap().findings.into_iter().map(|finding| (finding.rule.name, finding.key)).collect()
+        outcome.unwrap().findings
+    }
+
+    /// The `(rule, key)` of every finding `rules` report on a project of `sources` under `src/`.
+    pub(super) fn keys(project: &str, rules: &[&'static str], sources: &[(&str, &str)]) -> Vec<(&'static str, String)> {
+        check_project(project, rules, sources).into_iter().map(|finding| (finding.rule.name, finding.key)).collect()
     }
 
     #[test]

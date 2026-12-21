@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
-use tsrs_ast::{self as ast, Kind, Node, NodeFlags, Symbol};
+use tsrs_ast::{self as ast, Kind, Node, Symbol};
 use tsrs_core::P;
 
-use super::{Extractor, is_equality, member_or_ident, own_params, source_text, static_member_names, string_literal};
+use super::{
+    Extractor, is_equality, member_or_ident, own_params, peel_type_wrappers, source_text, static_member_names,
+    string_literal,
+};
 use crate::facts::{
-    CatchHelperCall, ErrorMessage, ErrorTextCheck, ParamErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError,
+    CatchHelperCall, ErrorCheckSource, ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError,
 };
 
 struct TextMatch {
@@ -264,8 +267,10 @@ impl Extractor<'_> {
                 method: m.method,
                 needles: m.needles,
                 case_insensitive: m.case_insensitive,
-                try_callees: scope.try_callees.to_vec(),
-                inline_throws: scope.inline_throws.to_vec(),
+                source: ErrorCheckSource::Catch {
+                    try_callees: scope.try_callees.to_vec(),
+                    inline_throws: scope.inline_throws.to_vec(),
+                },
                 holder: self.enclosing_key().cloned(),
             });
         }
@@ -317,13 +322,13 @@ impl Extractor<'_> {
         scope: &ErrorTextScope<'_>,
     ) {
         if let Some(m) = self.match_text_check(node, scope) {
-            self.facts.param_error_checks.push(ParamErrorTextCheck {
-                holder: holder.clone(),
-                param_index,
+            self.facts.error_text_checks.push(ErrorTextCheck {
                 at: self.loc(node),
                 method: m.method,
                 needles: m.needles,
                 case_insensitive: m.case_insensitive,
+                source: ErrorCheckSource::Param { param_index },
+                holder: Some(holder.clone()),
             });
         }
         if ast::is_function_like(node) || ast::is_class_like(node) {
@@ -336,12 +341,14 @@ impl Extractor<'_> {
     }
 
     fn match_text_check(&mut self, node: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
-        match node.kind() {
+        let mut matched = match node.kind() {
             Kind::CallExpression => self.check_text_call(node, scope),
             Kind::BinaryExpression => self.check_text_equality(node, scope),
             Kind::CaseClause => self.check_text_case(node, scope),
             _ => None,
-        }
+        }?;
+        matched.needles.retain(|needle| is_valid_needle(needle));
+        (!matched.needles.is_empty()).then_some(matched)
     }
 
     fn check_text_equality(&mut self, binary: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
@@ -357,7 +364,7 @@ impl Extractor<'_> {
                 let ci = self.error_text_expr(right, scope.error_param, scope.text_vars, 0)?;
                 (ci, left)
             };
-        let needle = self.const_needle_string(needle_node)?.to_owned();
+        let needle = self.const_string_literal(needle_node)?.to_owned();
         Some(TextMatch { method: TextMatchMethod::Equals, needles: vec![needle], case_insensitive })
     }
 
@@ -365,7 +372,7 @@ impl Extractor<'_> {
         let switch = clause.parent()?.parent()?;
         let expr = switch.expression()?;
         let case_insensitive = self.error_text_expr(expr, scope.error_param, scope.text_vars, 0)?;
-        let needle = clause.expression().and_then(|node| self.const_needle_string(node))?.to_owned();
+        let needle = clause.expression().and_then(|node| self.const_string_literal(node))?.to_owned();
         Some(TextMatch { method: TextMatchMethod::Equals, needles: vec![needle], case_insensitive })
     }
 
@@ -395,26 +402,8 @@ impl Extractor<'_> {
             _ => return None,
         };
         let case_insensitive = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
-        let needle = self.const_needle_string(*call.arguments().first()?)?.to_owned();
+        let needle = self.const_string_literal(*call.arguments().first()?)?.to_owned();
         Some(TextMatch { method, needles: vec![needle], case_insensitive })
-    }
-
-    /// Reads a string literal directly or through one hop to a `const` variable initializer (catch side only).
-    fn const_needle_string(&mut self, node: P<Node>) -> Option<&'static str> {
-        if let Some(lit) = string_literal(node) {
-            return Some(lit);
-        }
-        let inner = peel_type_wrappers(node)?;
-        if inner.kind() != Kind::Identifier {
-            return None;
-        }
-        let decl = self.resolve_decl(inner)?;
-        if decl.kind() != Kind::VariableDeclaration
-            || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
-        {
-            return None;
-        }
-        string_literal(decl.initializer()?)
     }
 
     /// Reads a `RegularExpressionLiteral` directly or through one hop to a `const` variable initializer.
@@ -423,16 +412,7 @@ impl Extractor<'_> {
         if inner.kind() == Kind::RegularExpressionLiteral {
             return Some(inner);
         }
-        if inner.kind() != Kind::Identifier {
-            return None;
-        }
-        let decl = self.resolve_decl(inner)?;
-        if decl.kind() != Kind::VariableDeclaration
-            || !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
-        {
-            return None;
-        }
-        let init = peel_type_wrappers(decl.initializer()?)?;
+        let init = peel_type_wrappers(self.resolve_const_initializer(node)?)?;
         (init.kind() == Kind::RegularExpressionLiteral).then_some(init)
     }
 
@@ -494,16 +474,8 @@ impl Extractor<'_> {
     }
 
     fn is_error_param(&mut self, node: P<Node>, error_param: &SymbolKey) -> bool {
-        let mut node = ast::skip_parentheses(node);
-        while matches!(node.kind(), Kind::AsExpression | Kind::TypeAssertionExpression | Kind::NonNullExpression) {
-            let Some(inner) = node.expression() else {
-                return false;
-            };
-            node = ast::skip_parentheses(inner);
-        }
-        node.kind() == Kind::Identifier
-            && node.text() == &*error_param.name
-            && self.identifier_decl_key(node).as_ref() == Some(error_param)
+        peel_to_ident(node, &error_param.name)
+            .is_some_and(|ident| self.identifier_decl_key(ident).as_ref() == Some(error_param))
     }
 
     fn identifier_decl_key(&mut self, ident: P<Node>) -> Option<SymbolKey> {
@@ -512,30 +484,19 @@ impl Extractor<'_> {
     }
 }
 
-fn peel_type_wrappers(mut node: P<Node>) -> Option<P<Node>> {
-    node = ast::skip_parentheses(node);
-    while matches!(node.kind(), Kind::AsExpression | Kind::SatisfiesExpression) {
-        node = ast::skip_parentheses(node.expression()?);
-    }
-    Some(node)
-}
-
-fn peels_to_ident(mut node: P<Node>, name: &str) -> bool {
+fn peel_to_ident(mut node: P<Node>, name: &str) -> Option<P<Node>> {
     node = ast::skip_parentheses(node);
     while matches!(node.kind(), Kind::AsExpression | Kind::TypeAssertionExpression | Kind::NonNullExpression) {
-        let Some(inner) = node.expression() else {
-            return false;
-        };
-        node = ast::skip_parentheses(inner);
+        node = ast::skip_parentheses(node.expression()?);
     }
-    node.kind() == Kind::Identifier && node.text() == name
+    (node.kind() == Kind::Identifier && node.text() == name).then_some(node)
 }
 
 fn body_reads_param_error_text(node: P<Node>, param_name: &str) -> bool {
     match node.kind() {
         Kind::PropertyAccessExpression
             if node.name().is_some_and(|name| name.text() == "message")
-                && node.expression().is_some_and(|expr| peels_to_ident(expr, param_name)) =>
+                && node.expression().is_some_and(|expr| peel_to_ident(expr, param_name).is_some()) =>
         {
             return true;
         }
@@ -543,13 +504,13 @@ fn body_reads_param_error_text(node: P<Node>, param_name: &str) -> bool {
             if let Some(callee) = node.expression().map(ast::skip_parentheses) {
                 if callee.kind() == Kind::Identifier
                     && callee.text() == "String"
-                    && node.arguments().first().is_some_and(|&arg| peels_to_ident(arg, param_name))
+                    && node.arguments().first().is_some_and(|&arg| peel_to_ident(arg, param_name).is_some())
                 {
                     return true;
                 }
                 if callee.kind() == Kind::PropertyAccessExpression
                     && callee.name().is_some_and(|name| name.text() == "toString")
-                    && callee.expression().is_some_and(|recv| peels_to_ident(recv, param_name))
+                    && callee.expression().is_some_and(|recv| peel_to_ident(recv, param_name).is_some())
                 {
                     return true;
                 }
@@ -560,15 +521,7 @@ fn body_reads_param_error_text(node: P<Node>, param_name: &str) -> bool {
     if ast::is_function_like(node) || ast::is_class_like(node) {
         return false;
     }
-    let mut found = false;
-    node.for_each_child(&mut |child| {
-        if body_reads_param_error_text(child, param_name) {
-            found = true;
-            return true;
-        }
-        false
-    });
-    found
+    node.for_each_child(&mut |child| body_reads_param_error_text(child, param_name))
 }
 
 /// Extracts a static string message (exact literal or template/`+` chunks) from `node`.
@@ -623,6 +576,10 @@ pub(super) fn collect_static_chunks(root: P<Node>, out: &mut Vec<String>) {
     }
 }
 
+fn is_valid_needle(needle: &str) -> bool {
+    needle.len() >= 3 && needle.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
 /// Parses a plain literal regex or plain alternation such as `/busy/i` or `/not found|rate limited/i`.
 /// Rejects the entire regex if any regex metacharacter other than `|` appears or if any alternation branch is empty.
 fn plain_regex_needles(raw: &str) -> Option<(Vec<String>, bool)> {
@@ -643,9 +600,7 @@ fn plain_regex_needles(raw: &str) -> Option<(Vec<String>, bool)> {
         if branch.is_empty() {
             return None;
         }
-        if ErrorTextCheck::is_valid_needle(branch) {
-            needles.push(branch.to_owned());
-        }
+        needles.push(branch.to_owned());
     }
     (!needles.is_empty()).then_some((needles, ci))
 }

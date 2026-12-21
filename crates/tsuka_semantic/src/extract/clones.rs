@@ -133,9 +133,8 @@ impl Extractor<'_> {
                 return;
             }
             if !declared_inside {
-                if let Some(init) = primitive_const_initializer(declaration) {
-                    3u8.hash(&mut shape.hasher);
-                    hash_primitive_const(&mut shape.hasher, init);
+                if let Some(hash) = primitive_const_hash(declaration) {
+                    (3u8, hash).hash(&mut shape.hasher);
                     return;
                 }
                 if let Some(key) = self.decl_key(declaration) {
@@ -183,7 +182,7 @@ fn is_lexical_declaration(statement: P<Node>) -> bool {
     }
 }
 
-fn primitive_const_initializer(declaration: P<Node>) -> Option<P<Node>> {
+fn primitive_const_hash(declaration: P<Node>) -> Option<u64> {
     if declaration.kind() != Kind::VariableDeclaration
         || !ast::get_combined_node_flags(declaration).contains(NodeFlags::Const)
     {
@@ -195,7 +194,8 @@ fn primitive_const_initializer(declaration: P<Node>) -> Option<P<Node>> {
         return None;
     }
     let init = declaration.initializer()?;
-    is_primitive_const(init, 0).then_some(init)
+    let mut hasher = DefaultHasher::new();
+    try_hash_primitive_const(&mut hasher, init, 0).then(|| hasher.finish())
 }
 
 fn is_const_type_reference(node: P<Node>) -> bool {
@@ -206,78 +206,48 @@ fn is_const_type_reference(node: P<Node>) -> bool {
     name.kind() == Kind::Identifier && name.text() == "const"
 }
 
-fn is_primitive_const(node: P<Node>, depth: u32) -> bool {
+fn try_hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>, depth: u32) -> bool {
     if depth > MAX_CONST_DEPTH {
         return false;
     }
     let node = ast::skip_parentheses(node);
-    if literal(node).is_some() {
+    if let Some(lit) = literal(node) {
+        (0u8, lit).hash(hasher);
         return true;
     }
     match node.kind() {
-        Kind::RegularExpressionLiteral => true,
-        Kind::Identifier => node.text() == "undefined",
+        Kind::RegularExpressionLiteral => {
+            (1u8, source_text(node)).hash(hasher);
+            true
+        }
+        Kind::Identifier if node.text() == "undefined" => {
+            2u8.hash(hasher);
+            true
+        }
         Kind::AsExpression => {
             node.type_node().is_some_and(is_const_type_reference)
-                && node.expression().is_some_and(|expr| is_primitive_const(expr, depth + 1))
+                && node.expression().is_some_and(|expr| try_hash_primitive_const(hasher, expr, depth + 1))
         }
         Kind::PrefixUnaryExpression => {
             let data = node.as_prefix_unary_expression();
-            matches!(data.operator, Kind::PlusToken | Kind::MinusToken | Kind::TildeToken | Kind::ExclamationToken)
-                && is_primitive_const(data.operand, depth + 1)
+            if !matches!(data.operator, Kind::PlusToken | Kind::MinusToken | Kind::TildeToken | Kind::ExclamationToken)
+            {
+                return false;
+            }
+            (3u8, data.operator).hash(hasher);
+            try_hash_primitive_const(hasher, data.operand, depth + 1)
         }
         Kind::BinaryExpression => {
             let data = node.as_binary_expression();
-            !ast::is_assignment_operator(data.operator_token.kind())
-                && data.operator_token.kind() != Kind::CommaToken
-                && is_primitive_const(data.left, depth + 1)
-                && is_primitive_const(data.right.get(), depth + 1)
+            let op = data.operator_token.kind();
+            if ast::is_assignment_operator(op) || op == Kind::CommaToken {
+                return false;
+            }
+            (4u8, op).hash(hasher);
+            try_hash_primitive_const(hasher, data.left, depth + 1)
+                && try_hash_primitive_const(hasher, data.right.get(), depth + 1)
         }
         _ => false,
-    }
-}
-
-fn unwrap_const_wrappers(mut node: P<Node>) -> P<Node> {
-    loop {
-        node = ast::skip_parentheses(node);
-        if node.kind() == Kind::AsExpression
-            && node.type_node().is_some_and(is_const_type_reference)
-            && let Some(expr) = node.expression()
-        {
-            node = expr;
-            continue;
-        }
-        return node;
-    }
-}
-
-fn hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>) {
-    let node = unwrap_const_wrappers(node);
-    if let Some(lit) = literal(node) {
-        0u8.hash(hasher);
-        lit.hash(hasher);
-        return;
-    }
-    match node.kind() {
-        Kind::RegularExpressionLiteral => {
-            1u8.hash(hasher);
-            source_text(node).hash(hasher);
-        }
-        Kind::Identifier => 2u8.hash(hasher),
-        Kind::PrefixUnaryExpression => {
-            let data = node.as_prefix_unary_expression();
-            3u8.hash(hasher);
-            data.operator.hash(hasher);
-            hash_primitive_const(hasher, data.operand);
-        }
-        Kind::BinaryExpression => {
-            let data = node.as_binary_expression();
-            4u8.hash(hasher);
-            data.operator_token.kind().hash(hasher);
-            hash_primitive_const(hasher, data.left);
-            hash_primitive_const(hasher, data.right.get());
-        }
-        _ => {}
     }
 }
 
