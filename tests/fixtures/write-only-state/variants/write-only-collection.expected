@@ -1,0 +1,4 @@
++ error[write-only-state]: `Store.#tags` is written but never read
++ error[write-only-state]: `Store.cache` is written but never read
++ error[write-only-state]: `Store.items` is written but never read
++ error[write-only-state]: `sharedCache` is written but never read

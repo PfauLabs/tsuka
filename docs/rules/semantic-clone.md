@@ -2,7 +2,7 @@
 
 **Profile:** slop · **Severity:** error · **Category:** Duplication · **Precision:** 95% (21/22)
 
-Catches functions and methods whose normalized bodies match once local names are alpha-renamed and free names resolve to the same declarations. Keeps the public or exported copy and reports the duplicates.
+Catches functions and methods whose normalized bodies match once local names are alpha-renamed, erased local variable type annotations and `satisfies` expressions are stripped, free names resolve to the same declarations, and `this.<field>` accesses match by field name and type across classes. Keeps the public or exported copy and reports the duplicates.
 
 ```text
 error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/billing/price.ts

@@ -85,6 +85,12 @@ impl Extractor<'_> {
             self.hash(shape, only);
             return;
         }
+        if node.kind() == Kind::SatisfiesExpression
+            && let Some(inner) = node.expression()
+        {
+            self.hash(shape, inner);
+            return;
+        }
         node.kind().hash(&mut shape.hasher);
         match node.kind() {
             Kind::Identifier | Kind::PrivateIdentifier => self.hash_name(shape, node),
@@ -106,8 +112,11 @@ impl Extractor<'_> {
             }
             _ => {}
         }
+        let skip_type = (node.kind() == Kind::VariableDeclaration).then(|| node.type_node()).flatten();
         node.for_each_child(&mut |child| {
-            self.hash(shape, child);
+            if Some(child) != skip_type {
+                self.hash(shape, child);
+            }
             false
         });
         // Delimit child lists so `f(g(a), b)` and `f(g(a, b))` do not produce the same stream.
@@ -115,7 +124,8 @@ impl Extractor<'_> {
     }
 
     /// A local is hashed by the order it first appears in, a project declaration outside the function by its
-    /// key, and anything else, such as a property of an object literal or a lib global, by its text.
+    /// key (except `this.<field>` instance properties, which are normalized by name and qualified field type),
+    /// and anything else, such as a property of an object literal or a lib global, by its text.
     fn hash_name(&mut self, shape: &mut Shape, name: P<Node>) {
         if let Some(symbol) = self.resolve(name)
             && let Some(&declaration) = symbol.declarations().first()
@@ -133,6 +143,15 @@ impl Extractor<'_> {
                 return;
             }
             if !declared_inside {
+                if let Some(access) = this_property_access(name)
+                    && is_instance_field_decl(declaration)
+                {
+                    let field_ty = self.checker.get_type_at_location(access);
+                    if let Some(tn) = self.type_name(field_ty) {
+                        (4u8, name.text(), tn.qualified).hash(&mut shape.hasher);
+                        return;
+                    }
+                }
                 if let Some(hash) = primitive_const_hash(declaration) {
                     (3u8, hash).hash(&mut shape.hasher);
                     return;
@@ -146,6 +165,24 @@ impl Extractor<'_> {
         }
         2u8.hash(&mut shape.hasher);
         name.text().hash(&mut shape.hasher);
+    }
+}
+
+fn this_property_access(name: P<Node>) -> Option<P<Node>> {
+    name.parent().filter(|&parent| {
+        parent.kind() == Kind::PropertyAccessExpression
+            && parent.name() == Some(name)
+            && parent.expression().is_some_and(|obj| ast::skip_parentheses(obj).kind() == Kind::ThisKeyword)
+    })
+}
+
+fn is_instance_field_decl(declaration: P<Node>) -> bool {
+    match declaration.kind() {
+        Kind::PropertyDeclaration => !ast::is_static(declaration),
+        Kind::Parameter => declaration.parent().is_some_and(|parent| {
+            parent.kind() == Kind::Constructor && ast::is_parameter_property_declaration(declaration, parent)
+        }),
+        _ => false,
     }
 }
 
@@ -252,12 +289,21 @@ fn try_hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>, depth: u3
 }
 
 fn count_nodes_capped(node: P<Node>, limit: u32, count: &mut u32) {
+    if node.kind() == Kind::SatisfiesExpression
+        && let Some(inner) = node.expression()
+    {
+        count_nodes_capped(inner, limit, count);
+        return;
+    }
     *count += 1;
     if *count >= limit {
         return;
     }
+    let skip_type = (node.kind() == Kind::VariableDeclaration).then(|| node.type_node()).flatten();
     node.for_each_child(&mut |child| {
-        count_nodes_capped(child, limit, count);
+        if Some(child) != skip_type {
+            count_nodes_capped(child, limit, count);
+        }
         *count >= limit
     });
 }

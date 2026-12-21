@@ -1,0 +1,78 @@
+`(err.message ?? "").match(...)` and presence-compared `.indexOf(...)` are caught, while bare `.indexOf(...)` and capturing `.match(...)` stay silent.
+
+--- src/handler.ts
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
+
+export function handleMatch(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && (err.message ?? "").match(/rate limited/i)) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleIndexOf(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.indexOf("rate limited") !== -1) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleStartsWith(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && (err.message || "").indexOf("session rate") === 0) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleTilde(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && ~err.message.indexOf("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleSliceOnly(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error) {
+      const colonIdx = err.message.indexOf(":");
+      const phraseIdx = err.message.indexOf("rate limited");
+      const captured = err.message.match(/session (rate limited)/);
+      return err.message.slice(colonIdx + phraseIdx) + (captured?.[1] ?? "");
+    }
+    throw err;
+  }
+}

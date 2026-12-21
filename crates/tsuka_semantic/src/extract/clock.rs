@@ -4,9 +4,10 @@ use tsrs_core::P;
 
 use super::blocking::declared_in_module;
 use super::{
-    Extractor, ascend_parens, declared_in_libs, member_or_ident, owner_name, static_member_names, string_literal,
+    Extractor, ascend_parens, declared_in_libs, is_async_fn, member_or_ident, own_params, owner_name,
+    static_member_names, string_literal,
 };
-use crate::facts::{ClockCall, ClockRead, FileKind, SymbolKey};
+use crate::facts::{ClockCall, ClockRead, DelayArg, FileKind, SymbolKey, TestDelayCall, WaitHelper};
 
 const WIDE_MARGIN_MS: f64 = 10_000.0;
 
@@ -90,11 +91,112 @@ impl Extractor<'_> {
         None
     }
 
+    /// Recognizes a project function/arrow/method whose body is a single sleep wrapper around
+    /// `new Promise((resolve, ...) => setTimeout(cb, param))` or `timers/promises.setTimeout(param, ...)`.
+    pub(super) fn wait_helper(&mut self, decl: P<Node>, func: P<Node>) {
+        let params = own_params(func);
+        if params.is_empty() {
+            return;
+        }
+        let Some(expr) = single_wait_expr(func) else {
+            return;
+        };
+        let delay_param = match expr.kind() {
+            Kind::NewExpression => self.promise_set_timeout_param(expr, params),
+            Kind::CallExpression => self.promised_set_timeout_param(expr, params),
+            _ => None,
+        };
+        if let Some(delay_param) = delay_param
+            && let Some(key) = self.decl_key(decl)
+        {
+            self.facts.wait_helpers.push(WaitHelper { key, delay_param });
+        }
+    }
+
+    fn promise_set_timeout_param(&mut self, new_expr: P<Node>, params: &[P<Node>]) -> Option<usize> {
+        let callee = new_expr.expression().map(ast::skip_parentheses)?;
+        if callee.kind() != Kind::Identifier || callee.text() != "Promise" {
+            return None;
+        }
+        let executor = ast::skip_parentheses(*new_expr.arguments().first()?);
+        if !matches!(executor.kind(), Kind::ArrowFunction | Kind::FunctionExpression) {
+            return None;
+        }
+        let exec_body = executor.body()?;
+        let call_expr = if exec_body.kind() == Kind::Block {
+            let [stmt] = exec_body.statements() else {
+                return None;
+            };
+            if !matches!(stmt.kind(), Kind::ExpressionStatement | Kind::ReturnStatement) {
+                return None;
+            }
+            stmt.expression()?
+        } else {
+            exec_body
+        };
+        let mut call = ast::skip_parentheses(call_expr);
+        if call.kind() == Kind::VoidExpression {
+            call = ast::skip_parentheses(call.expression()?);
+        }
+        if call.kind() != Kind::CallExpression {
+            return None;
+        }
+        let target = call.expression().and_then(member_or_ident).filter(|n| n.kind() == Kind::Identifier)?;
+        let symbol = self.resolve(target).filter(|&s| declared_in_libs(s))?;
+        if symbol.name() != "setTimeout" || declared_in_module(symbol, "timers/promises") {
+            return None;
+        }
+        let [cb, delay, ..] = call.arguments() else {
+            return None;
+        };
+        if is_hang_guard_callback(*cb) {
+            return None;
+        }
+        if let Some(reject_sym) = own_params(executor).get(1).and_then(|param| param.symbol())
+            && references_symbol(self.checker, *cb, reject_sym)
+        {
+            return None;
+        }
+        self.param_index(*delay, params)
+    }
+
+    fn promised_set_timeout_param(&mut self, call: P<Node>, params: &[P<Node>]) -> Option<usize> {
+        let target = call.expression().and_then(member_or_ident).filter(|n| n.kind() == Kind::Identifier)?;
+        if !self.has_aliased_import && target.text() != "setTimeout" {
+            return None;
+        }
+        let first_arg = ast::skip_parentheses(*call.arguments().first()?);
+        if first_arg.kind() != Kind::Identifier {
+            return None;
+        }
+        let arg_name = first_arg.text();
+        if !params.iter().any(|p| p.name().is_some_and(|n| n.kind() == Kind::Identifier && n.text() == arg_name)) {
+            return None;
+        }
+        let symbol = self.resolve(target).filter(|&s| declared_in_libs(s))?;
+        if symbol.name() != "setTimeout" || !declared_in_module(symbol, "timers/promises") {
+            return None;
+        }
+        self.param_index(first_arg, params)
+    }
+
+    fn param_index(&mut self, expr: P<Node>, params: &[P<Node>]) -> Option<usize> {
+        let ident = ast::skip_parentheses(expr);
+        if ident.kind() != Kind::Identifier {
+            return None;
+        }
+        let sym = self.checker.get_symbol_at_location_exported(ident)?;
+        params.iter().position(|&param| param.symbol() == Some(sym))
+    }
+
     /// In a test file: a call that reads the clock or waits, mocks `Date.now`, or declares a test case.
     fn test_call(&mut self, call: P<Node>) {
         let Some(callee) = call.expression().map(ast::skip_parentheses) else {
             return;
         };
+        if is_test_case_callee(callee) {
+            self.facts.test_cases = true;
+        }
         let Some(name) = member_or_ident(callee).filter(|name| name.kind() == Kind::Identifier) else {
             return;
         };
@@ -103,23 +205,53 @@ impl Extractor<'_> {
             "spyOn" if spies_on_date_now(call) => self.facts.date_mocked = true,
             _ => {}
         }
-        if matches!(root_name(callee), Some("it" | "test")) {
-            self.facts.test_cases = true;
+        let check_clock =
+            self.has_aliased_import || matches!(name.text(), "now" | "hrtime" | "setTimeout" | "setInterval");
+        let mut resolved = None;
+        if check_clock {
+            resolved = self.resolve(name);
+            if let Some(symbol) = resolved.filter(|&symbol| declared_in_libs(symbol)) {
+                let call_name = match symbol.name() {
+                    "now" if owner_name(symbol) == Some("DateConstructor") && !self.benign_date_now(call) => {
+                        ClockCall::DateNow
+                    }
+                    "hrtime" => ClockCall::Hrtime,
+                    "setTimeout" if self.waits(call, Timer::Timeout, symbol) => ClockCall::SetTimeout,
+                    "setInterval" if self.waits(call, Timer::Interval, symbol) => ClockCall::SetInterval,
+                    _ => return,
+                };
+                self.facts.clock_reads.push(ClockRead { call: call_name, at: self.loc(call) });
+                return;
+            }
         }
-        if !self.has_aliased_import && !matches!(name.text(), "now" | "hrtime" | "setTimeout" | "setInterval") {
+        self.record_test_delay_call(call, name, resolved);
+    }
+
+    fn record_test_delay_call(&mut self, call: P<Node>, name: P<Node>, pre_resolved: Option<P<Symbol>>) {
+        let numeric_args: Vec<(usize, f64)> = call
+            .arguments()
+            .iter()
+            .enumerate()
+            .filter_map(|(param, &arg)| const_number(arg).filter(|&ms| ms > 0.0).map(|ms| (param, ms)))
+            .collect();
+        if numeric_args.is_empty() {
             return;
         }
-        let Some(symbol) = self.resolve(name).filter(|&symbol| declared_in_libs(symbol)) else {
+        let Some(symbol) = pre_resolved.or_else(|| self.resolve(name)).filter(|&sym| !declared_in_libs(sym)) else {
             return;
         };
-        let call_name = match symbol.name() {
-            "now" if owner_name(symbol) == Some("DateConstructor") && !self.benign_date_now(call) => ClockCall::DateNow,
-            "hrtime" => ClockCall::Hrtime,
-            "setTimeout" if self.waits(call, Timer::Timeout, symbol) => ClockCall::SetTimeout,
-            "setInterval" if self.waits(call, Timer::Interval, symbol) => ClockCall::SetInterval,
-            _ => return,
+        let Some(key) = self.callable_or_method_key(symbol) else {
+            return;
         };
-        self.facts.clock_reads.push(ClockRead { call: call_name, at: self.loc(call) });
+        let mut raced: Option<bool> = None;
+        let args = numeric_args
+            .into_iter()
+            .map(|(param, delay)| {
+                let raced_long = delay >= 1_000.0 && *raced.get_or_insert_with(|| self.raced_delay_call(call));
+                DelayArg { param, raced_long }
+            })
+            .collect();
+        self.facts.test_delay_calls.push(TestDelayCall { callee: key, at: self.loc(call), args });
     }
 
     /// Whether a `setTimeout` or `setInterval` call waits for real time: it has a delay other than `0`, and it is not
@@ -145,12 +277,20 @@ impl Extractor<'_> {
     }
 
     fn raced_timeout(&mut self, call: P<Node>, promised: bool) -> bool {
-        if inside_promise_race(call) {
-            return true;
-        }
-        let Some(decl) = local_timeout_promise_decl(call, promised) else {
-            return false;
-        };
+        inside_promise_race(call)
+            || local_timeout_promise_decl(call, promised).is_some_and(|decl| self.local_binding_raced(decl))
+    }
+
+    fn raced_delay_call(&mut self, call: P<Node>) -> bool {
+        inside_promise_race(call)
+            || ascend_parens(call)
+                .filter(|&(parent, init)| {
+                    parent.kind() == Kind::VariableDeclaration && parent.initializer() == Some(init)
+                })
+                .is_some_and(|(decl, _)| self.local_binding_raced(decl))
+    }
+
+    fn local_binding_raced(&mut self, decl: P<Node>) -> bool {
         let Some((decl_name, symbol, block)) = local_const_binding(decl) else {
             return false;
         };
@@ -519,15 +659,64 @@ fn inside_promise_race(node: P<Node>) -> bool {
     })
 }
 
-/// `it` in `it(...)`, `it.only(...)` and `it.each(rows)(...)`.
-fn root_name(callee: P<Node>) -> Option<&'static str> {
-    let mut at = callee;
-    loop {
-        match at.kind() {
-            Kind::Identifier => return Some(at.text()),
-            Kind::PropertyAccessExpression | Kind::CallExpression => at = at.expression()?,
+fn single_wait_expr(func: P<Node>) -> Option<P<Node>> {
+    let body = func.body()?;
+    let raw = if body.kind() == Kind::Block {
+        let [stmt] = body.statements() else {
+            return None;
+        };
+        match stmt.kind() {
+            Kind::ReturnStatement => stmt.expression()?,
+            Kind::ExpressionStatement if is_async_fn(func) => {
+                let inner = ast::skip_parentheses(stmt.expression()?);
+                if inner.kind() != Kind::AwaitExpression {
+                    return None;
+                }
+                inner
+            }
             _ => return None,
         }
+    } else {
+        body
+    };
+    let mut expr = ast::skip_parentheses(raw);
+    while expr.kind() == Kind::AwaitExpression {
+        expr = ast::skip_parentheses(expr.expression()?);
+    }
+    Some(expr)
+}
+
+fn references_symbol(checker: &mut Checker, node: P<Node>, target: P<Symbol>) -> bool {
+    if node.kind() == Kind::Identifier {
+        let skip = ast::is_declaration_name(node)
+            || node.parent().is_some_and(|p| p.kind() == Kind::PropertyAccessExpression && p.name() == Some(node));
+        return !skip && checker.get_symbol_at_location_exported(node) == Some(target);
+    }
+    node.for_each_child(&mut |child| references_symbol(checker, child, target))
+}
+
+/// Whether `callee` invokes `it`, `test`, `describe` or `suite` (including `.only`, `.each(...)`,
+/// parenthesized expressions, and conditional expressions like `(isLinux ? test : test.skip)`).
+fn is_test_case_callee(node: P<Node>) -> bool {
+    is_test_case_callee_capped(node, 0)
+}
+
+fn is_test_case_callee_capped(node: P<Node>, depth: u32) -> bool {
+    const MAX_DEPTH: u32 = 32;
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match node.kind() {
+        Kind::Identifier => matches!(node.text(), "it" | "test" | "describe" | "suite"),
+        Kind::ParenthesizedExpression | Kind::PropertyAccessExpression | Kind::CallExpression => {
+            node.expression().is_some_and(|inner| is_test_case_callee_capped(inner, depth + 1))
+        }
+        Kind::ConditionalExpression => {
+            let data = node.as_conditional_expression();
+            is_test_case_callee_capped(data.when_true, depth + 1)
+                || is_test_case_callee_capped(data.when_false, depth + 1)
+        }
+        _ => false,
     }
 }
 
@@ -608,5 +797,67 @@ mod tests {
         let calls: Vec<_> = file.clock_reads.iter().map(|read| (read.call.label(), read.at.line)).collect();
         // Only the nested-function setTimeout (line 15) and the unused Date.now (line 20) should fire.
         assert_eq!(calls, [("setTimeout", 15), ("Date.now", 20)]);
+    }
+
+    #[test]
+    fn conditional_and_chained_test_callees_mark_test_cases() {
+        let facts = analyze_files(
+            "test-callee-shapes",
+            &[
+                (
+                    "src/cond.test.ts",
+                    "declare const isLinux: boolean;\n\
+                     declare const test: ((n: string, f: () => void) => void) & { skip(n: string, f: () => void): void };\n\
+                     (isLinux ? test : test.skip)('a', () => {});\n",
+                ),
+                (
+                    "src/each.test.ts",
+                    "declare const it: { each(rows: number[]): (n: string, f: () => void) => void };\n\
+                     it.each([1, 2])('row', () => {});\n",
+                ),
+                (
+                    "src/suite.test.ts",
+                    "declare function suite(n: string, f: () => void): void;\nsuite('s', () => {});\n",
+                ),
+                ("src/setup.ts", "declare const vi: { useFakeTimers(): void };\nvi.useFakeTimers();\n"),
+            ],
+        );
+        let has_cases = |path: &str| facts.files.iter().find(|f| f.path == path).unwrap().test_cases;
+        assert!(has_cases("src/cond.test.ts"));
+        assert!(has_cases("src/each.test.ts"));
+        assert!(has_cases("src/suite.test.ts"));
+        assert!(!has_cases("src/setup.ts"));
+    }
+
+    #[test]
+    fn wait_helpers_detect_promise_and_timers_promises_and_exclude_hang_guards() {
+        let facts = analyze_files(
+            "wait-helpers",
+            &[
+                (
+                    "src/timers.d.ts",
+                    r#"declare module "node:timers/promises" { export function setTimeout(ms: number): Promise<void>; }"#,
+                ),
+                (
+                    "src/helpers.ts",
+                    r#"
+                    import { setTimeout as delay } from "node:timers/promises";
+
+                    export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+                    export function labeledSleep(_label: string, ms: number) {
+                        return new Promise((r) => { setTimeout(r, ms); });
+                    }
+                    export const nap = (ms: number) => delay(ms);
+                    export const rejectAfter = (ms: number) =>
+                        new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms));
+                    export const failAfter = (ms: number) =>
+                        new Promise((_, fail) => setTimeout(fail, ms));
+                    "#,
+                ),
+            ],
+        );
+        let file = facts.files.iter().find(|f| f.path == "src/helpers.ts").unwrap();
+        let helpers: Vec<_> = file.wait_helpers.iter().map(|h| (&*h.key.name, h.delay_param)).collect();
+        assert_eq!(helpers, [("sleep", 0), ("labeledSleep", 1), ("nap", 0)]);
     }
 }

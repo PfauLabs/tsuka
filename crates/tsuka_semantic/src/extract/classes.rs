@@ -7,9 +7,13 @@ use tsrs_checker::types::TypeFlags;
 use tsrs_core::P;
 
 use super::refs::COLLECTIONS;
-use super::{Extractor, declared_in_libs, errors, is_equality, static_member_names, string_literal, stubs, types};
+use super::{
+    Extractor, declared_in_libs, errors, is_equality, own_params, peel_type_wrappers, static_member_names,
+    string_literal, stubs, types,
+};
 use crate::facts::{
-    Class, ImplementsEntry, Interface, Member, MemberKind, MethodForward, SharedObject, SymbolKey, Variable, Visibility,
+    Class, Function, ImplementsEntry, Interface, Member, MemberKind, MethodForward, SharedObject, SymbolKey, Variable,
+    Visibility,
 };
 
 #[derive(Clone, Copy)]
@@ -220,10 +224,13 @@ impl Extractor<'_> {
             MemberKind::Method | MemberKind::Accessor => returns_field(member),
             MemberKind::Field => None,
         };
+        let is_override = ast::has_syntactic_modifier(member, ModifierFlags::Override);
+        let at = self.loc(name);
         if kind == MemberKind::Method
             && let MemberOwner::Class { node: cls, key: cls_key } = owner
         {
             self.stub(member, member, stubs::StubOwner::Method { class: cls, key: cls_key.clone(), inherited });
+            self.method_contract(member, cls, cls_key, &key, &at, visibility, decorated, inherited, is_override);
         }
         let delegates_to = if kind == MemberKind::Method
             && visibility == Visibility::Public
@@ -239,11 +246,15 @@ impl Extractor<'_> {
         let decl_extent = (member.kind() != Kind::Parameter).then(|| self.loc(member));
         let pure_initializer =
             kind != MemberKind::Field || member.initializer().is_none_or(|init| self.is_pure_expr(init));
+        let fresh_collection_init = matches!(owner, MemberOwner::Class { .. })
+            && kind == MemberKind::Field
+            && member.kind() != Kind::Parameter
+            && member.initializer().is_none_or(|init| self.is_fresh_collection_expr(init));
         let is_phantom =
             matches!(owner, MemberOwner::Interface) && kind == MemberKind::Field && self.is_phantom_brand(member);
         Some(Member {
             key,
-            at: self.loc(name),
+            at,
             kind,
             visibility,
             is_static,
@@ -253,10 +264,72 @@ impl Extractor<'_> {
             delegates_to,
             decl_extent,
             pure_initializer,
-            is_override: ast::has_syntactic_modifier(member, ModifierFlags::Override),
+            fresh_collection_init,
+            is_override,
             is_phantom,
             type_params: if kind == MemberKind::Method { types::type_params(member) } else { Vec::new() },
         })
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal extractor helper forwarding already-computed member flags")]
+    fn method_contract(
+        &mut self,
+        member: P<Node>,
+        class: P<Node>,
+        class_key: &SymbolKey,
+        key: &SymbolKey,
+        at: &crate::facts::Location,
+        visibility: Visibility,
+        decorated: bool,
+        inherited: bool,
+        is_override: bool,
+    ) {
+        if member.body().is_none()
+            || ast::has_syntactic_modifier(member, ModifierFlags::Abstract)
+            || decorated
+            || ast::has_decorators(class)
+        {
+            return;
+        }
+        let eligible =
+            visibility == Visibility::Private || (!self.public.contains(class_key) && !inherited && !is_override);
+        if !eligible {
+            return;
+        }
+        let overloaded = member.symbol().is_some_and(|symbol| {
+            symbol.declarations().iter().any(|&d| d.kind() == Kind::MethodDeclaration && d.body().is_none())
+        });
+        if overloaded {
+            return;
+        }
+        let params = own_params(member).iter().map(|&p| self.param(p)).collect();
+        let returns = self.returns(member);
+        self.facts.functions.push(Function {
+            key: key.clone(),
+            at: at.clone(),
+            decl_extent: None,
+            deprecated: ast::is_deprecated_declaration(member),
+            exported: false,
+            type_params: Vec::new(),
+            params,
+            forward: None,
+            returns,
+        });
+    }
+
+    fn is_fresh_collection_expr(&mut self, expr: P<Node>) -> bool {
+        let Some(inner) = peel_type_wrappers(expr) else {
+            return false;
+        };
+        match inner.kind() {
+            Kind::ArrayLiteralExpression => true,
+            Kind::NewExpression => inner
+                .expression()
+                .map(ast::skip_parentheses)
+                .and_then(|callee| self.resolve(callee))
+                .is_some_and(|sym| declared_in_libs(sym) && matches!(sym.name(), "Array" | "Map" | "Set")),
+            _ => false,
+        }
     }
 
     /// Whether an interface `readonly` property is typed strictly as `undefined`, `never`, or `unique symbol`
@@ -355,11 +428,14 @@ impl Extractor<'_> {
             let at = self.loc(name);
             if !ast::get_combined_node_flags(declaration).intersects(NodeFlags::Constant) {
                 let pure_initializer = declaration.initializer().is_none_or(|init| self.is_pure_expr(init));
+                let fresh_collection_init =
+                    declaration.initializer().is_none_or(|init| self.is_fresh_collection_expr(init));
                 self.facts.mutable_exports.push(Variable {
                     key,
                     at,
                     decl_extent: single_decl_extent.clone(),
                     pure_initializer,
+                    fresh_collection_init,
                 });
                 continue;
             }

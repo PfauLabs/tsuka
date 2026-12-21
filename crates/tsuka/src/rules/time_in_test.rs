@@ -1,6 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use tsuka_semantic::facts::{ClockCall, FileFacts, FileKind, RefKind, SymbolKey};
+use tsuka_semantic::facts::{ClockCall, FileFacts, FileKind, Location, RefKind, SymbolKey};
 
 use super::{Check, list, list_names};
 use crate::index::Index;
@@ -19,11 +19,19 @@ pub(super) const RULE: Rule = Rule {
 /// the hour they run at. Fake timers in the file, in a setup file or in the Jest configuration silence it.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let tests = || index.facts.files.iter().filter(|file| file.kind == FileKind::Test);
-    if index.facts.fake_timers_everywhere || tests().any(|file| file.fake_timers && !file.test_cases) {
+    if index.facts.fake_timers_everywhere
+        || tests().any(|file| file.fake_timers && !file.test_cases && !is_test_case_filename(&file.path))
+    {
         return Vec::new();
     }
     let fake_timer_helpers: BTreeSet<&SymbolKey> =
         index.facts.files.iter().flat_map(|file| file.fake_timer_helpers.iter()).collect();
+    let wait_helpers: BTreeMap<&SymbolKey, usize> = index
+        .facts
+        .files
+        .iter()
+        .flat_map(|file| file.wait_helpers.iter().map(|helper| (&helper.key, helper.delay_param)))
+        .collect();
     let uses_fake_timers = |file: &FileFacts| {
         file.fake_timers
             || (!fake_timer_helpers.is_empty()
@@ -35,17 +43,29 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     tests()
         .filter(|file| file.test_cases && !uses_fake_timers(file))
         .filter_map(|file| {
-            let reads: Vec<_> =
-                file.clock_reads.iter().filter(|read| !(file.date_mocked && read.call == ClockCall::DateNow)).collect();
-            let first = reads.first()?;
-            let calls: BTreeSet<&str> = reads.iter().map(|read| read.call.label()).collect();
+            let mut sites: Vec<(&Location, &str)> = file
+                .clock_reads
+                .iter()
+                .filter(|read| !(file.date_mocked && read.call == ClockCall::DateNow))
+                .map(|read| (&read.at, read.call.label()))
+                .collect();
+            for call in &file.test_delay_calls {
+                if let Some(&idx) = wait_helpers.get(&call.callee)
+                    && call.args.iter().any(|arg| arg.param == idx && !arg.raced_long)
+                {
+                    sites.push((&call.at, &call.callee.name));
+                }
+            }
+            sites.sort_by(|(a, name_a), (b, name_b)| a.cmp(b).then_with(|| name_a.cmp(name_b)));
+            let &(first_at, _) = sites.first()?;
+            let calls: BTreeSet<&str> = sites.iter().map(|&(_, label)| label).collect();
             Some(Finding {
                 rule: &RULE,
                 key: file.path.clone(),
-                at: first.at.clone(),
+                at: first_at.clone(),
                 message: format!("{} uses the real clock: {}", file.path, list_names(calls)),
                 evidence: vec![
-                    format!("calls at {}", list(reads.iter().map(|read| &read.at))),
+                    format!("calls at {}", list(sites.iter().map(|&(at, _)| at))),
                     "neither this file, a setup file nor the test runner configuration turns on fake timers".to_owned(),
                 ],
                 fix: "turn on fake timers (`vi.useFakeTimers()`, `jest.useFakeTimers()`) and set the time the test \
@@ -57,4 +77,11 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             })
         })
         .collect()
+}
+
+/// Files named `*.test.*`, `*.spec.*`, `*.test-d.*`, or `*.spec-d.*` are test files, never global setup files.
+/// Setup files such as `setup.vitest.ts` or `setup.jest.ts` are intentionally left eligible.
+fn is_test_case_filename(path: &str) -> bool {
+    let file_name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    [".test.", ".spec.", ".test-d.", ".spec-d."].iter().any(|marker| file_name.contains(marker))
 }

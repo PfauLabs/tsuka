@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use tsrs_ast::{self as ast, Kind, Node, Symbol};
+use tsrs_checker::types::TypeFlags;
 use tsrs_core::P;
 
 use super::{
-    Extractor, is_equality, member_or_ident, own_params, peel_type_wrappers, source_text, static_member_names,
-    string_literal,
+    Extractor, callee_function, callee_function_or_method, implementation, is_equality, member_or_ident, own_params,
+    peel_type_wrappers, source_text, static_member_names, string_literal,
 };
 use crate::facts::{
     CatchHelperCall, ErrorCheckSource, ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError,
@@ -77,21 +78,111 @@ impl Extractor<'_> {
         let Some(body) = executor.body() else {
             return;
         };
-        self.collect_reject_calls(body, reject_sym, out);
+        let mut wrappers = BTreeMap::new();
+        self.collect_reject_wrappers(body, reject_sym, &mut wrappers);
+        self.collect_reject_calls(body, reject_sym, &wrappers, out);
     }
 
-    fn collect_reject_calls(&mut self, node: P<Node>, reject_sym: P<Symbol>, out: &mut Vec<ThrownError>) {
+    fn collect_reject_wrappers(
+        &mut self,
+        node: P<Node>,
+        reject_sym: P<Symbol>,
+        wrappers: &mut BTreeMap<P<Symbol>, usize>,
+    ) {
+        let candidate = match node.kind() {
+            Kind::FunctionDeclaration if node.body().is_some() => node.symbol().map(|sym| (sym, node)),
+            Kind::VariableDeclaration => callee_function(node).and_then(|func| node.symbol().map(|sym| (sym, func))),
+            _ => None,
+        };
+        if let Some((fn_sym, func)) = candidate {
+            if let Some(param_idx) = self.forwarded_reject_param(func, reject_sym) {
+                wrappers.insert(fn_sym, param_idx);
+            }
+            return;
+        }
+        if ast::is_function_like(node) || ast::is_class_like(node) {
+            return;
+        }
+        node.for_each_child(&mut |child| {
+            self.collect_reject_wrappers(child, reject_sym, wrappers);
+            false
+        });
+    }
+
+    fn forwarded_reject_param(&mut self, func: P<Node>, reject_sym: P<Symbol>) -> Option<usize> {
+        let body = func.body()?;
+        let mut param_syms = Vec::new();
+        for (index, &param) in own_params(func).iter().enumerate() {
+            if param.as_parameter_declaration().dot_dot_dot_token().is_some() {
+                continue;
+            }
+            if param.name().is_some_and(|name| name.kind() == Kind::Identifier)
+                && let Some(sym) = param.symbol()
+            {
+                param_syms.push((sym, index));
+            }
+        }
+        if param_syms.is_empty() {
+            return None;
+        }
+        self.find_forwarded_reject_param(body, reject_sym, &param_syms)
+    }
+
+    fn find_forwarded_reject_param(
+        &mut self,
+        node: P<Node>,
+        reject_sym: P<Symbol>,
+        param_syms: &[(P<Symbol>, usize)],
+    ) -> Option<usize> {
         if node.kind() == Kind::CallExpression
             && let Some(callee) = node.expression().map(ast::skip_parentheses)
             && callee.kind() == Kind::Identifier
             && self.checker.get_symbol_at_location_exported(callee) == Some(reject_sym)
             && let Some(&first_arg) = node.arguments().first()
-            && let Some(thrown) = self.extract_thrown(first_arg, node)
+            && let Some(arg_ident) = peel_type_wrappers(first_arg)
+            && arg_ident.kind() == Kind::Identifier
+            && let Some(arg_sym) = self.checker.get_symbol_at_location_exported(arg_ident)
+            && let Some(&(_, index)) = param_syms.iter().find(|&&(sym, _)| sym == arg_sym)
         {
-            out.push(thrown);
+            return Some(index);
+        }
+        if ast::is_class_like(node) {
+            return None;
+        }
+        let mut found = None;
+        node.for_each_child(&mut |child| {
+            if let Some(index) = self.find_forwarded_reject_param(child, reject_sym, param_syms) {
+                found = Some(index);
+                return true;
+            }
+            false
+        });
+        found
+    }
+
+    fn collect_reject_calls(
+        &mut self,
+        node: P<Node>,
+        reject_sym: P<Symbol>,
+        wrappers: &BTreeMap<P<Symbol>, usize>,
+        out: &mut Vec<ThrownError>,
+    ) {
+        if node.kind() == Kind::CallExpression
+            && let Some(callee) = node.expression().map(ast::skip_parentheses)
+            && callee.kind() == Kind::Identifier
+            && let Some(callee_sym) = self.checker.get_symbol_at_location_exported(callee)
+        {
+            let arg_idx = if callee_sym == reject_sym { Some(0) } else { wrappers.get(&callee_sym).copied() };
+            if let Some(idx) = arg_idx
+                && !node.arguments().iter().take(idx + 1).any(|arg| arg.kind() == Kind::SpreadElement)
+                && let Some(&arg) = node.arguments().get(idx)
+                && let Some(thrown) = self.extract_thrown(arg, node)
+            {
+                out.push(thrown);
+            }
         }
         node.for_each_child(&mut |child| {
-            self.collect_reject_calls(child, reject_sym, out);
+            self.collect_reject_calls(child, reject_sym, wrappers, out);
             false
         });
     }
@@ -169,20 +260,51 @@ impl Extractor<'_> {
 
     fn extract_thrown(&mut self, expr: P<Node>, site: P<Node>) -> Option<ThrownError> {
         let expr = ast::skip_parentheses(expr);
-        let (msg_node, error_class) = match expr.kind() {
+        let (message, error_class) = match expr.kind() {
             Kind::NewExpression | Kind::CallExpression => {
-                let error_class = expr
-                    .expression()
-                    .map(ast::skip_parentheses)
-                    .and_then(|callee| self.resolve(callee))
-                    .and_then(|sym| self.symbol_decl_key(sym));
-                let first_arg = expr.arguments().first().copied()?;
-                (first_arg, error_class)
+                let callee_sym = expr.expression().and_then(member_or_ident).and_then(|callee| self.resolve(callee));
+                let error_class = callee_sym.and_then(|sym| self.symbol_decl_key(sym));
+                let message = self.extract_call_error_message(expr.arguments(), callee_sym, error_class.is_some())?;
+                (message, error_class)
             }
-            _ => (expr, None),
+            _ => (self.extract_message(expr)?, None),
         };
-        let message = self.extract_message(msg_node)?;
         Some(ThrownError { from: self.enclosing_key().cloned(), at: self.loc(site), message, error_class })
+    }
+
+    fn extract_call_error_message(
+        &mut self,
+        args: &[P<Node>],
+        callee_sym: Option<P<Symbol>>,
+        is_project_decl: bool,
+    ) -> Option<ErrorMessage> {
+        let &first = args.first()?;
+        if is_project_decl
+            && let Some(sym) = callee_sym
+            && let Some(idx) = message_param_index(sym)
+        {
+            if args.iter().take(idx + 1).any(|arg| arg.kind() == Kind::SpreadElement) {
+                return None;
+            }
+            return args.get(idx).and_then(|&arg| self.extract_message(arg));
+        }
+        if first.kind() == Kind::SpreadElement {
+            return None;
+        }
+        if let Some(msg) = self.extract_message(first) {
+            return Some(msg);
+        }
+        if !self.checker.get_type_at_location(first).flags().intersects(TypeFlags::StringLike) {
+            for &arg in args.iter().skip(1).take(2) {
+                if arg.kind() == Kind::SpreadElement {
+                    break;
+                }
+                if let Some(msg) = self.extract_message(arg) {
+                    return Some(msg);
+                }
+            }
+        }
+        None
     }
 
     /// Extracts a static string message (exact literal or template/`+`/conditional chunks) from `node`,
@@ -355,12 +477,69 @@ impl Extractor<'_> {
     fn match_text_check(&mut self, node: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
         let mut matched = match node.kind() {
             Kind::CallExpression => self.check_text_call(node, scope),
-            Kind::BinaryExpression => self.check_text_equality(node, scope),
+            Kind::BinaryExpression => {
+                self.check_text_equality(node, scope).or_else(|| self.check_index_of_binary(node, scope))
+            }
+            Kind::PrefixUnaryExpression => self.check_index_of_tilde(node, scope),
             Kind::CaseClause => self.check_text_case(node, scope),
             _ => None,
         }?;
         matched.needles.retain(|needle| is_valid_needle(needle));
         (!matched.needles.is_empty()).then_some(matched)
+    }
+
+    fn check_index_of_binary(&mut self, binary: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
+        let data = binary.as_binary_expression();
+        let op = data.operator_token.kind();
+        let (left, right) = (data.left, data.right.get());
+        let (call_node, norm_op, num) = if let Some(n) = signed_int_literal(right) {
+            (left, op, n)
+        } else {
+            let n = signed_int_literal(left)?;
+            (right, flip_comparison(op)?, n)
+        };
+        let method = match (norm_op, num) {
+            (
+                Kind::ExclamationEqualsEqualsToken
+                | Kind::ExclamationEqualsToken
+                | Kind::EqualsEqualsEqualsToken
+                | Kind::EqualsEqualsToken
+                | Kind::GreaterThanToken,
+                -1,
+            )
+            | (Kind::GreaterThanEqualsToken | Kind::LessThanToken, 0) => TextMatchMethod::Includes,
+            (Kind::EqualsEqualsEqualsToken | Kind::ExclamationEqualsEqualsToken, 0) => TextMatchMethod::StartsWith,
+            _ => return None,
+        };
+        self.match_index_of_call(call_node, scope, method)
+    }
+
+    fn check_index_of_tilde(&mut self, unary: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
+        let data = unary.as_prefix_unary_expression();
+        if data.operator != Kind::TildeToken {
+            return None;
+        }
+        self.match_index_of_call(data.operand, scope, TextMatchMethod::Includes)
+    }
+
+    fn match_index_of_call(
+        &mut self,
+        node: P<Node>,
+        scope: &ErrorTextScope<'_>,
+        method: TextMatchMethod,
+    ) -> Option<TextMatch> {
+        let call = ast::skip_parentheses(node);
+        if call.kind() != Kind::CallExpression {
+            return None;
+        }
+        let callee = call.expression().map(ast::skip_parentheses)?;
+        if callee.kind() != Kind::PropertyAccessExpression || callee.name()?.text() != "indexOf" {
+            return None;
+        }
+        let receiver = ast::skip_parentheses(callee.expression()?);
+        let case_insensitive = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
+        let needle = self.const_string_literal(*call.arguments().first()?)?.to_owned();
+        Some(TextMatch { method, needles: vec![needle], case_insensitive })
     }
 
     fn check_text_equality(&mut self, binary: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
@@ -400,6 +579,17 @@ impl Extractor<'_> {
         {
             let arg = *call.arguments().first()?;
             let ci_expr = self.error_text_expr(arg, scope.error_param, scope.text_vars, 0)?;
+            let (needles, ci_regex) = plain_regex_needles(source_text(regex_node))?;
+            return Some(TextMatch {
+                method: TextMatchMethod::RegexTest,
+                needles,
+                case_insensitive: ci_expr || ci_regex,
+            });
+        }
+        if method_name == "match" {
+            let ci_expr = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
+            let arg = *call.arguments().first()?;
+            let regex_node = self.const_needle_regex(arg)?;
             let (needles, ci_regex) = plain_regex_needles(source_text(regex_node))?;
             return Some(TextMatch {
                 method: TextMatchMethod::RegexTest,
@@ -481,6 +671,15 @@ impl Extractor<'_> {
                 self.error_text_expr(data.when_true, error_param, text_vars, depth + 1)
                     .or_else(|| self.error_text_expr(data.when_false, error_param, text_vars, depth + 1))
             }
+            Kind::BinaryExpression => {
+                let data = expr.as_binary_expression();
+                if matches!(data.operator_token.kind(), Kind::QuestionQuestionToken | Kind::BarBarToken) {
+                    self.error_text_expr(data.left, error_param, text_vars, depth + 1)
+                        .or_else(|| self.error_text_expr(data.right.get(), error_param, text_vars, depth + 1))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -493,6 +692,53 @@ impl Extractor<'_> {
     fn identifier_decl_key(&mut self, ident: P<Node>) -> Option<SymbolKey> {
         let sym = self.checker.get_symbol_at_location_exported(ident)?;
         self.symbol_decl_key(sym)
+    }
+}
+
+fn message_param_index(symbol: P<Symbol>) -> Option<usize> {
+    let decl = implementation(symbol)?;
+    let callable = if decl.kind() == Kind::ClassDeclaration {
+        decl.members().iter().copied().find(|m| m.kind() == Kind::Constructor && m.body().is_some())?
+    } else {
+        callee_function_or_method(decl)?
+    };
+    own_params(callable).iter().position(|&param| {
+        param.as_parameter_declaration().dot_dot_dot_token().is_none()
+            && param
+                .name()
+                .is_some_and(|name| name.kind() == Kind::Identifier && matches!(name.text(), "message" | "msg"))
+    })
+}
+
+fn signed_int_literal(node: P<Node>) -> Option<i32> {
+    let node = ast::skip_parentheses(node);
+    match node.kind() {
+        Kind::NumericLiteral => node.text().parse().ok(),
+        Kind::PrefixUnaryExpression => {
+            let data = node.as_prefix_unary_expression();
+            if data.operator == Kind::MinusToken {
+                let operand = ast::skip_parentheses(data.operand);
+                if operand.kind() == Kind::NumericLiteral {
+                    return operand.text().parse::<i32>().ok().and_then(i32::checked_neg);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn flip_comparison(op: Kind) -> Option<Kind> {
+    match op {
+        Kind::EqualsEqualsEqualsToken
+        | Kind::EqualsEqualsToken
+        | Kind::ExclamationEqualsEqualsToken
+        | Kind::ExclamationEqualsToken => Some(op),
+        Kind::GreaterThanToken => Some(Kind::LessThanToken),
+        Kind::GreaterThanEqualsToken => Some(Kind::LessThanEqualsToken),
+        Kind::LessThanToken => Some(Kind::GreaterThanToken),
+        Kind::LessThanEqualsToken => Some(Kind::GreaterThanEqualsToken),
+        _ => None,
     }
 }
 

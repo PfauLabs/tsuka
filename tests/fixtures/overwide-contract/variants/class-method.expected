@@ -1,0 +1,2 @@
++ error[overwide-contract]: `PublicService.format` declares `string | null`, but never returns `null` or `undefined`
++ error[overwide-contract]: `suffix` of `PublicService.format` is optional, but every call passes it

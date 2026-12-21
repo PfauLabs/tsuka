@@ -1,4 +1,4 @@
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, SymbolFlags};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::types::SignatureKind;
 use tsrs_core::P;
 
@@ -56,7 +56,7 @@ impl Extractor<'_> {
         Some((key, at))
     }
 
-    fn param(&mut self, param: P<Node>) -> Param {
+    pub(super) fn param(&mut self, param: P<Node>) -> Param {
         let data = param.as_parameter_declaration();
         let question_token = data.question_token();
         let initializer = data.initializer();
@@ -305,45 +305,64 @@ impl Extractor<'_> {
         };
         self.mutation(callee);
         let is_prop_access = callee.kind() == Kind::PropertyAccessExpression;
-        let direct_sym = if is_prop_access { None } else { self.resolve(callee) };
-        if self.enclosing.is_some() || self.anon_async.is_some() {
-            let target_sym =
-                if is_prop_access { callee.name().and_then(|name| self.resolve(name)) } else { direct_sym };
-            if let Some(target_sym) = target_sym
-                && let Some((resolved_sym, to)) = self.resolve_callable_or_method(target_sym)
-            {
-                let to_async =
-                    implementation(resolved_sym).and_then(callee_function_or_method).is_some_and(is_async_fn);
-                if let Some((from, _)) = &self.enclosing {
-                    self.facts.call_edges.push(CallEdge {
-                        from: from.clone(),
-                        to: to.clone(),
-                        in_async: self.in_async,
-                        to_async,
-                    });
-                }
-                if !to_async && let Some((from, _)) = &self.anon_async {
-                    self.facts.call_edges.push(CallEdge {
-                        from: from.clone(),
-                        to,
-                        in_async: self.in_async,
-                        to_async: false,
-                    });
-                }
+        let target_sym =
+            if is_prop_access { callee.name().and_then(|name| self.resolve(name)) } else { self.resolve(callee) };
+        let resolved_callable = target_sym.and_then(|sym| self.resolve_callable_or_method(sym));
+        if (self.enclosing.is_some() || self.anon_async.is_some())
+            && let Some((resolved_sym, ref to)) = resolved_callable
+        {
+            let to_async = implementation(resolved_sym).and_then(callee_function_or_method).is_some_and(is_async_fn);
+            if let Some((from, _)) = &self.enclosing {
+                self.facts.call_edges.push(CallEdge {
+                    from: from.clone(),
+                    to: to.clone(),
+                    in_async: self.in_async,
+                    to_async,
+                });
+            }
+            if !to_async && let Some((from, _)) = &self.anon_async {
+                self.facts.call_edges.push(CallEdge {
+                    from: from.clone(),
+                    to: to.clone(),
+                    in_async: self.in_async,
+                    to_async: false,
+                });
             }
         }
-        let sym = if is_prop_access { self.resolve(callee) } else { direct_sym };
-        if let Some(&[method]) = sym.as_ref().map(|symbol| symbol.declarations())
+        if let Some(&[method]) = target_sym.as_ref().map(|symbol| symbol.declarations())
             && method.kind() == Kind::MethodDeclaration
             && !method.type_parameters().is_empty()
         {
             self.instantiate(call, method, method);
         }
-        let resolved = sym.and_then(|symbol| Some((symbol, self.callable_key(symbol)?)));
-        let Some((symbol, key)) = resolved else {
-            self.pass_out(call);
+        if let Some(symbol) = target_sym
+            && let Some(key) = self.callable_key(symbol)
+        {
+            let declaration = implementation(symbol);
+            self.record_call(call, key, declaration);
+            if let Some(declaration) = declaration
+                && let Some(generic) = types::generic_declaration(declaration)
+            {
+                self.instantiate(call, declaration, generic);
+            }
             return;
-        };
+        }
+        if is_prop_access
+            && let Some(symbol) = target_sym
+            && let &[method] = symbol.declarations()
+            && method.kind() == Kind::MethodDeclaration
+            && method.body().is_some()
+            && let Some(key) = self.decl_key(method)
+        {
+            self.record_call(call, key, Some(method));
+        }
+        match self.concrete_call_target(resolved_callable) {
+            Some(target) => self.pass_out_against_params(call, own_params(target)),
+            None => self.pass_out(call),
+        }
+    }
+
+    fn record_call(&mut self, call: P<Node>, key: SymbolKey, target: Option<P<Node>>) {
         if self.public.contains(&key) {
             self.facts.calls.push(Call {
                 callee: key,
@@ -354,8 +373,7 @@ impl Extractor<'_> {
             });
             return;
         }
-        let declaration = implementation(symbol);
-        let params = declaration.and_then(callee_function).map_or(&[][..], own_params);
+        let params = target.and_then(callee_function_or_method).map_or(&[][..], own_params);
         let mut args = Vec::new();
         let mut spread = false;
         for (position, &arg) in call.arguments().iter().enumerate() {
@@ -372,11 +390,79 @@ impl Extractor<'_> {
             args,
             spread,
         });
-        if let Some(declaration) = declaration
-            && let Some(generic) = types::generic_declaration(declaration)
-        {
-            self.instantiate(call, declaration, generic);
+    }
+
+    fn concrete_call_target(&mut self, resolved_callable: Option<(P<Symbol>, SymbolKey)>) -> Option<P<Node>> {
+        let (target_sym, _) = resolved_callable?;
+        let decl = implementation(target_sym)?;
+        if decl.flags().contains(NodeFlags::Ambient) {
+            return None;
         }
+        if decl.kind() == Kind::MethodDeclaration {
+            let owner = decl.parent().filter(|parent| parent.kind() == Kind::ClassDeclaration)?;
+            if !target_sym
+                .declarations()
+                .iter()
+                .all(|&d| d.kind() == Kind::MethodDeclaration && d.parent() == Some(owner))
+            {
+                return None;
+            }
+            if decl.body().is_none()
+                || ast::has_syntactic_modifier(decl, ModifierFlags::Abstract)
+                || owner.flags().contains(NodeFlags::Ambient)
+            {
+                return None;
+            }
+            let class_key = self.decl_key(owner)?;
+            return (!self.public.contains(&class_key)).then_some(decl);
+        }
+        let func = callee_function(decl)?;
+        func.body().is_some().then_some(func)
+    }
+
+    fn concrete_constructor(&mut self, class: P<Node>) -> Option<P<Node>> {
+        if class.flags().contains(NodeFlags::Ambient) {
+            return None;
+        }
+        let class_key = self.decl_key(class)?;
+        if self.public.contains(&class_key) {
+            return None;
+        }
+        class.members().iter().copied().find(|member| member.kind() == Kind::Constructor && member.body().is_some())
+    }
+
+    fn pass_out_against_params(&mut self, call: P<Node>, params: &[P<Node>]) {
+        let mut saw_spread = false;
+        for (i, &arg) in call.arguments().iter().enumerate() {
+            if saw_spread || arg.kind() == Kind::SpreadElement {
+                saw_spread = true;
+                self.passed_out(arg);
+                continue;
+            }
+            if !self.arg_matches_declared_param(arg, params.get(i).copied()) {
+                self.passed_out(arg);
+            }
+        }
+    }
+
+    fn arg_matches_declared_param(&mut self, arg: P<Node>, param: Option<P<Node>>) -> bool {
+        let Some(param) = param else {
+            return false;
+        };
+        if param.as_parameter_declaration().dot_dot_dot_token().is_some() {
+            return false;
+        }
+        let param_ty = if let Some(sym) = param.symbol() {
+            self.checker.get_type_of_symbol_exported(sym)
+        } else if let Some(type_node) = param.type_node() {
+            self.checker.get_type_from_type_node_exported(type_node)
+        } else {
+            return false;
+        };
+        let arg_ty = self.checker.get_type_at_location(arg);
+        let param_nn = self.checker.get_non_nullable_type(param_ty);
+        let arg_nn = self.checker.get_non_nullable_type(arg_ty);
+        self.checker.is_type_identical_to(param_nn, arg_nn)
     }
 
     fn argument(&mut self, arg: P<Node>, param: Option<P<Node>>) -> Arg {
@@ -389,12 +475,16 @@ impl Extractor<'_> {
     }
 
     pub(super) fn new_expression(&mut self, new: P<Node>) {
-        self.pass_out(new);
-        let Some(class) = new
+        let class = new
             .expression()
+            .map(ast::skip_parentheses)
             .and_then(|class| self.resolve_decl(class))
-            .filter(|declaration| declaration.kind() == Kind::ClassDeclaration)
-        else {
+            .filter(|declaration| declaration.kind() == Kind::ClassDeclaration);
+        match class.and_then(|class| self.concrete_constructor(class)) {
+            Some(ctor) => self.pass_out_against_params(new, own_params(ctor)),
+            None => self.pass_out(new),
+        }
+        let Some(class) = class else {
             return;
         };
         if let Some(generic) = types::generic_declaration(class) {

@@ -1,0 +1,75 @@
+Local variable type annotations and `satisfies` expressions are erased when hashing and sizing function bodies, while `as` assertions still distinguish functions.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
++++
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
+
+export function formatAnnotated(amount: number, currency: string): string {
+  const scaled: number = Math.round(amount * 1000) / 1000;
+  const [whole, frac = "000"]: string[] = scaled.toFixed(3).split(".");
+  const grouped: string = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
+  return `${currency}:${grouped}.${frac}` satisfies string;
+}
+
+export function tagPrice(amount: number, currency: string): string {
+  const scaled = Math.round(amount * 1000) / 1000;
+  const [whole, frac = "000"] = scaled.toFixed(3).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
+  return `${currency}:${grouped}.${frac}` as string;
+}
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
++++
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
+
+export const showAnnotated = (value: number, unit: string): string => {
+  const scaled = Math.round(value * 1000) / 1000;
+  const [whole, frac = "000"] = scaled.toFixed(3).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
+  return `${unit}:${grouped}.${frac}`;
+};
+
+export const tagTotal = (value: number, unit: string): string => {
+  const scaled = Math.round(value * 1000) / 1000;
+  const [whole, frac = "000"] = scaled.toFixed(3).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, "_");
+  return `${unit}:${grouped}.${frac}` as `${string}:${string}.${string}`;
+};
+--- src/main.ts
+import { formatPrice } from "./billing/price.js";
+import { showTotal } from "./cart/total.js";
+
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"));
++++
+import { formatAnnotated, formatPrice, tagPrice } from "./billing/price.js";
+import { showAnnotated, showTotal, tagTotal } from "./cart/total.js";
+
+console.log(
+  formatPrice(1, "EUR"),
+  showTotal(2, "USD"),
+  formatAnnotated(1, "EUR"),
+  showAnnotated(2, "USD"),
+  tagPrice(1, "EUR"),
+  tagTotal(2, "USD"),
+);

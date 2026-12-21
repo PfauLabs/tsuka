@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use tsuka_semantic::facts::{ArgValue, Call, Function, Param};
+use tsuka_semantic::facts::{ArgValue, Call, Class, Function, Param, Visibility};
 
-use super::{Check, OVERWIDE, key, list, snippet};
+use super::{Check, OVERWIDE, callable_name, key, list, snippet};
 use crate::fix::FixOp;
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
@@ -58,12 +58,49 @@ impl fmt::Display for ParamLabel<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContractPart {
+    Params,
+    Returns,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ContractScope<'a> {
+    FreeFunction,
+    PrivateMethod(&'a Class),
+    InternalMethod(&'a Class),
+}
+
+/// Whether `function` is eligible for contract checks (`Params` also requires no structural reads of the method name
+/// on non-private methods).
+pub(super) fn contract_scope<'a>(
+    index: &Index<'a>,
+    function: &Function,
+    part: ContractPart,
+) -> Option<ContractScope<'a>> {
+    let Some(class) = index.owner_of(&function.key) else {
+        return (!index.is_public(&function.key)).then_some(ContractScope::FreeFunction);
+    };
+    let member = class.members.iter().find(|member| member.key == function.key)?;
+    if member.visibility == Visibility::Private {
+        return Some(ContractScope::PrivateMethod(class));
+    }
+    let internal = !index.is_public(&class.key)
+        && !index.is_public(&function.key)
+        && !member.inherited
+        && !member.is_override
+        && index.subclasses(&class.key).is_empty()
+        && (part == ContractPart::Returns || !index.read_structurally(&member.key.name));
+    internal.then_some(ContractScope::InternalMethod(class))
+}
+
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for function in index.functions.values() {
-        let Some((production, in_tests)) = split_calls(index, function) else {
+        let Some((scope, production, in_tests)) = split_calls(index, function) else {
             continue;
         };
+        let display = callable_name(index, &function.key);
         let mut earlier_question = false;
         let mut earlier_kept_question = false;
         for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
@@ -72,13 +109,16 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if let Some(kind) = kind {
                 let label = ParamLabel::new(param, position);
                 match kind {
-                    Invariant::NeverPassed => findings.push(never_passed(function, param, &label, &production)),
+                    Invariant::NeverPassed => {
+                        findings.push(never_passed(function, &display, scope, param, &label, &production));
+                    }
                     Invariant::AlwaysSame(value) => {
-                        findings.push(always_same(function, param, &label, value, &production));
+                        findings.push(always_same(function, &display, scope, param, &label, value, &production));
                     }
                     Invariant::DefaultOverridden(default) => {
                         if !earlier_kept_question {
-                            let mut finding = default_overridden(function, param, &label, default, &production);
+                            let mut finding =
+                                default_overridden(function, &display, scope, param, &label, default, &production);
                             if earlier_question {
                                 finding.autofix.clear();
                             }
@@ -100,7 +140,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
 
 /// Positions of parameters on `function` that `invariant-argument` already reports.
 pub(super) fn invariant_positions(index: &Index<'_>, function: &Function) -> BTreeSet<usize> {
-    let Some((production, in_tests)) = split_calls(index, function) else {
+    let Some((_, production, in_tests)) = split_calls(index, function) else {
         return BTreeSet::new();
     };
     function
@@ -113,13 +153,17 @@ pub(super) fn invariant_positions(index: &Index<'_>, function: &Function) -> BTr
         .collect()
 }
 
-fn split_calls<'a>(index: &Index<'a>, function: &Function) -> Option<(Vec<&'a Call>, Vec<&'a Call>)> {
-    if index.is_public(&function.key) || index.used_as_value(&function.key) {
+fn split_calls<'a>(
+    index: &Index<'a>,
+    function: &Function,
+) -> Option<(ContractScope<'a>, Vec<&'a Call>, Vec<&'a Call>)> {
+    let scope = contract_scope(index, function, ContractPart::Params)?;
+    if index.used_as_value(&function.key) {
         return None;
     }
     let (in_tests, production): (Vec<&Call>, Vec<&Call>) =
         index.calls_of(&function.key).iter().partition(|call| index.in_test(&call.at));
-    (production.len() >= 2).then_some((production, in_tests))
+    (production.len() >= 2).then_some((scope, production, in_tests))
 }
 
 fn classify_param<'a>(
@@ -179,41 +223,63 @@ fn passed_at(call: &Call, position: usize) -> Option<Passed<'_>> {
 
 fn always_same(
     function: &Function,
+    display: &str,
+    scope: ContractScope<'_>,
     param: &Param,
     label: &ParamLabel<'_>,
     value: &str,
     production: &[&Call],
 ) -> Finding {
     let value = snippet(value, 40);
-    let name = &function.key.name;
     finding(
         function,
+        display,
+        scope,
         param,
         label,
         production,
-        format!("every call of `{name}` passes `{value}` as {label}"),
-        format!("remove {label} and use `{value}` inside `{name}`"),
+        format!("every call of `{display}` passes `{value}` as {label}"),
+        format!("remove {label} and use `{value}` inside `{display}`"),
         Vec::new(),
     )
 }
 
-fn never_passed(function: &Function, param: &Param, label: &ParamLabel<'_>, production: &[&Call]) -> Finding {
-    let name = &function.key.name;
+fn never_passed(
+    function: &Function,
+    display: &str,
+    scope: ContractScope<'_>,
+    param: &Param,
+    label: &ParamLabel<'_>,
+    production: &[&Call],
+) -> Finding {
     let fix = match &param.default {
-        Some(default) => format!("remove {label} and use its default `{}` inside `{name}`", snippet(&default.text, 40)),
+        Some(default) => {
+            format!("remove {label} and use its default `{}` inside `{display}`", snippet(&default.text, 40))
+        }
         None => format!("remove {label} and the code that handles it being `undefined`"),
     };
-    finding(function, param, label, production, format!("no call of `{name}` passes {label}"), fix, Vec::new())
+    finding(
+        function,
+        display,
+        scope,
+        param,
+        label,
+        production,
+        format!("no call of `{display}` passes {label}"),
+        fix,
+        Vec::new(),
+    )
 }
 
 fn default_overridden(
     function: &Function,
+    display: &str,
+    scope: ContractScope<'_>,
     param: &Param,
     label: &ParamLabel<'_>,
     default: &str,
     production: &[&Call],
 ) -> Finding {
-    let name = &function.key.name;
     let default = snippet(default, 40);
     let autofix = param
         .default
@@ -224,17 +290,22 @@ fn default_overridden(
         .collect();
     finding(
         function,
+        display,
+        scope,
         param,
         label,
         production,
-        format!("every call of `{name}` passes {label}, so its default `{default}` is never used"),
+        format!("every call of `{display}` passes {label}, so its default `{default}` is never used"),
         format!("remove the default and make {label} required"),
         autofix,
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "finding constructor shared by the three invariant-argument kinds")]
 fn finding(
     function: &Function,
+    display: &str,
+    scope: ContractScope<'_>,
     param: &Param,
     label: &ParamLabel<'_>,
     production: &[&Call],
@@ -242,22 +313,39 @@ fn finding(
     fix: String,
     autofix: Vec<FixOp>,
 ) -> Finding {
-    let (file, function) = (&function.key.file, &function.key.name);
+    let (scope_evidence, legit_if) = match scope {
+        ContractScope::FreeFunction => (
+            format!(
+                "tests do not vary it; `{display}` is not reachable from an entry point and is never used as a value"
+            ),
+            format!("callers outside this project need other values; then export `{display}` from an entry point"),
+        ),
+        ContractScope::PrivateMethod(class) => (
+            format!(
+                "tests do not vary it; `{display}` is private to `{}` and is never used as a value",
+                class.key.name
+            ),
+            "future callers inside the class will vary this argument".to_owned(),
+        ),
+        ContractScope::InternalMethod(class) => (
+            format!(
+                "tests do not vary it; `{}` is not reachable from an entry point and is never used as a value",
+                class.key.name
+            ),
+            format!(
+                "callers outside this project need other values; then export `{}` from an entry point",
+                class.key.name
+            ),
+        ),
+    };
     Finding {
         rule: &RULE,
-        key: label.finding_key(file, function),
+        key: label.finding_key(&function.key.file, display),
         at: param.at.clone(),
         message,
-        evidence: vec![
-            format!("production calls: {}", list(production.iter().map(|call| &call.at))),
-            format!(
-                "tests do not vary it; `{function}` is not reachable from an entry point and is never used as a value"
-            ),
-        ],
+        evidence: vec![format!("production calls: {}", list(production.iter().map(|call| &call.at))), scope_evidence],
         fix,
-        legit_if: format!(
-            "callers outside this project need other values; then export `{function}` from an entry point"
-        ),
+        legit_if,
         autofix,
     }
 }
