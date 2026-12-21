@@ -87,7 +87,7 @@ impl Extractor<'_> {
         let symbol = raw_symbol.map(|symbol| resolve_alias(self.checker, symbol));
         let member_read = member && kinds.iter().any(|kind| matches!(kind, RefKind::Read | RefKind::Call));
         if member_read
-            && symbol.is_none_or(structural)
+            && symbol.is_none_or(|symbol| self.is_structural(symbol))
             && let Some(object) = parent.expression()
         {
             self.structural_read(object, identifier.text(), symbol.is_some());
@@ -432,6 +432,7 @@ impl Extractor<'_> {
         let mut named = identifier;
         while let Some(parent) = named.parent()
             && parent.kind() == Kind::QualifiedName
+            && parent.as_qualified_name().right == named
         {
             named = parent;
         }
@@ -552,7 +553,7 @@ impl Extractor<'_> {
         let container = self.checker.get_type_at_location(container_node);
         let container = self.checker.get_non_nullable_type(container);
         let prop = self.checker.get_property_of_type_exported(container, prop_name);
-        if prop.is_none_or(structural) {
+        if prop.is_none_or(|prop| self.is_structural(prop)) {
             self.structural_read(container_node, prop_name, prop.is_some());
         } else {
             self.push_structural_read(prop_name);
@@ -986,6 +987,35 @@ impl Extractor<'_> {
             }
         }
     }
+
+    /// A project interface, type literal, or project-owned ambient declaration (such as a local API `.d.ts`) may
+    /// describe a class's instances, so a member read through one, or through no declaration at all, may read a class
+    /// member without naming it. External `.d.ts` files (libs and `node_modules`) describe external objects.
+    fn is_structural(&self, symbol: P<Symbol>) -> bool {
+        symbol.declarations().is_empty()
+            || symbol.declarations().iter().any(|&declaration| {
+                if let Some(file) = ast::get_source_file_of_node(declaration).filter(|file| file.is_declaration_file())
+                {
+                    if !crate::is_own_path(self.root, file.file_name()) {
+                        return false;
+                    }
+                    match declaration.kind() {
+                        Kind::PropertySignature | Kind::MethodSignature => true,
+                        Kind::GetAccessor | Kind::PropertyDeclaration | Kind::MethodDeclaration => {
+                            !ast::has_syntactic_modifier(declaration, ModifierFlags::Private | ModifierFlags::Static)
+                                && declaration.name().is_some_and(|name| name.kind() != Kind::PrivateIdentifier)
+                        }
+                        _ => false,
+                    }
+                } else {
+                    matches!(declaration.kind(), Kind::PropertySignature | Kind::MethodSignature)
+                        || (declaration.kind() == Kind::GetAccessor
+                            && declaration.parent().is_some_and(|parent| {
+                                matches!(parent.kind(), Kind::InterfaceDeclaration | Kind::TypeLiteral)
+                            }))
+                }
+            })
+    }
 }
 
 struct StructuralOwner {
@@ -1053,20 +1083,6 @@ fn structural_class_members(class: P<Node>, include_methods: bool) -> Vec<P<Node
     members
 }
 
-/// A project interface or type literal may describe a class's instances, so a member read through one, or through
-/// no declaration at all, may read a class member without naming it. A lib declaration describes lib objects.
-fn structural(symbol: P<Symbol>) -> bool {
-    symbol.declarations().is_empty()
-        || symbol.declarations().iter().any(|&declaration| {
-            let is_structural_decl = matches!(declaration.kind(), Kind::PropertySignature | Kind::MethodSignature)
-                || (declaration.kind() == Kind::GetAccessor
-                    && declaration
-                        .parent()
-                        .is_some_and(|parent| matches!(parent.kind(), Kind::InterfaceDeclaration | Kind::TypeLiteral)));
-            is_structural_decl && !in_declaration_file(declaration)
-        })
-}
-
 fn enclosing_top_level_var(mut node: P<Node>) -> Option<P<Node>> {
     while let Some(parent) = node.parent() {
         if parent.kind() == Kind::VariableDeclaration {
@@ -1089,9 +1105,17 @@ fn skip_parenthesized_ancestors(mut node: P<Node>) -> P<Node> {
 /// How `identifier` uses what it names. `reference` is the expression that names it: the identifier itself, or
 /// the property access it ends.
 fn ref_kinds(identifier: P<Node>, reference: P<Node>) -> &'static [RefKind] {
+    let mut target = reference;
+    while let Some(parent) = target.parent()
+        && parent.kind() == Kind::QualifiedName
+        && parent.as_qualified_name().right == target
+    {
+        target = parent;
+    }
     let parent = reference.parent();
     // `extends` names an expression, `implements` a type.
-    if let Some(clause) = parent
+    if let Some(clause) = target
+        .parent()
         .filter(|parent| matches!(parent.kind(), Kind::ExpressionWithTypeArguments | Kind::TypeReference))
         .and_then(|parent| parent.parent())
         .filter(|clause| clause.kind() == Kind::HeritageClause)
@@ -1103,8 +1127,14 @@ fn ref_kinds(identifier: P<Node>, reference: P<Node>) -> &'static [RefKind] {
             &[RefKind::Implements]
         };
     }
-    if ast::is_part_of_type_node(identifier)
-        || ast::is_part_of_type_query(identifier)
+    let mut top_qname = identifier;
+    while let Some(parent) = top_qname.parent()
+        && parent.kind() == Kind::QualifiedName
+    {
+        top_qname = parent;
+    }
+    if ast::is_part_of_type_node(top_qname)
+        || ast::is_part_of_type_query(top_qname)
         || in_type_computed_property_name(identifier)
     {
         return &[RefKind::Type];
@@ -1240,5 +1270,138 @@ mod tests {
         let runtime_refs: Vec<_> = runtime.refs.iter().filter(|r| r.to.name.as_ref() == "DRAFT").collect();
         assert_eq!(runtime_refs.len(), 3, "expected 3 runtime refs: {runtime_refs:?}");
         assert!(runtime_refs.iter().all(|r| r.kind == RefKind::Read), "expected Read refs: {runtime_refs:?}");
+    }
+
+    #[test]
+    fn own_dts_declare_class_triggers_structural_read_but_external_dts_does_not() {
+        let facts = super::super::tests::analyze_files(
+            "own-dts-structural",
+            &[
+                (
+                    "src/api.d.ts",
+                    r#"
+                    declare namespace api {
+                        export class TreeItem {
+                            label: string;
+                            get tooltip(): string;
+                            static kind: string;
+                        }
+                        export class SecretBox {
+                            private secret: string;
+                            open(): string;
+                        }
+                        export interface Badge {
+                            count: number;
+                        }
+                    }
+                    "#,
+                ),
+                (
+                    "node_modules/@types/ext/index.d.ts",
+                    r#"
+                    export declare class ExtItem {
+                        extField: string;
+                    }
+                    "#,
+                ),
+                (
+                    "src/impl.ts",
+                    r#"
+                    import type { ExtItem } from "ext";
+
+                    export class MyItem {
+                        label = "hello";
+                        tooltip = "tip";
+                        secret = "shh";
+                        kind = "k";
+                        extField = "ext";
+                        count = 1;
+                    }
+
+                    export function render(item: api.TreeItem, badge: api.Badge, ext: ExtItem) {
+                        return [item.label, item.tooltip, badge.count, ext.extField, api.TreeItem.kind];
+                    }
+                    "#,
+                ),
+            ],
+        );
+
+        let file = facts.files.iter().find(|f| f.path == "src/impl.ts").unwrap();
+        let fitted: Vec<&str> = file.fitted_reads.iter().map(|k| k.name.as_ref()).collect();
+        assert!(fitted.contains(&"label"), "expected own .d.ts declare class field to fit: {fitted:?}");
+        assert!(fitted.contains(&"tooltip"), "expected own .d.ts declare class getter to fit: {fitted:?}");
+        assert!(fitted.contains(&"count"), "expected own .d.ts interface property to fit: {fitted:?}");
+        assert!(!fitted.contains(&"extField"), "node_modules .d.ts must not trigger structural read: {fitted:?}");
+        assert!(!fitted.contains(&"kind"), "static field in own .d.ts must not trigger structural read: {fitted:?}");
+    }
+
+    #[test]
+    fn qualified_type_lhs_is_type_only_and_qualified_implements_is_implements() {
+        let facts = super::super::tests::analyze_files(
+            "qualified-refs",
+            &[
+                (
+                    "src/types.ts",
+                    r#"
+                    export interface Task {
+                        run(): void;
+                    }
+                    export namespace Deep {
+                        export interface Spec {
+                            id: string;
+                        }
+                    }
+                    export const VALUE = 1;
+                    "#,
+                ),
+                (
+                    "src/use.ts",
+                    r#"
+                    import * as T from "./types.js";
+
+                    export function accept(a: T.Task, b: T.Deep.Spec, c: typeof T.VALUE): keyof T.Task {
+                        const x = a as T.Task;
+                        void [b, c, x];
+                        return "run";
+                    }
+
+                    export class Worker implements T.Task {
+                        run(): void {}
+                    }
+
+                    export class DeepWorker implements T.Deep.Spec {
+                        id = "1";
+                    }
+                    "#,
+                ),
+            ],
+        );
+
+        let file = facts.files.iter().find(|f| f.path == "src/use.ts").unwrap();
+        let by_value: Vec<_> =
+            file.refs.iter().filter(|r| r.to.file.as_ref() == "src/types.ts" && r.kind.by_value()).collect();
+        assert!(by_value.is_empty(), "expected zero by-value refs to src/types.ts: {by_value:?}");
+
+        let task_refs: Vec<RefKind> =
+            file.refs.iter().filter(|r| r.to.name.as_ref() == "Task").map(|r| r.kind).collect();
+        assert!(task_refs.contains(&RefKind::Type), "expected Type ref for Task: {task_refs:?}");
+        assert!(task_refs.contains(&RefKind::Keys { safe: false }), "expected Keys ref for Task: {task_refs:?}");
+        assert_eq!(
+            task_refs.iter().filter(|&&k| k == RefKind::Implements).count(),
+            2,
+            "expected 2 Implements refs for Task (`as T.Task` and `implements T.Task`): {task_refs:?}"
+        );
+
+        let spec_refs: Vec<RefKind> =
+            file.refs.iter().filter(|r| r.to.name.as_ref() == "Spec").map(|r| r.kind).collect();
+        assert!(spec_refs.contains(&RefKind::Type), "expected Type ref for Spec: {spec_refs:?}");
+        assert!(spec_refs.contains(&RefKind::Implements), "expected Implements ref for Spec: {spec_refs:?}");
+
+        let deep_refs: Vec<RefKind> =
+            file.refs.iter().filter(|r| r.to.name.as_ref() == "Deep").map(|r| r.kind).collect();
+        assert!(
+            deep_refs.iter().all(|&k| k == RefKind::Type),
+            "expected namespace Deep to only have Type refs (never Keys/Implements): {deep_refs:?}"
+        );
     }
 }

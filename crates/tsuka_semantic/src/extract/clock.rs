@@ -6,13 +6,92 @@ use super::blocking::declared_in_module;
 use super::{
     Extractor, ascend_parens, declared_in_libs, member_or_ident, owner_name, static_member_names, string_literal,
 };
-use crate::facts::{ClockCall, ClockRead};
+use crate::facts::{ClockCall, ClockRead, FileKind, SymbolKey};
 
 const WIDE_MARGIN_MS: f64 = 10_000.0;
 
 impl Extractor<'_> {
-    /// In a test file: a call that reads the clock or waits, a call of `useFakeTimers`, or a test case.
-    pub(super) fn test_call(&mut self, call: P<Node>) {
+    /// In a test or support file: tracks fake-timer installation helpers and intra-file helper call edges, and in
+    /// test files also records clock reads, `date_mocked`, and test cases.
+    pub(super) fn test_or_support_call(&mut self, call: P<Node>) {
+        if is_fake_timers_call(call) {
+            self.record_fake_timers_site(call);
+        }
+        if let Some(caller) = self.enclosing_helper_key(call)
+            && let Some(target) = call.expression().and_then(member_or_ident)
+            && let Some(sym) = self.resolve(target)
+            && let Some(callee) = self.callable_or_method_key(sym)
+            && callee.file == self.path
+            && callee != caller
+        {
+            self.test_helper_edges.push((caller, callee));
+        }
+        if self.facts.kind == FileKind::Test {
+            self.test_call(call);
+        }
+    }
+
+    /// In a test or support file: detects direct monkey-patching of global timer properties
+    /// (`globalThis.setTimeout = ...`, `Date.now = ...`, etc.).
+    pub(super) fn test_or_support_assignment(&mut self, binary: P<Node>) {
+        if is_global_timer_assignment(binary) {
+            self.record_fake_timers_site(binary);
+        }
+    }
+
+    /// Propagates `fake_timer_helpers` backwards along intra-file helper call edges so wrapper helpers
+    /// (e.g. `runWithFakedTimers` calling `overwriteGlobals`) are recognized as installing fake timers.
+    pub(super) fn propagate_fake_timer_helpers(&mut self) {
+        if self.facts.fake_timer_helpers.is_empty() || self.test_helper_edges.is_empty() {
+            return;
+        }
+        loop {
+            let mut changed = false;
+            for (caller, callee) in &self.test_helper_edges {
+                if self.facts.fake_timer_helpers.contains(callee)
+                    && self.facts.fake_timer_helpers.insert(caller.clone())
+                {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn record_fake_timers_site(&mut self, node: P<Node>) {
+        if let Some(helper) = self.enclosing_helper_key(node) {
+            self.facts.fake_timer_helpers.insert(helper);
+        } else if self.facts.kind == FileKind::Test {
+            self.facts.fake_timers = true;
+        }
+    }
+
+    /// Key of the innermost named function, method, or variable-bound function enclosing `node` (skipping anonymous
+    /// callbacks such as `beforeEach(() => ...)` or `it("...", () => ...)`).
+    fn enclosing_helper_key(&mut self, node: P<Node>) -> Option<SymbolKey> {
+        let mut cur = ast::get_containing_function(node);
+        while let Some(func) = cur {
+            match func.kind() {
+                Kind::FunctionDeclaration | Kind::MethodDeclaration => return self.decl_key(func),
+                Kind::ArrowFunction | Kind::FunctionExpression => {
+                    if let Some((parent, child)) = ascend_parens(func)
+                        && parent.kind() == Kind::VariableDeclaration
+                        && parent.initializer() == Some(child)
+                    {
+                        return self.decl_key(parent);
+                    }
+                }
+                _ => {}
+            }
+            cur = ast::get_containing_function(func);
+        }
+        None
+    }
+
+    /// In a test file: a call that reads the clock or waits, mocks `Date.now`, or declares a test case.
+    fn test_call(&mut self, call: P<Node>) {
         let Some(callee) = call.expression().map(ast::skip_parentheses) else {
             return;
         };
@@ -20,7 +99,6 @@ impl Extractor<'_> {
             return;
         };
         match name.text() {
-            "useFakeTimers" => self.facts.fake_timers = true,
             "setSystemTime" => self.facts.date_mocked = true,
             "spyOn" if spies_on_date_now(call) => self.facts.date_mocked = true,
             _ => {}
@@ -195,6 +273,59 @@ struct DateNowState {
 enum Timer {
     Timeout,
     Interval,
+}
+
+fn is_fake_timers_call(call: P<Node>) -> bool {
+    let Some(callee) = call.expression().map(ast::skip_parentheses) else {
+        return false;
+    };
+    if member_or_ident(callee).is_some_and(|name| name.kind() == Kind::Identifier && name.text() == "useFakeTimers") {
+        return true;
+    }
+    is_define_global_timer_property(call)
+}
+
+fn is_define_global_timer_property(call: P<Node>) -> bool {
+    if call.expression().and_then(static_member_names) != Some(("Object", "defineProperty")) {
+        return false;
+    }
+    let [target, prop, ..] = call.arguments() else {
+        return false;
+    };
+    let target = ast::skip_parentheses(*target);
+    if target.kind() != Kind::Identifier {
+        return false;
+    }
+    let Some(prop_name) = string_literal(*prop) else {
+        return false;
+    };
+    (is_global_object_name(target.text()) && is_global_timer_prop(prop_name))
+        || (target.text() == "Date" && prop_name == "now")
+}
+
+fn is_global_timer_assignment(binary: P<Node>) -> bool {
+    let data = binary.as_binary_expression();
+    if data.operator_token.kind() != Kind::EqualsToken {
+        return false;
+    }
+    let left = ast::skip_parentheses(data.left);
+    if let Some((obj, prop)) = static_member_names(left) {
+        return (is_global_object_name(obj) && is_global_timer_prop(prop)) || (obj == "Date" && prop == "now");
+    }
+    left.kind() == Kind::PropertyAccessExpression
+        && left.name().is_some_and(|name| name.text() == "now")
+        && left
+            .expression()
+            .and_then(static_member_names)
+            .is_some_and(|(obj, prop)| is_global_object_name(obj) && prop == "Date")
+}
+
+fn is_global_object_name(name: &str) -> bool {
+    matches!(name, "globalThis" | "global" | "window")
+}
+
+fn is_global_timer_prop(name: &str) -> bool {
+    matches!(name, "setTimeout" | "setInterval" | "Date")
 }
 
 fn spies_on_date_now(call: P<Node>) -> bool {

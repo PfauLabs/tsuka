@@ -18,7 +18,7 @@ warning[fake-implementation]: `chargeCard` ignores `cardId`, `amount` and always
 
 ## When it stays silent
 
-- Bodies that throw an error, use any parameter, or carry no placeholder comment (or an intentional no-op / unsupported comment).
+- Bodies that throw an error, use any parameter, or carry no placeholder comment (or an intentional no-op, platform-scoped `"not implemented in web/browser/..."`, or subclass-override hook note without `TODO`/`FIXME`/`XXX`), as well as `protected` empty hooks on `abstract` classes without a `TODO` marker.
 - Stand-in names (`Fake*`, `Mock*`, `Stub*`, `Noop*`, `InMemory*`, etc.) and soft `"for now"` prose when every parameter is explicitly `_`-prefixed.
 - Uncalled private stubs and stubs reached only from tests.
 - Generated, vendored, test, and support files. See [`tests/fixtures/fake-implementation/variants/`](../../tests/fixtures/fake-implementation/variants/).

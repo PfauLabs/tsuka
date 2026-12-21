@@ -22,7 +22,7 @@ warning[unused-contract-member]: no member of `Plugin` is used through `Plugin`
 
 ## When it stays silent
 
-- Data-only interfaces (no class implements them), members used through the interface, through a base interface, through a union of implementers, or by name on a wider type.
+- Data-only interfaces (no class implements them), `readonly` type-level phantom brand properties (`undefined`, `never`, `unique symbol`), and members used through the interface, through a base or sub-interface, through a union of implementers, or by name on a wider type.
 - Interfaces inspected via `keyof` or serialized whole.
 - Entry-point exports, generated, vendored, and support files. See [`tests/fixtures/unused-contract-member/variants/`](../../tests/fixtures/unused-contract-member/variants/).
 

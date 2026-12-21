@@ -1,0 +1,35 @@
+A sync helper invoked inside a deferred callback registered by an async function (like `process.on("exit", () => ...)`) does not create a transitive blocking edge from the async function, while a direct sync helper call still does.
+
+--- src/templates.ts
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
++++
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
+
+export function loadDirect(name: string): string {
+  return readFileSync(name, "utf8");
+}
+--- src/server.ts
+import { execSync } from "node:child_process";
+import { loadTemplate } from "./templates.js";
+
+export async function handleRequest(id: string): Promise<string> {
+  return loadTemplate(id).trim();
+}
++++
+import { execSync } from "node:child_process";
+import { loadDirect, loadTemplate } from "./templates.js";
+
+declare const process: {
+  on(event: string, listener: () => void): void;
+};
+
+export async function handleRequest(id: string): Promise<string> {
+  process.on("exit", () => {
+    loadTemplate(id);
+  });
+  return loadDirect(id).trim();
+}

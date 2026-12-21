@@ -20,20 +20,26 @@ pub(super) const RULE: Rule = Rule {
 /// Interfaces that classes implement. An interface no class implements describes data, and its unused members
 /// are a matter for other linters.
 fn check(index: &Index<'_>) -> Vec<Finding> {
+    let mut sub_interfaces: BTreeMap<&SymbolKey, Vec<&Interface>> = BTreeMap::new();
+    for interface in index.interfaces.values() {
+        for base in &interface.extends {
+            sub_interfaces.entry(base).or_default().push(interface);
+        }
+    }
     let mut modules: Option<Modules<'_>> = None;
     let mut findings = Vec::new();
     for interface in index.interfaces.values() {
         let key = &interface.key;
-        if interface.callable
-            || index.is_public(key)
-            || index.read_whole(key)
-            || index.refs_of(key).iter().any(|reference| matches!(reference.kind, RefKind::Keys { .. }))
-        {
+        if interface.callable || is_exposed_interface(index, interface) {
             continue;
         }
         let Some(classes) = index.implementers.get(key) else {
             continue;
         };
+        let subs = transitive_sub_interfaces(&sub_interfaces, key);
+        if subs.iter().any(|sub| is_exposed_interface(index, sub)) {
+            continue;
+        }
         // If `single-impl-abstraction` reports the whole interface (i.e. it is not a dependency-inversion port),
         // its members need no finding of their own.
         if let [only] = classes.as_slice()
@@ -47,9 +53,9 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             .iter()
             .filter(|member| {
                 !member.inherited
-                    && index.refs_of(&member.key).is_empty()
-                    && !index.field_read_structurally(&member.key)
-                    && !used_on_union(index, classes, &member.key.name)
+                    && !member.is_phantom
+                    && !member_used_on(index, member, classes)
+                    && !used_on_sub_interfaces(index, &subs, &member.key.name)
             })
             .collect();
         if !unused.is_empty() && unused.len() == interface.members.len() {
@@ -59,6 +65,59 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
     findings
+}
+
+fn is_exposed_interface(index: &Index<'_>, interface: &Interface) -> bool {
+    let key = &interface.key;
+    index.is_public(key)
+        || index.read_whole(key)
+        || index.refs_of(key).iter().any(|reference| matches!(reference.kind, RefKind::Keys { .. }))
+}
+
+fn transitive_sub_interfaces<'a>(
+    sub_interfaces: &BTreeMap<&'a SymbolKey, Vec<&'a Interface>>,
+    root: &'a SymbolKey,
+) -> Vec<&'a Interface> {
+    let Some(direct) = sub_interfaces.get(root) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::from([root]);
+    let mut stack = Vec::new();
+    let mut result = Vec::new();
+    for &sub in direct {
+        if seen.insert(&sub.key) {
+            result.push(sub);
+            stack.push(sub);
+        }
+    }
+    while let Some(cur) = stack.pop() {
+        let Some(children) = sub_interfaces.get(&cur.key) else {
+            continue;
+        };
+        for &sub in children {
+            if seen.insert(&sub.key) {
+                result.push(sub);
+                stack.push(sub);
+            }
+        }
+    }
+    result
+}
+
+fn member_used_on(index: &Index<'_>, member: &Member, classes: &[&Class]) -> bool {
+    !index.refs_of(&member.key).is_empty()
+        || index.field_read_structurally(&member.key)
+        || used_on_union(index, classes, &member.key.name)
+}
+
+fn used_on_sub_interfaces(index: &Index<'_>, subs: &[&Interface], name: &str) -> bool {
+    subs.iter().any(|sub| {
+        let sub_classes = index.implementers.get(&sub.key).map_or(&[][..], Vec::as_slice);
+        sub.members
+            .iter()
+            .filter(|sub_member| sub_member.key.name.as_ref() == name)
+            .any(|sub_member| member_used_on(index, sub_member, sub_classes))
+    })
 }
 
 fn unused_interface(index: &Index<'_>, interface: &Interface, classes: &[&Class]) -> Finding {
@@ -186,13 +245,26 @@ fn member_autofix(
 }
 
 fn declared_by_other_super(index: &Index<'_>, class: &Class, interface: &SymbolKey, name: &str) -> bool {
-    index.ancestors(&class.key).skip(1).any(|base| base.members.iter().any(|m| m.key.name.as_ref() == name))
-        || class
-            .implements
-            .iter()
-            .filter(|other| other.target != *interface)
-            .filter_map(|other| index.interfaces.get(&other.target))
-            .any(|other| other.members.iter().any(|m| m.key.name.as_ref() == name))
+    if index.ancestors(&class.key).skip(1).any(|base| base.members.iter().any(|m| m.key.name.as_ref() == name)) {
+        return true;
+    }
+    let mut seen = BTreeSet::from([interface]);
+    let mut stack: Vec<&SymbolKey> =
+        class.implements.iter().map(|other| &other.target).filter(|target| seen.insert(target)).collect();
+    while let Some(key) = stack.pop() {
+        let Some(other) = index.interfaces.get(key) else {
+            continue;
+        };
+        if other.members.iter().any(|m| m.key.name.as_ref() == name) {
+            return true;
+        }
+        for super_key in &other.extends {
+            if seen.insert(super_key) {
+                stack.push(super_key);
+            }
+        }
+    }
+    false
 }
 
 /// When TypeScript infers a value as a union of implementing classes (`A | B`), accessing `x.member` resolves to
@@ -271,6 +343,222 @@ inspect(memory);
             1,
             "must only delete Store.size, not MemoryStore.size: {:?}",
             finding.autofix
+        );
+    }
+
+    #[test]
+    fn declaration_merged_sub_interface_preserves_extends_and_blocks_autofix() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-merged-extends",
+            &["unused-contract-member"],
+            &[(
+                "di.ts",
+                r#"
+export interface BaseService {
+  ping(): void;
+}
+
+export const SubService = "sub";
+export interface SubService extends BaseService {
+  pong(): void;
+}
+
+export class ImplA implements BaseService {
+  ping() {}
+}
+
+export class ImplB implements BaseService {
+  ping() {}
+}
+
+export function boot() {
+  new ImplA().ping();
+  new ImplB().ping();
+  return SubService;
+}
+"#,
+            )],
+        );
+
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0].message, "no member of `BaseService` is used through `BaseService`");
+        assert!(
+            findings[0].autofix.is_empty(),
+            "must not autofix-delete BaseService extended by merged SubService: {:?}",
+            findings[0].autofix
+        );
+    }
+
+    #[test]
+    fn declared_by_other_super_walks_transitive_super_interfaces() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-transitive-super",
+            &["unused-contract-member"],
+            &[(
+                "store.ts",
+                r#"
+export interface Store {
+  get(key: string): string | undefined;
+  size(): number;
+}
+
+export interface Measurable {
+  size(): number;
+}
+
+export interface ExtendedMeasurable extends Measurable {
+  label(): string;
+}
+
+export class MemoryStore implements Store, ExtendedMeasurable {
+  get(_key: string) { return undefined; }
+  size() { return 1; }
+  label() { return "mem"; }
+}
+
+export class NoStore implements Store {
+  get(_key: string) { return undefined; }
+  size() { return 0; }
+}
+
+export function run(store: Store, ext: ExtendedMeasurable) {
+  return [store.get("a"), ext.label()];
+}
+
+run(new MemoryStore(), new MemoryStore());
+run(new NoStore(), new MemoryStore());
+"#,
+            )],
+        );
+
+        let store_size = findings.iter().find(|f| f.message == "`Store.size` is never used through `Store`");
+        let finding = store_size.unwrap_or_else(|| panic!("expected Store.size finding in {findings:?}"));
+        // Should delete Store.size and NoStore.size, but NOT MemoryStore.size (required transitively via ExtendedMeasurable -> Measurable).
+        assert_eq!(
+            finding.autofix.len(),
+            2,
+            "expected Store.size + NoStore.size deletions only, got: {:?}",
+            finding.autofix
+        );
+    }
+
+    #[test]
+    fn overloaded_interface_method_emits_one_finding_without_interface_delete_autofix() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-overloaded",
+            &["unused-contract-member"],
+            &[(
+                "store.ts",
+                r#"
+export interface Store {
+  get(key: string): string | undefined;
+  find(key: string): string | undefined;
+  find(key: number): string | undefined;
+}
+
+export class MemoryStore implements Store {
+  get(_key: string) { return undefined; }
+  find(_key: string | number) { return undefined; }
+}
+
+export class NoStore implements Store {
+  get(_key: string) { return undefined; }
+  find(_key: string | number) { return undefined; }
+}
+
+export function run(store: Store) {
+  return store.get("a");
+}
+
+run(new MemoryStore());
+run(new NoStore());
+"#,
+            )],
+        );
+
+        assert_eq!(findings.len(), 1, "expected 1 finding for overloaded find, got: {findings:?}");
+        assert_eq!(findings[0].message, "`Store.find` is never used through `Store`");
+        // Must NOT delete only 1 of 2 interface overloads; only the 2 class implementations (lines 9 & 14).
+        assert_eq!(
+            findings[0].autofix.len(),
+            2,
+            "expected only class method deletions (no partial overload deletion): {:?}",
+            findings[0].autofix
+        );
+        for op in &findings[0].autofix {
+            let crate::fix::FixOp::DeleteDeclaration(loc) = op else {
+                panic!("unexpected fix op: {op:?}");
+            };
+            assert!(loc.line >= 8, "must not delete interface overload at line {}: {op:?}", loc.line);
+        }
+    }
+
+    #[test]
+    fn phantom_brand_handles_exact_types_only() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-phantom-types",
+            &["unused-contract-member"],
+            &[(
+                "brands.ts",
+                r#"
+type UndefAlias = undefined;
+
+export interface Branded {
+  readonly undefBrand: undefined;
+  readonly neverBrand: never;
+  readonly symBrand: unique symbol;
+  readonly aliasBrand: UndefAlias;
+  readonly voidProp: void;
+  readonly literalProp: "tag";
+  readonly unionProp: string | undefined;
+  mutableUndef: undefined;
+  keep(): void;
+}
+
+export class ImplA implements Branded {
+  readonly undefBrand: undefined;
+  declare readonly neverBrand: never;
+  declare readonly symBrand: unique symbol;
+  readonly aliasBrand: UndefAlias = undefined;
+  readonly voidProp: void = undefined;
+  readonly literalProp = "tag" as const;
+  readonly unionProp: string | undefined = undefined;
+  mutableUndef: undefined = undefined;
+  keep() {}
+}
+
+export class ImplB implements Branded {
+  readonly undefBrand: undefined;
+  declare readonly neverBrand: never;
+  declare readonly symBrand: unique symbol;
+  readonly aliasBrand: UndefAlias = undefined;
+  readonly voidProp: void = undefined;
+  readonly literalProp = "tag" as const;
+  readonly unionProp: string | undefined = undefined;
+  mutableUndef: undefined = undefined;
+  keep() {}
+}
+
+export function use(b: Branded) {
+  b.keep();
+}
+
+use(new ImplA());
+use(new ImplB());
+"#,
+            )],
+        );
+
+        let reported: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            reported,
+            [
+                "`Branded.voidProp` is never used through `Branded`",
+                "`Branded.literalProp` is never used through `Branded`",
+                "`Branded.unionProp` is never used through `Branded`",
+                "`Branded.mutableUndef` is never used through `Branded`",
+            ],
+            "reported: {reported:#?}"
         );
     }
 }

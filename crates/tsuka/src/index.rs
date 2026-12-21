@@ -18,6 +18,7 @@ pub(crate) struct Index<'a> {
     calls: BTreeMap<&'a SymbolKey, Vec<&'a Call>>,
     refs: BTreeMap<&'a SymbolKey, Vec<&'a Ref>>,
     null_cleanups: BTreeMap<&'a SymbolKey, Vec<&'a NullCleanup>>,
+    reassigned_nullish: BTreeSet<&'a SymbolKey>,
     import_bindings: BTreeMap<&'a SymbolKey, Vec<&'a ImportBinding>>,
     structural_reads: BTreeSet<&'a str>,
     fitted_reads: BTreeSet<&'a SymbolKey>,
@@ -43,6 +44,7 @@ impl<'a> Index<'a> {
             calls: BTreeMap::new(),
             refs: BTreeMap::new(),
             null_cleanups: BTreeMap::new(),
+            reassigned_nullish: BTreeSet::new(),
             import_bindings: BTreeMap::new(),
             structural_reads: BTreeSet::new(),
             fitted_reads: BTreeSet::new(),
@@ -57,6 +59,8 @@ impl<'a> Index<'a> {
             index.functions.extend(file.functions.iter().map(|function| (&function.key, function)));
             index.classes.extend(file.classes.iter().map(|class| (&class.key, class)));
             index.interfaces.extend(file.interfaces.iter().map(|interface| (&interface.key, interface)));
+            index.extended_interfaces.extend(&file.extended_interfaces);
+            index.reassigned_nullish.extend(&file.reassigned_nullish);
             if matches!(file.kind, FileKind::Test | FileKind::Support) {
                 index.tests.insert(&file.path);
             }
@@ -113,6 +117,10 @@ impl<'a> Index<'a> {
 
     pub(crate) fn null_cleanups_of(&self, key: &SymbolKey) -> &[&'a NullCleanup] {
         self.null_cleanups.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn is_reassigned_nullish(&self, key: &SymbolKey) -> bool {
+        self.reassigned_nullish.contains(key)
     }
 
     pub(crate) fn import_bindings_of(&self, key: &SymbolKey) -> &[&'a ImportBinding] {

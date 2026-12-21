@@ -1,0 +1,1 @@
++ error[overwide-contract]: `fallback` of `walk` admits `null` or `undefined`, but no call passes either

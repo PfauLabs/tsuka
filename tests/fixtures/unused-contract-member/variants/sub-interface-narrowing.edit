@@ -1,0 +1,67 @@
+A sub-interface narrowing and redeclaring a base member counts as using the base member when callers read through the sub-interface.
+
+--- src/store.ts
+export interface Store {
+  get(key: string): string | undefined;
+  set(key: string, value: string): void;
+  clear(): void;
+  size(): number;
+}
++++
+export interface Store {
+  get(key: string): string | undefined;
+  set(key: string, value: string): void;
+  clear(): void;
+  size(): number;
+}
+
+export interface ResolvedStore extends Store {
+  size(): number;
+}
+
+export interface BaseEntry {
+  readonly item: string | undefined;
+}
+
+export interface ResolvedEntry extends BaseEntry {
+  readonly item: string;
+}
+
+export class DirectEntry implements BaseEntry, ResolvedEntry {
+  get item(): string {
+    return "direct";
+  }
+}
+
+export class LazyEntry implements BaseEntry, ResolvedEntry {
+  get item(): string {
+    return "lazy";
+  }
+}
+--- src/main.ts
+import { MemoryStore, NoStore, type Store } from "./store.js";
++++
+import {
+  DirectEntry,
+  LazyEntry,
+  MemoryStore,
+  NoStore,
+  type ResolvedEntry,
+  type ResolvedStore,
+  type Store,
+} from "./store.js";
+
+function readSize(store: ResolvedStore): number {
+  return store.size();
+}
+
+function readItem(entry: ResolvedEntry): string {
+  return entry.item;
+}
+--- src/main.ts
+memory.clear();
++++
+memory.clear();
+readSize(memory);
+readItem(new DirectEntry());
+readItem(new LazyEntry());

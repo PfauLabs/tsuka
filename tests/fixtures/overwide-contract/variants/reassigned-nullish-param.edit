@@ -1,0 +1,41 @@
+A parameter reassigned to a nullable value inside its body must stay nullable, whereas a parameter reassigned only to a non-nullish fallback is still reported.
+
+--- src/users.ts
+export function greet(user: User | null, punctuation?: string): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${punctuation ?? "!"}`;
+}
++++
+export function greet(user: User | null, punctuation?: string): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${punctuation ?? "!"}`;
+}
+
+export interface Node {
+  id: string;
+  parent: Node | null;
+}
+
+export function walk(node: Node | null, fallback: string | null): string {
+  fallback = fallback ?? "root";
+  let last = fallback;
+  while (node) {
+    last = node.id;
+    node = node.parent;
+  }
+  return last;
+}
+--- src/main.ts
+import { greet, requireUser, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+import { greet, requireUser, walk, type Node, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+const root: Node = { id: "r", parent: null };
+const leaf: Node = { id: "l", parent: root };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"), walk(root, "a"), walk(leaf, "b"));

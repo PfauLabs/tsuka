@@ -181,8 +181,20 @@ impl Extractor<'_> {
             }
             _ => (expr, None),
         };
-        let message = extract_message(msg_node)?;
+        let message = self.extract_message(msg_node)?;
         Some(ThrownError { from: self.enclosing_key().cloned(), at: self.loc(site), message, error_class })
+    }
+
+    /// Extracts a static string message (exact literal or template/`+`/conditional chunks) from `node`,
+    /// following one hop through a `const` variable initializer when `node` is an identifier.
+    fn extract_message(&mut self, node: P<Node>) -> Option<ErrorMessage> {
+        if let Some(exact) = self.const_string_literal(node) {
+            return (!exact.is_empty()).then(|| ErrorMessage::Exact(exact.to_owned()));
+        }
+        let target = self.resolve_const_initializer(node).unwrap_or(node);
+        let mut parts = Vec::new();
+        collect_static_chunks(target, &mut parts);
+        (!parts.is_empty()).then_some(ErrorMessage::Parts(parts))
     }
 
     fn collect_try_sources(
@@ -524,21 +536,13 @@ fn body_reads_param_error_text(node: P<Node>, param_name: &str) -> bool {
     node.for_each_child(&mut |child| body_reads_param_error_text(child, param_name))
 }
 
-/// Extracts a static string message (exact literal or template/`+` chunks) from `node`.
-fn extract_message(node: P<Node>) -> Option<ErrorMessage> {
-    let node = ast::skip_parentheses(node);
-    if let Some(exact) = string_literal(node) {
-        return (!exact.is_empty()).then(|| ErrorMessage::Exact(exact.to_owned()));
-    }
-    let mut parts = Vec::new();
-    collect_static_chunks(node, &mut parts);
-    (!parts.is_empty()).then_some(ErrorMessage::Parts(parts))
-}
-
 pub(super) fn collect_static_chunks(root: P<Node>, out: &mut Vec<String>) {
     const MAX_DEPTH: u32 = 32;
-    let mut work = vec![(root, 0u32)];
-    while let Some((mut cur, depth)) = work.pop() {
+    const MAX_COND_DEPTH: u32 = 8;
+    const MAX_COND_BRANCHES: usize = 64;
+    let mut work = vec![(root, 0u32, 0u32)];
+    let mut cond_branches: usize = 0;
+    while let Some((mut cur, depth, cond_depth)) = work.pop() {
         // Peel left-associative `+` chains iteratively so long `"a" + "b" + ...` chains stay O(1) stack.
         loop {
             cur = ast::skip_parentheses(cur);
@@ -546,7 +550,7 @@ pub(super) fn collect_static_chunks(root: P<Node>, out: &mut Vec<String>) {
                 let data = cur.as_binary_expression();
                 if data.operator_token.kind() == Kind::PlusToken {
                     if depth < MAX_DEPTH {
-                        work.push((data.right.get(), depth + 1));
+                        work.push((data.right.get(), depth + 1, cond_depth));
                     }
                     cur = data.left;
                     continue;
@@ -560,18 +564,29 @@ pub(super) fn collect_static_chunks(root: P<Node>, out: &mut Vec<String>) {
             }
             continue;
         }
-        if cur.kind() == Kind::TemplateExpression {
-            let data = cur.as_template_expression();
-            let head = data.head.text();
-            if !head.is_empty() {
-                out.push(head.to_owned());
-            }
-            for &span in data.template_spans().nodes() {
-                let chunk = span.as_template_span().literal.text();
-                if !chunk.is_empty() {
-                    out.push(chunk.to_owned());
+        match cur.kind() {
+            Kind::TemplateExpression => {
+                let data = cur.as_template_expression();
+                let head = data.head.text();
+                if !head.is_empty() {
+                    out.push(head.to_owned());
+                }
+                for &span in data.template_spans().nodes() {
+                    let chunk = span.as_template_span().literal.text();
+                    if !chunk.is_empty() {
+                        out.push(chunk.to_owned());
+                    }
                 }
             }
+            Kind::ConditionalExpression
+                if depth < MAX_DEPTH && cond_depth < MAX_COND_DEPTH && cond_branches < MAX_COND_BRANCHES =>
+            {
+                cond_branches += 1;
+                let data = cur.as_conditional_expression();
+                work.push((data.when_false, depth + 1, cond_depth + 1));
+                work.push((data.when_true, depth + 1, cond_depth + 1));
+            }
+            _ => {}
         }
     }
 }

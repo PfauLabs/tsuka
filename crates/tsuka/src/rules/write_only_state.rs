@@ -1,4 +1,6 @@
-use tsuka_semantic::facts::{Location, MemberKind, Ref, RefKind, SymbolKey, Visibility};
+use std::collections::BTreeSet;
+
+use tsuka_semantic::facts::{Class, Location, Member, MemberKind, Ref, RefKind, SymbolKey, Visibility};
 
 use super::{Check, STATE, key, list};
 use crate::fix::FixOp;
@@ -20,12 +22,17 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         if class.decorated || index.is_public(&class.key) || index.read_whole(&class.key) {
             continue;
         }
+        let subs = subclasses(index, &class.key);
+        if subs.iter().any(|sub| sub.decorated || index.is_public(&sub.key) || index.read_whole(&sub.key)) {
+            continue;
+        }
         for field in &class.members {
             if field.kind != MemberKind::Field
                 || field.visibility == Visibility::Private
                 || field.decorated
                 || field.inherited
                 || index.field_read_structurally(&field.key)
+                || has_subclass_read(index, &subs, field)
             {
                 continue;
             }
@@ -35,8 +42,11 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 if field.decl_extent.is_none() { State::ParameterProperty(&field.key.name) } else { State::Field };
             if let Some((writes, has_mapped)) = only_writes(index, &field.key, state) {
                 let name = format!("{}.{}", class.key.name, field.key.name);
-                let autofix =
-                    pure_autofix(field.decl_extent.as_ref().filter(|_| field.pure_initializer && !has_mapped), &writes);
+                let autofix = if has_subclass_override(&subs, field) {
+                    Vec::new()
+                } else {
+                    pure_autofix(field.decl_extent.as_ref().filter(|_| field.pure_initializer && !has_mapped), &writes)
+                };
                 findings.push(report(
                     key(&field.key.file, &name),
                     &name,
@@ -72,6 +82,62 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
     findings
+}
+
+/// Transitive project subclasses extending `root`, guarded against cycles.
+fn subclasses<'a>(index: &Index<'a>, root: &'a SymbolKey) -> Vec<&'a Class> {
+    if !index.implementers.contains_key(root) {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::from([root]);
+    let mut stack = vec![root];
+    let mut result = Vec::new();
+    while let Some(cur) = stack.pop() {
+        let Some(children) = index.implementers.get(cur) else {
+            continue;
+        };
+        for &sub in children {
+            if sub.extends.as_ref() == Some(cur) && seen.insert(&sub.key) {
+                result.push(sub);
+                stack.push(&sub.key);
+            }
+        }
+    }
+    result
+}
+
+/// Whether any subclass redeclares `field` (via `override`, normal field, or `declare`) and has a read on it.
+fn has_subclass_read(index: &Index<'_>, subs: &[&Class], field: &Member) -> bool {
+    let name = field.key.name.as_ref();
+    subs.iter().any(|sub| {
+        let member_read = sub.members.iter().any(|m| {
+            m.kind == MemberKind::Field
+                && m.visibility != Visibility::Private
+                && m.is_static == field.is_static
+                && m.key.name.as_ref() == name
+                && (index.field_read_structurally(&m.key)
+                    || index
+                        .refs_of(&m.key)
+                        .iter()
+                        .any(|r| !(m.decl_extent.is_none() && r.direct_ident) && r.kind != RefKind::Write))
+        });
+        let ambient_read = !field.is_static
+            && sub.ambient_fields.iter().any(|amb| {
+                amb.name.as_ref() == name
+                    && (index.field_read_structurally(amb)
+                        || index.refs_of(amb).iter().any(|r| r.kind != RefKind::Write))
+            });
+        member_read || ambient_read
+    })
+}
+
+/// Whether any subclass declares an `override` member with the same name as `field` (deleting the base field would
+/// introduce TS4113).
+fn has_subclass_override(subs: &[&Class], field: &Member) -> bool {
+    let name = field.key.name.as_ref();
+    subs.iter().any(|sub| {
+        sub.members.iter().any(|m| m.is_override && m.is_static == field.is_static && m.key.name.as_ref() == name)
+    })
 }
 
 /// The state a finding is about: a field or variable, or a field declared as a constructor parameter.
@@ -165,5 +231,77 @@ fn report(
              framework reads it without naming it"
         ),
         autofix,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unread_base_field_with_subclass_override_disables_autofix() {
+        let findings = super::super::tests::check_project(
+            "write-only-subclass-override-autofix",
+            &["write-only-state"],
+            &[(
+                "nodes.ts",
+                r#"
+class BaseNode {
+  tag: string;
+  constructor(tag: string) {
+    this.tag = tag;
+  }
+}
+
+class SubNode extends BaseNode {
+  override tag: "a" | "b" = "a";
+}
+
+export function make(): void {
+  new SubNode("a");
+}
+"#,
+            )],
+        );
+
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0].message, "`BaseNode.tag` is written but never read");
+        assert!(
+            findings[0].autofix.is_empty(),
+            "must not emit autofix when a subclass overrides the field: {:?}",
+            findings[0].autofix
+        );
+    }
+
+    #[test]
+    fn transitive_subclass_read_silences_base_field() {
+        let findings = super::super::tests::check_project(
+            "write-only-transitive-subclass",
+            &["write-only-state"],
+            &[(
+                "hierarchy.ts",
+                r#"
+class Root {
+  protected source: unknown;
+  constructor(source: unknown) {
+    this.source = source;
+  }
+}
+
+class Mid extends Root {}
+
+class Leaf extends Mid {
+  declare source: string;
+  read(): string {
+    return this.source;
+  }
+}
+
+export function run(): string {
+  return new Leaf("ok").read();
+}
+"#,
+            )],
+        );
+
+        assert!(findings.is_empty(), "expected no findings, got: {findings:?}");
     }
 }

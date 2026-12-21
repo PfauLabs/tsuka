@@ -1,0 +1,1 @@
++ error[pass-through]: `isSameUser` only passes its arguments to `isUser`

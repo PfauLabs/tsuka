@@ -1,0 +1,22 @@
+Reading a property through a project-owned `.d.ts` `declare class` or `interface` that a runtime class fits silences `write-only-state`.
+
+--- src/api.d.ts
++++
+export declare class AmbientRequest {
+  readonly path: string;
+  readonly code: string;
+}
+
+export interface AmbientCode {
+  readonly code: string;
+}
+--- src/request.ts
+export function send(): void {
++++
+import type { AmbientCode, AmbientRequest } from "./api.js";
+
+export function readAmbient(req: AmbientRequest, item: AmbientCode): string {
+  return `${req.path}:${item.code}`;
+}
+
+export function send(): void {

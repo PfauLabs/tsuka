@@ -1,0 +1,1 @@
+- error[unused-contract-member]: `Store.size` is never used through `Store`

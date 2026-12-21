@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{Class, Import, Location, RefKind, SymbolKey};
 
@@ -43,12 +43,14 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
 }
 
 /// Whether `only` is the sole implementation of a closed abstraction: a module-level production class, with no
-/// sub-interfaces extending `abstraction` and no other `implements`/`extends` references (such as test doubles).
+/// sub-interfaces extending `abstraction`, fewer than two concrete subclasses in `only`'s `extends` hierarchy, and
+/// no other `implements`/`extends` references (such as test doubles).
 pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey, only: &Class) -> bool {
     if !only.module_level
         || index.in_test(&only.at)
         || index.is_public(abstraction)
         || index.extended_interfaces.contains(abstraction)
+        || has_multiple_concrete_subclasses(index, only)
     {
         return false;
     }
@@ -58,6 +60,29 @@ pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey,
         .filter(|reference| matches!(reference.kind, RefKind::Implements | RefKind::Extends))
         .count()
         == 1
+}
+
+/// Walks `root` and its transitive `extends` subclasses, stopping once two concrete classes are found.
+fn has_multiple_concrete_subclasses(index: &Index<'_>, root: &Class) -> bool {
+    let mut seen: BTreeSet<&SymbolKey> = BTreeSet::from([&root.key]);
+    let mut stack = vec![root];
+    let mut concrete = 0usize;
+    while let Some(cur) = stack.pop() {
+        if !cur.is_abstract {
+            concrete += 1;
+            if concrete >= 2 {
+                return true;
+            }
+        }
+        if let Some(children) = index.implementers.get(&cur.key) {
+            for &sub in children {
+                if sub.extends.as_ref() == Some(&cur.key) && seen.insert(&sub.key) {
+                    stack.push(sub);
+                }
+            }
+        }
+    }
+    false
 }
 
 fn report(index: &Index<'_>, abstraction: &SymbolKey, at: &Location, class: &Class) -> Finding {

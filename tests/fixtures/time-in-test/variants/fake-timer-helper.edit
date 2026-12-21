@@ -1,0 +1,31 @@
+A test calling a shared fake-timer wrapper helper is silenced, while a sibling test that does not call it is still reported.
+
+--- src/test-helpers/clock.ts
++++
+function overwriteGlobals(): void {
+  const original = globalThis.setTimeout;
+  globalThis.setTimeout = original;
+}
+
+export function runWithFakedTimers(fn: () => void): void {
+  overwriteGlobals();
+  fn();
+}
+--- src/foo.test.ts
++++
+import { runWithFakedTimers } from "./test-helpers/clock.js";
+
+declare function it(name: string, body: () => void): void;
+
+it("runs under faked timers", () => {
+  runWithFakedTimers(() => {
+    setTimeout(() => {}, 10);
+  });
+});
+--- src/bar.test.ts
++++
+declare function it(name: string, body: () => void): void;
+
+it("waits on real timers", () => {
+  setTimeout(() => {}, 10);
+});

@@ -1,0 +1,35 @@
+Calling a method on an interface with multiple implementers reaches throws inside each implementer.
+
+--- src/backend.ts
++++
+export interface Backend {
+  connect(): string;
+}
+
+export class LocalBackend implements Backend {
+  connect(): string {
+    return "local";
+  }
+}
+
+export class RemoteBackend implements Backend {
+  connect(): string {
+    throw new Error("Could not fetch remote environment");
+  }
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import type { Backend } from "./backend.js";
+import { fetchSession, openSession } from "./session.js";
+
+export function connectBackend(backend: Backend): string {
+  try {
+    return backend.connect();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("Could not fetch remote environment")) {
+      return "offline";
+    }
+    throw err;
+  }
+}

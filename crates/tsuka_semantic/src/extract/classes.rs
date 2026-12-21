@@ -1,7 +1,9 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol};
 use tsrs_checker::Type;
+use tsrs_checker::types::TypeFlags;
 use tsrs_core::P;
 
 use super::refs::COLLECTIONS;
@@ -21,10 +23,10 @@ impl Extractor<'_> {
         let (Some(key), Some(symbol)) = (self.decl_key(class), class.symbol()) else {
             return;
         };
-        let (error, error_names, members) = if self.is_production() {
+        let (error, error_names, members, ambient_fields) = if self.is_production() {
             self.class_production_facts(class, symbol, &key)
         } else {
-            (false, Vec::new(), Vec::new())
+            (false, Vec::new(), Vec::new(), Vec::new())
         };
         let extends = self.extends(class).into_iter().next();
         let implements = self.implements_entries(class);
@@ -42,6 +44,7 @@ impl Extractor<'_> {
             dynamic_fields: error && has_dynamic_fields(class),
             type_params: types::type_params(class),
             members,
+            ambient_fields,
         });
     }
 
@@ -50,7 +53,7 @@ impl Extractor<'_> {
         class: P<Node>,
         symbol: P<Symbol>,
         key: &SymbolKey,
-    ) -> (bool, Vec<String>, Vec<Member>) {
+    ) -> (bool, Vec<String>, Vec<Member>, Vec<SymbolKey>) {
         let declared = self.checker.get_declared_type_of_symbol_exported(symbol);
         let base_types = self.checker.get_base_types_exported(declared);
         let supertypes: Cow<'_, [P<Type>]> =
@@ -66,11 +69,21 @@ impl Extractor<'_> {
 
         let owner = MemberOwner::Class { node: class, key };
         let mut members = Vec::new();
+        let mut ambient_fields = Vec::new();
         for &member in class.members() {
             let kind = match member.kind() {
-                Kind::PropertyDeclaration if !ast::has_syntactic_modifier(member, ModifierFlags::Ambient) => {
-                    MemberKind::Field
+                Kind::PropertyDeclaration if ast::has_syntactic_modifier(member, ModifierFlags::Ambient) => {
+                    if !ast::has_syntactic_modifier(member, ModifierFlags::Private | ModifierFlags::Static)
+                        && member.name().is_some_and(|name| {
+                            !matches!(name.kind(), Kind::PrivateIdentifier | Kind::ComputedPropertyName)
+                        })
+                        && let Some(field_key) = self.decl_key(member)
+                    {
+                        ambient_fields.push(field_key);
+                    }
+                    continue;
                 }
+                Kind::PropertyDeclaration => MemberKind::Field,
                 Kind::MethodDeclaration => MemberKind::Method,
                 Kind::GetAccessor | Kind::SetAccessor => MemberKind::Accessor,
                 Kind::Constructor => {
@@ -88,14 +101,19 @@ impl Extractor<'_> {
 
         let error = self.extends_error(declared, 0);
         let error_names = if error { self.assigned_names(class) } else { Vec::new() };
-        (error, error_names, members)
+        (error, error_names, members, ambient_fields)
     }
 
     pub(super) fn interface(&mut self, interface: P<Node>) {
-        let Some(symbol) = interface.symbol().filter(|symbol| symbol.declarations().len() == 1) else {
+        if interface.flags().contains(NodeFlags::Ambient) {
+            return;
+        }
+        let Some(symbol) = interface.symbol() else {
             return;
         };
-        if interface.flags().contains(NodeFlags::Ambient) {
+        if symbol.declarations().len() != 1 {
+            let extended = self.extends(interface);
+            self.facts.extended_interfaces.extend(extended);
             return;
         }
         let Some(key) = self.decl_key(interface) else {
@@ -103,7 +121,7 @@ impl Extractor<'_> {
         };
         let declared = self.checker.get_declared_type_of_symbol_exported(symbol);
         let supertypes = self.checker.get_base_types_exported(declared);
-        let mut members = Vec::new();
+        let mut members: BTreeMap<SymbolKey, Member> = BTreeMap::new();
         let mut callable = false;
         for &member in interface.members() {
             let kind = match member.kind() {
@@ -115,7 +133,12 @@ impl Extractor<'_> {
                     continue;
                 }
             };
-            members.extend(self.member(member, kind, supertypes, MemberOwner::Interface));
+            if let Some(extracted) = self.member(member, kind, supertypes, MemberOwner::Interface) {
+                members
+                    .entry(extracted.key.clone())
+                    .and_modify(|existing| existing.decl_extent = None)
+                    .or_insert(extracted);
+            }
         }
         let extends = self.extends(interface);
         self.facts.interfaces.push(Interface {
@@ -125,7 +148,7 @@ impl Extractor<'_> {
             extends,
             callable,
             type_params: types::type_params(interface),
-            members,
+            members: members.into_values().collect(),
         });
     }
 
@@ -216,6 +239,8 @@ impl Extractor<'_> {
         let decl_extent = (member.kind() != Kind::Parameter).then(|| self.loc(member));
         let pure_initializer =
             kind != MemberKind::Field || member.initializer().is_none_or(|init| self.is_pure_expr(init));
+        let is_phantom =
+            matches!(owner, MemberOwner::Interface) && kind == MemberKind::Field && self.is_phantom_brand(member);
         Some(Member {
             key,
             at: self.loc(name),
@@ -229,8 +254,28 @@ impl Extractor<'_> {
             decl_extent,
             pure_initializer,
             is_override: ast::has_syntactic_modifier(member, ModifierFlags::Override),
+            is_phantom,
             type_params: if kind == MemberKind::Method { types::type_params(member) } else { Vec::new() },
         })
+    }
+
+    /// Whether an interface `readonly` property is typed strictly as `undefined`, `never`, or `unique symbol`
+    /// (a compile-time phantom brand with no meaningful runtime value).
+    fn is_phantom_brand(&mut self, member: P<Node>) -> bool {
+        if member.kind() != Kind::PropertySignature || !ast::has_syntactic_modifier(member, ModifierFlags::Readonly) {
+            return false;
+        }
+        let Some(type_node) = member.type_node() else {
+            return false;
+        };
+        if matches!(type_node.kind(), Kind::UndefinedKeyword | Kind::NeverKeyword)
+            || (type_node.kind() == Kind::TypeOperator
+                && type_node.as_type_operator_node().operator == Kind::UniqueKeyword)
+        {
+            return true;
+        }
+        let flags = self.checker.get_type_from_type_node_exported(type_node).flags();
+        flags == TypeFlags::Undefined || flags == TypeFlags::Never || flags == TypeFlags::UniqueESSymbol
     }
 
     /// Detects a class method whose body is a single call `this.<field>.<method>(...params)` forwarding every

@@ -1,0 +1,34 @@
+Throwing a `const` string message and matching it with `===` is detected through one hop.
+
+--- src/session.ts
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
++++
+export const ERR_MSG = "missing grammar";
+
+export function loadGrammar(lang: string): string {
+  if (!lang) {
+    throw new Error(ERR_MSG);
+  }
+  return lang;
+}
+
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import { ERR_MSG, fetchSession, loadGrammar, openSession } from "./session.js";
+
+export function handleGrammar(lang: string): string {
+  try {
+    return loadGrammar(lang);
+  } catch (err) {
+    if (err instanceof Error && err.message === ERR_MSG) {
+      return "fallback";
+    }
+    throw err;
+  }
+}

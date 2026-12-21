@@ -1,0 +1,28 @@
+A file matching `*.cli.*` (such as `server.cli.ts`) is skipped as CLI entry code.
+
+--- src/server.ts
+import { execSync } from "node:child_process";
+import { loadTemplate } from "./templates.js";
+
+export async function handleRequest(id: string): Promise<string> {
+  return loadTemplate(id).trim();
+}
+
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}
++++
+export const serverReady = true;
+
+--- src/server.cli.ts
++++
+import { execSync } from "node:child_process";
+import { loadTemplate } from "./templates.js";
+
+export async function handleRequest(id: string): Promise<string> {
+  return loadTemplate(id).trim();
+}
+
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}

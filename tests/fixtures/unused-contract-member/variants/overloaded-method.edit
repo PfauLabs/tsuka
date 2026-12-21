@@ -1,0 +1,36 @@
+An overloaded unused interface method emits a single finding rather than duplicate findings per overload.
+
+--- src/store.ts
+  size(): number;
+}
++++
+  size(): number;
+  find(key: string): string | undefined;
+  find(key: number): string | undefined;
+}
+--- src/store.ts
+  size() {
+    return this.data.size;
+  }
+}
++++
+  size() {
+    return this.data.size;
+  }
+  find(_key: string | number) {
+    return undefined;
+  }
+}
+--- src/store.ts
+  size() {
+    return 0;
+  }
+}
++++
+  size() {
+    return 0;
+  }
+  find(_key: string | number) {
+    return undefined;
+  }
+}

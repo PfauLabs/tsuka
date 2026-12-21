@@ -30,8 +30,8 @@ Truth tests count as checks only when the parameter's type, without `null` and `
 
 - Calls from files that `tsconfig.json` leaves out but that import the function's module, such as tests in an excluded directory.
 - Functions whose module is loaded with an untyped `require()`, because calls through the result cannot be counted.
-- Calls that omit the argument or pass `null`/`undefined`/`any`/a generic type parameter, or unchecked index reads (`arr[i]`, `map[k]`, non-tuple array destructuring, `as` assertions) when `noUncheckedIndexedAccess` is off.
-- `async` functions, named aliases like `ReactNode`, reachable function ends, parameters with defaults or identical constants (left to `invariant-argument`), and test-only functions.
+- Calls that omit the argument or pass `null`/`undefined`/`any`/a generic type parameter, or unchecked index reads (`arr[i]`, `map[k]`, explicit `{ [key: string]: T }` property reads, non-tuple array destructuring, `as` assertions) when `noUncheckedIndexedAccess` is off.
+- Overloaded functions, parameters reassigned to a potentially nullish value inside the body, `async` functions, named aliases like `ReactNode`, reachable function ends, parameters with defaults or identical constants (left to `invariant-argument`), and test-only functions.
 - Functions exported from an entry point or passed around as callback values.
 - Generated, vendored, and support files. See [`tests/fixtures/overwide-contract/variants/`](../../tests/fixtures/overwide-contract/variants/).
 

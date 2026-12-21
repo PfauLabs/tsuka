@@ -166,7 +166,7 @@ fn pass_through_autofix(index: &Index<'_>, head: &Function, chain: &[&Function],
     let file = &head.key.file;
     let mut declarations: Vec<&Location> = Vec::with_capacity(chain.len());
     for wrapper in chain {
-        if &wrapper.key.file != file {
+        if wrapper.exported || &wrapper.key.file != file {
             return Vec::new();
         }
         if index.import_bindings_of(&wrapper.key).iter().any(|binding| &binding.statement.file != file) {

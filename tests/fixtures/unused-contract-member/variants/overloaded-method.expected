@@ -1,0 +1,1 @@
++ error[unused-contract-member]: `Store.find` is never used through `Store`

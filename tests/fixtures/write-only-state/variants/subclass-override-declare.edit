@@ -1,0 +1,37 @@
+Subclass `override` and `declare` field reads silence the base class field, while an unread base field with an `override` is still reported.
+
+--- src/counter.ts
+export function run(): number {
+  lastRun = Date.now();
+  return new Counter("runs").increment();
+}
++++
+class NarrowCounter extends Counter {
+  override count: number = 0;
+  declare label: "runs" | "other";
+
+  describe(): string {
+    return `${this.label}:${this.count}`;
+  }
+}
+
+class BaseNode {
+  tag: string;
+
+  constructor(tag: string) {
+    this.tag = tag;
+  }
+}
+
+class SubNode extends BaseNode {
+  override tag: "x" | "y" = "x";
+}
+
+export function run(): number {
+  lastRun = Date.now();
+  const counter = new NarrowCounter("runs");
+  counter.increment();
+  console.log(counter.describe());
+  new SubNode("x");
+  return counter.total;
+}

@@ -1,0 +1,19 @@
+Performance tests (`*.perf.*`) measure real elapsed time on purpose and are not flagged.
+
+--- test/clock.test.ts
+it("stamps the current time", async () => {
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
+});
++++
+--- src/filters.perf.test.ts
++++
+declare function it(name: string, body: () => void): void;
+
+it("benchmarks filter throughput", () => {
+  const start = Date.now();
+  const elapsed = Date.now() - start;
+  if (elapsed < 0) throw new Error("negative elapsed");
+});

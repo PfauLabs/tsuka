@@ -1,0 +1,29 @@
+A `protected` empty method on an `abstract` class is an intentional template hook unless marked with `TODO`/`FIXME`/`XXX`.
+
+--- src/billing.ts
+export class BillingClient {
+  // Placeholder for now
+  refund(txId: string): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+}
++++
+export class BillingClient {
+  // Placeholder for now
+  refund(txId: string): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+}
+
+export abstract class BaseWidget {
+  run(): void {
+    this.onClick();
+    this.onSave();
+  }
+
+  // implement me if option is set
+  protected onClick(): void {}
+
+  // TODO: persist widget state
+  protected onSave(): void {}
+}

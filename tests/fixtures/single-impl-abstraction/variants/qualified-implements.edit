@@ -1,0 +1,69 @@
+A namespace-qualified `implements ns.Foo` counts as an `Implements` reference, not a plain `Type` reference.
+
+--- src/users.ts
+export class MemoryUserRepository implements UserRepository {
+  private users = new Map<string, User>();
+
+  find(id: string): User | undefined {
+    return this.users.get(id);
+  }
+
+  save(user: User): void {
+    this.users.set(user.id, user);
+  }
+}
++++
+export interface AuditLog {
+  write(message: string): void;
+}
+--- src/memory.ts
++++
+import * as users from "./users.js";
+
+export class MemoryUserRepository implements users.UserRepository {
+  private users = new Map<string, users.User>();
+
+  find(id: string): users.User | undefined {
+    return this.users.get(id);
+  }
+
+  save(user: users.User): void {
+    this.users.set(user.id, user);
+  }
+}
+
+export class ConsoleAuditLog implements users.AuditLog {
+  write(message: string): void {
+    console.log(message);
+  }
+}
+--- src/signup.ts
+import type { UserRepository } from "./users.js";
+
+export function signup(users: UserRepository, id: string, name: string): void {
+  if (!users.find(id)) users.save({ id, name });
+}
++++
+import type { AuditLog, UserRepository } from "./users.js";
+
+export function signup(users: UserRepository, audit: AuditLog, id: string, name: string): void {
+  if (!users.find(id)) {
+    users.save({ id, name });
+    audit.write(id);
+  }
+}
+--- src/main.ts
+import { MemoryUserRepository } from "./users.js";
+
+signup(new MemoryUserRepository(), "1", "Ada");
++++
+import { ConsoleAuditLog, MemoryUserRepository } from "./memory.js";
+
+signup(new MemoryUserRepository(), new ConsoleAuditLog(), "1", "Ada");
+--- test/users.test.ts
++++
+import type { UserRepository } from "../src/users.js";
+
+declare function createProxy<T>(): T;
+
+createProxy<UserRepository>().find("1");

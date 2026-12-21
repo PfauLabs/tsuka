@@ -1,0 +1,15 @@
+An error subclass passing a ternary message to `super(...)`, thrown from multiple sites, keeps its message template in one place.
+
+--- src/errors.ts
+export class NotFoundError extends Error {}
++++
+export class NotFoundError extends Error {
+  constructor(name?: string) {
+    super(name ? `${name} is readonly` : "readonly");
+  }
+}
+--- src/main.ts
+  throw new NotFoundError(id);
++++
+  if (id === "gone") throw new NotFoundError();
+  throw new NotFoundError(id);

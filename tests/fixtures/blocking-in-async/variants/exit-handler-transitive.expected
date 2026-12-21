@@ -1,0 +1,2 @@
+- error[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code
++ error[blocking-in-async]: sync `loadDirect` blocks the event loop via `fs.readFileSync` when called from async code
