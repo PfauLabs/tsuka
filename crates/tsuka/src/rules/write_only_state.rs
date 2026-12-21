@@ -45,11 +45,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if field.visibility == Visibility::Private && !summary.has_mutate {
                 continue;
             }
-            if summary.has_mutate
-                && (field.decl_extent.is_none()
-                    || !field.fresh_collection_init
-                    || !writes_are_fresh_collections(&summary.writes))
-            {
+            if summary.has_mutate && (!field.fresh_collection_init || !writes_are_fresh_collections(&summary.writes)) {
                 continue;
             }
             let name = format!("{}.{}", class.key.name, field.key.name);

@@ -8,8 +8,7 @@ use tsrs_core::P;
 
 use super::refs::COLLECTIONS;
 use super::{
-    Extractor, declared_in_libs, errors, is_equality, own_params, peel_type_wrappers, static_member_names,
-    string_literal, stubs, types,
+    Extractor, declared_in_libs, errors, is_equality, own_params, static_member_names, string_literal, stubs, types,
 };
 use crate::facts::{
     Class, Function, ImplementsEntry, Interface, Member, MemberKind, MethodForward, SharedObject, SymbolKey, Variable,
@@ -249,7 +248,7 @@ impl Extractor<'_> {
         let fresh_collection_init = matches!(owner, MemberOwner::Class { .. })
             && kind == MemberKind::Field
             && member.kind() != Kind::Parameter
-            && member.initializer().is_none_or(|init| self.is_fresh_collection_expr(init));
+            && member.initializer().is_none_or(|init| self.is_fresh_collection_or_nullish(init));
         let is_phantom =
             matches!(owner, MemberOwner::Interface) && kind == MemberKind::Field && self.is_phantom_brand(member);
         Some(Member {
@@ -315,21 +314,6 @@ impl Extractor<'_> {
             forward: None,
             returns,
         });
-    }
-
-    fn is_fresh_collection_expr(&mut self, expr: P<Node>) -> bool {
-        let Some(inner) = peel_type_wrappers(expr) else {
-            return false;
-        };
-        match inner.kind() {
-            Kind::ArrayLiteralExpression => true,
-            Kind::NewExpression => inner
-                .expression()
-                .map(ast::skip_parentheses)
-                .and_then(|callee| self.resolve(callee))
-                .is_some_and(|sym| declared_in_libs(sym) && matches!(sym.name(), "Array" | "Map" | "Set")),
-            _ => false,
-        }
     }
 
     /// Whether an interface `readonly` property is typed strictly as `undefined`, `never`, or `unique symbol`
@@ -429,7 +413,7 @@ impl Extractor<'_> {
             if !ast::get_combined_node_flags(declaration).intersects(NodeFlags::Constant) {
                 let pure_initializer = declaration.initializer().is_none_or(|init| self.is_pure_expr(init));
                 let fresh_collection_init =
-                    declaration.initializer().is_none_or(|init| self.is_fresh_collection_expr(init));
+                    declaration.initializer().is_none_or(|init| self.is_fresh_collection_or_nullish(init));
                 self.facts.mutable_exports.push(Variable {
                     key,
                     at,

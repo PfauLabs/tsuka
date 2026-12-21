@@ -574,22 +574,11 @@ impl Extractor<'_> {
         }
         let method_name = callee.name()?.text();
         let receiver = ast::skip_parentheses(callee.expression()?);
-        if method_name == "test"
-            && let Some(regex_node) = self.const_needle_regex(receiver)
-        {
+        if matches!(method_name, "test" | "match") {
             let arg = *call.arguments().first()?;
-            let ci_expr = self.error_text_expr(arg, scope.error_param, scope.text_vars, 0)?;
-            let (needles, ci_regex) = plain_regex_needles(source_text(regex_node))?;
-            return Some(TextMatch {
-                method: TextMatchMethod::RegexTest,
-                needles,
-                case_insensitive: ci_expr || ci_regex,
-            });
-        }
-        if method_name == "match" {
-            let ci_expr = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
-            let arg = *call.arguments().first()?;
-            let regex_node = self.const_needle_regex(arg)?;
+            let (regex_expr, text_expr) = if method_name == "test" { (receiver, arg) } else { (arg, receiver) };
+            let regex_node = self.const_needle_regex(regex_expr)?;
+            let ci_expr = self.error_text_expr(text_expr, scope.error_param, scope.text_vars, 0)?;
             let (needles, ci_regex) = plain_regex_needles(source_text(regex_node))?;
             return Some(TextMatch {
                 method: TextMatchMethod::RegexTest,

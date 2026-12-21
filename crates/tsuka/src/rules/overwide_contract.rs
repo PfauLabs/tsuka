@@ -4,7 +4,7 @@ use tsuka_semantic::facts::{
     Call, Function, Location, NullCleanup, NullCleanupKind, Param, RefKind, Returns, SymbolKey,
 };
 
-use super::invariant_argument::{self, ContractPart, ContractScope, ParamLabel};
+use super::invariant_argument::{self, ContractScope, ParamLabel};
 use super::{Check, OVERWIDE, callable_name, key, list, snippet};
 use crate::fix::FixOp;
 use crate::index::Index;
@@ -22,15 +22,16 @@ pub(super) const RULE: Rule = Rule {
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for function in index.functions.values() {
-        let display = callable_name(index, &function.key);
-        if let Some(return_scope) = invariant_argument::contract_scope(index, function, ContractPart::Returns)
-            && let Some(returns) = function.returns.as_ref().filter(|returns| !returns.nullish)
-        {
-            findings.push(return_finding(function, &display, return_scope, returns));
-        }
-        let Some(param_scope) = invariant_argument::contract_scope(index, function, ContractPart::Params) else {
+        let Some(scope) = invariant_argument::contract_scope(index, function) else {
             continue;
         };
+        if let Some(returns) = function.returns.as_ref().filter(|returns| !returns.nullish) {
+            let display = callable_name(index, &function.key);
+            findings.push(return_finding(function, &display, scope, returns));
+        }
+        if matches!(scope, ContractScope::InternalMethod(_)) && index.read_structurally(&function.key.name) {
+            continue;
+        }
         // A function passed around as a value may be called with anything; test-only calls do not establish a
         // production contract.
         let calls = index.calls_of(&function.key);
@@ -55,6 +56,10 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let invariant = invariant_argument::invariant_positions(index, function);
         let emitted: Vec<(usize, &Param)> =
             candidates.into_iter().filter(|(position, _)| !invariant.contains(position)).collect();
+        if emitted.is_empty() {
+            continue;
+        }
+        let display = callable_name(index, &function.key);
         let emitted_positions: BTreeSet<usize> = emitted.iter().map(|&(position, _)| position).collect();
         let first_remaining_question = function
             .params
@@ -67,7 +72,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if param.question.is_some() && first_remaining_question.is_some_and(|first| position > first) {
                 continue;
             }
-            let mut finding = param_finding(index, function, &display, param_scope, param, position, calls);
+            let mut finding = param_finding(index, function, &display, scope, param, position, calls);
             if param.question.is_some() {
                 if earlier_question_unfixable {
                     finding.autofix.clear();

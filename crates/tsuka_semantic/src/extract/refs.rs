@@ -554,10 +554,7 @@ impl Extractor<'_> {
                 && decls.iter().all(|&declaration| {
                     declaration.parent().is_some_and(|owner| {
                         owner.kind() == Kind::InterfaceDeclaration
-                            && owner.name().is_some_and(|owner_name| {
-                                let owner_text = owner_name.text();
-                                WRITE_ONLY_COLLECTIONS.contains(&owner_text) && is_mutator_of(owner_text, method.text())
-                            })
+                            && owner.name().is_some_and(|owner_name| is_mutator_of(owner_name.text(), method.text()))
                             && in_declaration_file(owner)
                     })
                 })
@@ -584,7 +581,7 @@ impl Extractor<'_> {
         self.is_fresh_collection_or_nullish(data.right.get())
     }
 
-    fn is_fresh_collection_or_nullish(&mut self, rhs: P<Node>) -> bool {
+    pub(super) fn is_fresh_collection_or_nullish(&mut self, rhs: P<Node>) -> bool {
         let Some(node) = peel_type_wrappers(rhs) else {
             return false;
         };
@@ -594,9 +591,9 @@ impl Extractor<'_> {
             Kind::NewExpression => node
                 .expression()
                 .and_then(member_or_ident)
-                .filter(|name| WRITE_ONLY_COLLECTIONS.contains(&name.text()))
+                .filter(|name| name.kind() == Kind::Identifier)
                 .and_then(|name| self.resolve(name))
-                .is_some_and(declared_in_libs),
+                .is_some_and(|sym| declared_in_libs(sym) && WRITE_ONLY_COLLECTIONS.contains(&sym.name())),
             _ => false,
         }
     }

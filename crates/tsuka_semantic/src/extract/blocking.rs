@@ -118,9 +118,6 @@ impl Extractor<'_> {
         let Some(inner) = peel_type_wrappers(callback) else {
             return;
         };
-        if matches!(inner.kind(), Kind::ArrowFunction | Kind::FunctionExpression) {
-            return;
-        }
         let Some(target) = member_or_ident(inner).filter(|name| name.kind() == Kind::Identifier) else {
             return;
         };

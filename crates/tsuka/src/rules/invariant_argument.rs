@@ -58,12 +58,6 @@ impl fmt::Display for ParamLabel<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ContractPart {
-    Params,
-    Returns,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum ContractScope<'a> {
     FreeFunction,
@@ -71,13 +65,9 @@ pub(super) enum ContractScope<'a> {
     InternalMethod(&'a Class),
 }
 
-/// Whether `function` is eligible for contract checks (`Params` also requires no structural reads of the method name
-/// on non-private methods).
-pub(super) fn contract_scope<'a>(
-    index: &Index<'a>,
-    function: &Function,
-    part: ContractPart,
-) -> Option<ContractScope<'a>> {
+/// Whether `function` is eligible for contract checks. Callers checking parameters must also ensure an
+/// `InternalMethod` name is not read structurally.
+pub(super) fn contract_scope<'a>(index: &Index<'a>, function: &Function) -> Option<ContractScope<'a>> {
     let Some(class) = index.owner_of(&function.key) else {
         return (!index.is_public(&function.key)).then_some(ContractScope::FreeFunction);
     };
@@ -89,8 +79,7 @@ pub(super) fn contract_scope<'a>(
         && !index.is_public(&function.key)
         && !member.inherited
         && !member.is_override
-        && index.subclasses(&class.key).is_empty()
-        && (part == ContractPart::Returns || !index.read_structurally(&member.key.name));
+        && index.subclasses(&class.key).is_empty();
     internal.then_some(ContractScope::InternalMethod(class))
 }
 
@@ -157,7 +146,10 @@ fn split_calls<'a>(
     index: &Index<'a>,
     function: &Function,
 ) -> Option<(ContractScope<'a>, Vec<&'a Call>, Vec<&'a Call>)> {
-    let scope = contract_scope(index, function, ContractPart::Params)?;
+    let scope = contract_scope(index, function)?;
+    if matches!(scope, ContractScope::InternalMethod(_)) && index.read_structurally(&function.key.name) {
+        return None;
+    }
     if index.used_as_value(&function.key) {
         return None;
     }

@@ -4,7 +4,7 @@ use tsrs_core::P;
 
 use super::blocking::declared_in_module;
 use super::{
-    Extractor, ascend_parens, declared_in_libs, is_async_fn, member_or_ident, own_params, owner_name,
+    Extractor, ascend_parens, callee_function, declared_in_libs, is_async_fn, member_or_ident, own_params, owner_name,
     static_member_names, string_literal,
 };
 use crate::facts::{ClockCall, ClockRead, DelayArg, FileKind, SymbolKey, TestDelayCall, WaitHelper};
@@ -91,8 +91,9 @@ impl Extractor<'_> {
         None
     }
 
-    /// Recognizes a project function/arrow/method whose body is a single sleep wrapper around
-    /// `new Promise((resolve, ...) => setTimeout(cb, param))` or `timers/promises.setTimeout(param, ...)`.
+    /// Recognizes a project function or arrow/function-expression variable (class methods are excluded) whose body
+    /// is a single sleep wrapper around `new Promise((resolve, ...) => setTimeout(cb, param))` or
+    /// `timers/promises.setTimeout(param, ...)`.
     pub(super) fn wait_helper(&mut self, decl: P<Node>, func: P<Node>) {
         let params = own_params(func);
         if params.is_empty() {
@@ -240,9 +241,12 @@ impl Extractor<'_> {
         let Some(symbol) = pre_resolved.or_else(|| self.resolve(name)).filter(|&sym| !declared_in_libs(sym)) else {
             return;
         };
-        let Some(key) = self.callable_or_method_key(symbol) else {
+        let Some((resolved, key)) = self.resolve_callable_or_method(symbol) else {
             return;
         };
+        if resolved.declarations().first().copied().and_then(callee_function).is_none() {
+            return;
+        }
         let mut raced: Option<bool> = None;
         let args = numeric_args
             .into_iter()
