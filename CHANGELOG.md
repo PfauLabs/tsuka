@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-21
+
 ### Fixed
 
 - Sub-project `tsconfig.json` files inside a package subdirectory (such as `packages/vite/src/node/tsconfig.json`) now discover their enclosing `package.json` up to the repository boundary (ignoring workspace roots), resolve wildcard `exports` prefixes instead of marking the whole package public, and avoid falling back to all files when sibling or unmatched subpaths do not map into the sub-project. Packages declaring `"exports"` alongside `"bin"` or depending on `@modelcontextprotocol/sdk` / `@modelcontextprotocol/server` are no longer treated as CLI-only in `blocking-in-async`.
@@ -194,7 +196,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.4.2...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/OneMoreLint/tsuka/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/OneMoreLint/tsuka/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/OneMoreLint/tsuka/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/OneMoreLint/tsuka/compare/v0.3.2...v0.4.0
