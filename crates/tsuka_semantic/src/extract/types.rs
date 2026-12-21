@@ -1,10 +1,14 @@
-use tsrs_ast::{self as ast, CheckFlags, Kind, Node, NodeFlags, Symbol, SymbolFlags};
+use tsrs_ast::{self as ast, CheckFlags, FunctionFlags, Kind, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
 use tsrs_checker::types::{ObjectFlags, SignatureKind, TypeFlags, TypeFormatFlags};
 use tsrs_core::P;
 
-use super::{Extractor, callee_function, is_equality, is_statement_list, source_text, string_literal};
-use crate::facts::{Instantiation, NullCleanup, NullCleanupKind, Returns, SymbolKey, TypeName, TypeParam};
+use super::{
+    Extractor, callee_function, declared_in_libs, is_equality, is_statement_list, source_text, string_literal,
+};
+use crate::facts::{
+    Instantiation, NullCleanup, NullCleanupKind, Returns, SymbolKey, TypeName, TypeParam, TypeReplacement,
+};
 
 impl Extractor<'_> {
     /// Whether a parameter is optional or explicitly annotated with a type that admits `null` or `undefined`.
@@ -115,22 +119,46 @@ impl Extractor<'_> {
             Kind::AsExpression | Kind::TypeAssertionExpression => {
                 expression.expression().is_some_and(|operand| self.expr_may_be_nullish(operand, nullish, depth))
             }
+            Kind::AwaitExpression => {
+                expression.expression().is_some_and(|operand| self.hidden_nullish(operand, nullish, depth))
+            }
             _ => false,
         }
     }
 
-    /// The declared return type, if it explicitly writes `null` or `undefined` in a union, and whether the body can
-    /// give either. Async functions and generators are left out: their declared type wraps what they return.
+    /// The declared return type, if it explicitly writes `null` or `undefined` in a union (directly for sync
+    /// functions, or inside `Promise<...>` for `async` functions), and whether the body can give either.
+    /// Generators are left out.
     pub(super) fn returns(&mut self, function: P<Node>) -> Option<Returns> {
         let annotation = function.type_node()?;
-        if !ast::get_function_flags(Some(function)).is_empty() || !explicit_nullish_annotation(annotation) {
+        let flags = ast::get_function_flags(Some(function));
+        let is_async = if flags.is_empty() {
+            false
+        } else if flags == FunctionFlags::Async {
+            true
+        } else {
+            return None;
+        };
+        let target = if is_async { self.unwrap_promise_type_node(annotation)? } else { annotation };
+        if !explicit_nullish_annotation(target) {
             return None;
         }
-        let declared = self.checker.get_type_from_type_node_exported(annotation);
+        let declared = self.checker.get_type_from_type_node_exported(target);
         if !admits_nullish(declared) {
             return None;
         }
         let body = function.body()?;
+        let expr_nullish = |this: &mut Self, value: P<Node>| {
+            if is_async {
+                let expr_ty = this.checker.get_type_at_location(value);
+                this.checker
+                    .get_awaited_type_exported(expr_ty)
+                    .is_none_or(|t| type_may_be_nullish(t, TypeFlags::Nullable))
+                    || this.hidden_nullish(value, TypeFlags::Nullable, 0)
+            } else {
+                this.may_be_nullish(value)
+            }
+        };
         let nullish = if body.kind() == Kind::Block {
             let mut returns = Vec::new();
             collect_returns(body, &mut returns);
@@ -138,16 +166,30 @@ impl Extractor<'_> {
                 || function.flags().contains(NodeFlags::HasImplicitReturn)
                 || returns
                     .into_iter()
-                    .any(|statement| statement.expression().is_none_or(|value| self.may_be_nullish(value)))
+                    .any(|statement| statement.expression().is_none_or(|value| expr_nullish(self, value)))
         } else {
-            self.may_be_nullish(body)
+            expr_nullish(self, body)
         };
         Some(Returns {
             declared: source_text(annotation).to_string(),
             at: self.loc(annotation),
-            non_nullish_type: strip_nullish_type_text(annotation),
+            non_nullish_type: strip_nullish_type_text(target)
+                .map(|text| TypeReplacement { at: self.loc(target), text }),
             nullish,
         })
+    }
+
+    fn unwrap_promise_type_node(&mut self, annotation: P<Node>) -> Option<P<Node>> {
+        let annotation = ast::skip_type_parentheses(annotation);
+        if annotation.kind() != Kind::TypeReference {
+            return None;
+        }
+        let &[inner] = annotation.type_arguments() else {
+            return None;
+        };
+        let type_name = annotation.as_type_reference_node().type_name;
+        let sym = self.resolve(type_name)?;
+        (declared_in_libs(sym) && sym.name() == "Promise").then_some(inner)
     }
 
     /// `x == null`, `x === undefined`, `typeof x === "undefined"`, `x ?? y`, `x?.y`, `x?.[y]` or `x?.()` on a
@@ -497,7 +539,7 @@ impl Extractor<'_> {
         self.facts.instantiations.push(Instantiation { target, at: self.loc(used), explicit, args });
     }
 
-    fn type_name(&mut self, t: P<Type>) -> Option<TypeName> {
+    pub(super) fn type_name(&mut self, t: P<Type>) -> Option<TypeName> {
         if let Some(cached) = self.cache.type_names.get(&t) {
             return cached.clone();
         }

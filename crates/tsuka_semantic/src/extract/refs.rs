@@ -7,7 +7,7 @@ use tsrs_core::P;
 
 use super::{
     ClassField, Extractor, KEYED_COLLECTIONS, declared_in_libs, in_declaration_file, is_statement_list,
-    is_top_level_var, member_or_ident, resolve_alias, string_literal,
+    is_top_level_var, member_or_ident, peel_type_wrappers, resolve_alias, string_literal,
 };
 use crate::facts::{Import, Location, Ref, RefKind, SymbolKey, WriteMeta};
 
@@ -28,6 +28,16 @@ const MUTATORS: &[&str] = &[
     "clear",
 ];
 pub(super) const COLLECTIONS: &[&str] = &["Array", "Map", "Set", "WeakMap", "WeakSet"];
+
+#[derive(Clone, Copy)]
+enum ImportAccess {
+    Direct(Option<P<Symbol>>),
+    Member(P<Node>),
+}
+/// Lib collections whose unused-result mutator calls (`push`, `set`, `add`, ...) do not count as reads for
+/// `write-only-state`. `WeakMap` and `WeakSet` are excluded because write-only weak collections are used to pin GC
+/// lifetimes.
+const WRITE_ONLY_COLLECTIONS: &[&str] = &["Array", "Map", "Set"];
 
 const PRIMITIVE_HANDED_OUT: TypeFlags = TypeFlags::StringLike
     .union(TypeFlags::NumberLike)
@@ -80,9 +90,13 @@ impl Extractor<'_> {
         } else {
             self.checker.get_symbol_at_location_exported(identifier)
         };
-        let import = self.import_kind(parent, member, raw_symbol);
+        let import =
+            self.import_kind(if member { ImportAccess::Member(parent) } else { ImportAccess::Direct(raw_symbol) });
         if import == Import::Type && kinds.iter().any(|kind| kind.by_value()) {
             kinds = &[RefKind::Type];
+        }
+        if kinds == [RefKind::Read] && self.is_unused_collection_mutator_receiver(reference) {
+            return;
         }
         let symbol = raw_symbol.map(|symbol| resolve_alias(self.checker, symbol));
         let member_read = member && kinds.iter().any(|kind| matches!(kind, RefKind::Read | RefKind::Call));
@@ -113,6 +127,9 @@ impl Extractor<'_> {
         {
             meta.write.get_or_insert_with(WriteMeta::default).statement = Some(statement);
         }
+        if kinds.contains(&RefKind::Write) && self.has_fresh_collection_rhs(reference) {
+            meta.write.get_or_insert_with(WriteMeta::default).fresh_collection_rhs = true;
+        }
         meta.import = import;
         meta.direct_ident = !member && !shorthand;
         self.push_refs(keys, kinds, identifier, meta);
@@ -121,25 +138,35 @@ impl Extractor<'_> {
     /// Whether the reference reaches its target through a static `import` in this file, and whether that import is
     /// type-only. Instance property/method accesses (`obj.prop`) return `Import::None` unless `obj` is a static
     /// namespace import (`import * as ns from "..."`).
-    fn import_kind(&mut self, parent: P<Node>, member: bool, raw_symbol: Option<P<Symbol>>) -> Import {
-        let binding = if member {
-            let Some(object) = parent.expression().map(ast::skip_parentheses) else {
-                return Import::None;
-            };
-            if object.kind() != Kind::Identifier {
-                return Import::None;
+    fn import_kind(&mut self, access: ImportAccess) -> Import {
+        let binding = match access {
+            ImportAccess::Member(parent) => {
+                let Some(object) = parent.expression().map(ast::skip_parentheses) else {
+                    return Import::None;
+                };
+                if object.kind() != Kind::Identifier {
+                    return Import::None;
+                }
+                let Some(namespace) = self.checker.get_symbol_at_location_exported(object) else {
+                    return Import::None;
+                };
+                namespace
+                    .declarations()
+                    .first()
+                    .copied()
+                    .filter(|declaration| declaration.kind() == Kind::NamespaceImport)
             }
-            let Some(namespace) = self.checker.get_symbol_at_location_exported(object) else {
-                return Import::None;
-            };
-            namespace.declarations().first().copied().filter(|declaration| declaration.kind() == Kind::NamespaceImport)
-        } else {
-            raw_symbol.and_then(|symbol| symbol.declarations().first().copied()).filter(|declaration| {
-                matches!(
-                    declaration.kind(),
-                    Kind::ImportSpecifier | Kind::NamespaceImport | Kind::ImportClause | Kind::ImportEqualsDeclaration
-                )
-            })
+            ImportAccess::Direct(raw_symbol) => {
+                raw_symbol.and_then(|symbol| symbol.declarations().first().copied()).filter(|declaration| {
+                    matches!(
+                        declaration.kind(),
+                        Kind::ImportSpecifier
+                            | Kind::NamespaceImport
+                            | Kind::ImportClause
+                            | Kind::ImportEqualsDeclaration
+                    )
+                })
+            }
         };
         match binding {
             Some(declaration) if ast::is_type_only_import_declaration(declaration) => Import::Type,
@@ -157,6 +184,7 @@ impl Extractor<'_> {
             fresh,
             mapped_receiver,
             statement: None,
+            fresh_collection_rhs: false,
         });
         RefMeta { import: Import::None, from_class: self.class_around(site), write, direct_ident: false }
     }
@@ -496,6 +524,80 @@ impl Extractor<'_> {
         self.push_refs(keys, &[RefKind::Implements], literal, RefMeta::default());
     }
 
+    /// Whether `reference` is the receiver of a call to a lib `Array`/`Map`/`Set` mutator (`push`, `set`, `add`, ...)
+    /// whose return value is unused. `mutation()` records `RefKind::Mutate` for these calls; suppressing
+    /// `RefKind::Read` lets `write-only-state` spot collections that code only mutates and never reads.
+    fn is_unused_collection_mutator_receiver(&mut self, reference: P<Node>) -> bool {
+        let receiver = skip_parenthesized_ancestors(reference);
+        let Some(callee) = receiver
+            .parent()
+            .filter(|parent| parent.kind() == Kind::PropertyAccessExpression && parent.expression() == Some(receiver))
+        else {
+            return false;
+        };
+        let callee_outer = skip_parenthesized_ancestors(callee);
+        let Some(call) = callee_outer
+            .parent()
+            .filter(|parent| parent.kind() == Kind::CallExpression && parent.expression() == Some(callee_outer))
+        else {
+            return false;
+        };
+        if !expr_result_unused(call) {
+            return false;
+        }
+        let Some(method) = callee.name().filter(|name| MUTATORS.contains(&name.text())) else {
+            return false;
+        };
+        self.checker.get_symbol_at_location_exported(method).is_some_and(|symbol| {
+            let decls = symbol.declarations();
+            !decls.is_empty()
+                && decls.iter().all(|&declaration| {
+                    declaration.parent().is_some_and(|owner| {
+                        owner.kind() == Kind::InterfaceDeclaration
+                            && owner.name().is_some_and(|owner_name| is_mutator_of(owner_name.text(), method.text()))
+                            && in_declaration_file(owner)
+                    })
+                })
+        })
+    }
+
+    fn has_fresh_collection_rhs(&mut self, reference: P<Node>) -> bool {
+        let target = skip_parenthesized_ancestors(reference);
+        let Some(assign) = target.parent().filter(|parent| parent.kind() == Kind::BinaryExpression) else {
+            return false;
+        };
+        let data = assign.as_binary_expression();
+        if data.left != target
+            || !matches!(
+                data.operator_token.kind(),
+                Kind::EqualsToken
+                    | Kind::QuestionQuestionEqualsToken
+                    | Kind::BarBarEqualsToken
+                    | Kind::AmpersandAmpersandEqualsToken
+            )
+        {
+            return false;
+        }
+        self.is_fresh_collection_or_nullish(data.right.get())
+    }
+
+    pub(super) fn is_fresh_collection_or_nullish(&mut self, rhs: P<Node>) -> bool {
+        let Some(node) = peel_type_wrappers(rhs) else {
+            return false;
+        };
+        match node.kind() {
+            Kind::ArrayLiteralExpression | Kind::NullKeyword => true,
+            Kind::Identifier => node.text() == "undefined",
+            Kind::NewExpression => node
+                .expression()
+                .and_then(member_or_ident)
+                .filter(|name| name.kind() == Kind::Identifier)
+                .and_then(|name| self.resolve(name))
+                .is_some_and(|sym| declared_in_libs(sym) && WRITE_ONLY_COLLECTIONS.contains(&sym.name())),
+            _ => false,
+        }
+    }
+
     /// A call of a collection method that changes the collection: `a.items.push(x)` changes `items`,
     /// `a.list().push(x)` changes what `list` returns, and `cache.set(k, v)` changes `cache`.
     pub(super) fn mutation(&mut self, callee: P<Node>) {
@@ -527,10 +629,14 @@ impl Extractor<'_> {
                 _ => return,
             },
             Kind::Identifier => {
-                if let Some(symbol) = self.resolve(receiver) {
-                    let keys = self.keys(symbol);
-                    self.push_refs(keys, &[RefKind::Mutate], receiver, RefMeta::default());
-                }
+                let Some(raw_symbol) = self.checker.get_symbol_at_location_exported(receiver) else {
+                    return;
+                };
+                let import = self.import_kind(ImportAccess::Direct(Some(raw_symbol)));
+                let symbol = resolve_alias(self.checker, raw_symbol);
+                let keys = self.keys(symbol);
+                let meta = RefMeta { import, direct_ident: true, ..RefMeta::default() };
+                self.push_refs(keys, &[RefKind::Mutate], receiver, meta);
                 return;
             }
             _ => return,
@@ -545,7 +651,8 @@ impl Extractor<'_> {
         if keys.is_empty() {
             return;
         }
-        let meta = self.member_write_meta(access, object);
+        let mut meta = self.member_write_meta(access, object);
+        meta.import = self.import_kind(ImportAccess::Member(access));
         self.push_refs(keys, &[RefKind::Mutate], holder, meta);
     }
 
@@ -839,7 +946,7 @@ impl Extractor<'_> {
         }
     }
 
-    fn passed_out(&mut self, value: P<Node>) {
+    pub(super) fn passed_out(&mut self, value: P<Node>) {
         let value = ast::skip_parentheses(value);
         match value.kind() {
             Kind::ObjectLiteralExpression => {
@@ -1201,21 +1308,36 @@ fn in_type_computed_property_name(mut node: P<Node>) -> bool {
     false
 }
 
+fn is_mutator_of(owner: &str, method: &str) -> bool {
+    match owner {
+        "Array" => matches!(
+            method,
+            "push" | "pop" | "shift" | "unshift" | "splice" | "sort" | "reverse" | "fill" | "copyWithin"
+        ),
+        "Map" => matches!(method, "set" | "delete" | "clear"),
+        "Set" => matches!(method, "add" | "delete" | "clear"),
+        _ => false,
+    }
+}
+
 /// Whether the update or compound assignment that `reference` is the target of stands where its value is unused.
 fn result_unused(reference: P<Node>) -> bool {
     let target = skip_parenthesized_ancestors(reference);
-    let Some(update) = target.parent() else {
-        return false;
-    };
-    let Some(context) = update.parent() else {
+    target.parent().is_some_and(expr_result_unused)
+}
+
+/// Whether `expr` stands in a position where its value is unused.
+fn expr_result_unused(expr: P<Node>) -> bool {
+    let expr = skip_parenthesized_ancestors(expr);
+    let Some(context) = expr.parent() else {
         return false;
     };
     match context.kind() {
         Kind::ExpressionStatement | Kind::VoidExpression => true,
-        Kind::ForStatement => context.as_for_statement().incrementor == Some(update),
+        Kind::ForStatement => context.as_for_statement().incrementor == Some(expr),
         Kind::BinaryExpression => {
             let data = context.as_binary_expression();
-            data.operator_token.kind() == Kind::CommaToken && data.left == update
+            data.operator_token.kind() == Kind::CommaToken && data.left == expr
         }
         _ => false,
     }
@@ -1223,7 +1345,104 @@ fn result_unused(reference: P<Node>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::facts::RefKind;
+    use crate::facts::{Import, RefKind};
+
+    #[test]
+    fn collection_mutator_suppresses_read_preserves_import_and_tracks_fresh_rhs() {
+        let facts = super::super::tests::analyze_files(
+            "collection-mutator-refs",
+            &[
+                (
+                    "src/store.ts",
+                    r#"
+                    export const items: string[] = [];
+                    export const cache = new Map<string, number>();
+                    export const seen = new Set<string>();
+                    export const pins = new WeakMap<object, string>();
+                    "#,
+                ),
+                (
+                    "src/use.ts",
+                    r#"
+                    import { items } from "./store.js";
+                    import * as store from "./store.js";
+
+                    export function mutate(obj: object): boolean {
+                        items.push("a");
+                        store.cache.set("k", 1);
+                        store.pins.set(obj, "v");
+                        return store.seen.delete("x");
+                    }
+
+                    export function usedResult(): number {
+                        return items.push("b");
+                    }
+
+                    export class Box {
+                        a: string[] = [];
+                        b: Map<string, number> | null = null;
+                        c: Set<string> | undefined;
+                        d: number[] = [];
+                        e: string[];
+
+                        constructor(ext: string[]) {
+                            this.a = [] as string[];
+                            this.b = new Map<string, number>();
+                            this.b = null;
+                            this.c = new Set<string>();
+                            this.c = undefined;
+                            this.d = new Array<number>(2);
+                            this.e = ext;
+                        }
+                    }
+                    "#,
+                ),
+            ],
+        );
+
+        let file = facts.files.iter().find(|f| f.path == "src/use.ts").unwrap();
+
+        // Unused-result `items.push("a")` emits only Mutate with Import::Value; `return items.push("b")` also emits Read.
+        let items_refs: Vec<_> = file.refs.iter().filter(|r| r.to.name.as_ref() == "items").collect();
+        let items_mutates: Vec<_> = items_refs.iter().filter(|r| r.kind == RefKind::Mutate).collect();
+        let items_reads: Vec<_> = items_refs.iter().filter(|r| r.kind == RefKind::Read).collect();
+        assert_eq!(items_mutates.len(), 2, "expected 2 Mutate refs for items: {items_refs:?}");
+        assert!(
+            items_mutates.iter().all(|r| r.import == Import::Value),
+            "Mutate refs on imported `items` must preserve Import::Value: {items_mutates:?}"
+        );
+        assert_eq!(items_reads.len(), 1, "only used-result `return items.push(...)` should Read: {items_refs:?}");
+
+        // Namespace `store.cache.set("k", 1)` emits only Mutate with Import::Value (no Read).
+        let cache_refs: Vec<_> = file.refs.iter().filter(|r| r.to.name.as_ref() == "cache").collect();
+        assert_eq!(cache_refs.len(), 1, "expected only Mutate ref for store.cache: {cache_refs:?}");
+        assert_eq!(cache_refs[0].kind, RefKind::Mutate);
+        assert_eq!(cache_refs[0].import, Import::Value);
+
+        // WeakMap `store.pins.set(...)` keeps Read alongside Mutate.
+        let pins_kinds: Vec<_> = file.refs.iter().filter(|r| r.to.name.as_ref() == "pins").map(|r| r.kind).collect();
+        assert!(pins_kinds.contains(&RefKind::Read), "WeakMap mutator must not suppress Read: {pins_kinds:?}");
+        assert!(pins_kinds.contains(&RefKind::Mutate), "WeakMap mutator must emit Mutate: {pins_kinds:?}");
+
+        // Used-result `return store.seen.delete("x")` keeps Read alongside Mutate.
+        let seen_kinds: Vec<_> = file.refs.iter().filter(|r| r.to.name.as_ref() == "seen").map(|r| r.kind).collect();
+        assert!(seen_kinds.contains(&RefKind::Read), "used-result delete must keep Read: {seen_kinds:?}");
+        assert!(seen_kinds.contains(&RefKind::Mutate), "used-result delete must emit Mutate: {seen_kinds:?}");
+
+        // WriteMeta.fresh_collection_rhs checks.
+        let fresh_writes = |field: &str| -> Vec<bool> {
+            file.refs
+                .iter()
+                .filter(|r| r.to.name.as_ref() == field && r.kind == RefKind::Write)
+                .map(|r| r.write.as_deref().is_some_and(|w| w.fresh_collection_rhs))
+                .collect()
+        };
+        assert_eq!(fresh_writes("a"), vec![true], "[] as string[] must be fresh");
+        assert_eq!(fresh_writes("b"), vec![true, true], "new Map() and null must be fresh");
+        assert_eq!(fresh_writes("c"), vec![true, true], "new Set() and undefined must be fresh");
+        assert_eq!(fresh_writes("d"), vec![true], "new Array(2) must be fresh");
+        assert_eq!(fresh_writes("e"), vec![false], "external parameter assignment must not be fresh");
+    }
 
     #[test]
     fn computed_property_names_in_type_positions_are_type_only() {

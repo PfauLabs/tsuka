@@ -2,7 +2,7 @@
 
 **Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Autofix:** yes · **Precision:** 79% (11/14)
 
-Catches parameters where every production call (`>= 2`) passes the same constant, optional/defaulted parameters no call passes, or defaults overridden by every call. Tests count as call-site variation.
+Catches parameters on functions and eligible class methods where every production call (`>= 2`) passes the same constant, optional/defaulted parameters no call passes, or defaults overridden by every call. Tests count as call-site variation.
 
 ```text
 warning[invariant-argument]: every call of `fetchUser` passes `3` as `retries`

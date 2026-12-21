@@ -1,0 +1,39 @@
+Named sync callbacks passed to `http.createServer` and inline sync callbacks passed to `setInterval` are reported as event-loop callbacks, while `setTimeout` stays silent.
+
+--- src/node.d.ts
+declare module "node:worker_threads" {
+  export const parentPort: { postMessage(msg: unknown): void } | null;
+}
++++
+declare module "node:worker_threads" {
+  export const parentPort: { postMessage(msg: unknown): void } | null;
+}
+
+declare module "node:http" {
+  export function createServer(listener: (req: unknown, res: unknown) => void): void;
+}
+
+declare function setInterval(callback: () => void, ms: number): void;
+declare function setTimeout(callback: () => void, ms: number): void;
+--- src/server.ts
+import { execSync } from "node:child_process";
+import { loadTemplate } from "./templates.js";
++++
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { loadTemplate } from "./templates.js";
+
+function serveIndex(_req: unknown, _res: unknown): string {
+  return readFileSync("index.html", "utf8");
+}
+
+createServer(serveIndex);
+
+setInterval(() => {
+  readFileSync("heartbeat.txt", "utf8");
+}, 1000);
+
+setTimeout(() => {
+  readFileSync("deferred.txt", "utf8");
+}, 1000);

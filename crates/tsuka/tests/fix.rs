@@ -925,3 +925,86 @@ fn write_atomically_keeps_symlinks_and_permissions_and_cleans_up_on_failure() {
     names.sort();
     assert_eq!(names, ["folder.ts", "missing.ts", "real.ts"]);
 }
+
+#[test]
+fn overwide_contract_fixes_async_return_type() {
+    let dir = scratch("overwide-async-return");
+    write_files(
+        &dir,
+        &[
+            ("tsconfig.json", TSCONFIG),
+            (
+                "src/users.ts",
+                "export interface User {\n\
+                 \x20 id: string;\n\
+                 }\n\
+                 \n\
+                 const users = new Map<string, User>();\n\
+                 \n\
+                 export async function fetchUser(id: string): Promise<User | undefined> {\n\
+                 \x20 const user = users.get(id);\n\
+                 \x20 if (!user) throw new Error(`no user ${id}`);\n\
+                 \x20 return user;\n\
+                 }\n",
+            ),
+            (
+                "src/main.ts",
+                "import { fetchUser } from \"./users.js\";\n\
+                 export async function run(): Promise<string> {\n\
+                 \x20 const user = await fetchUser(\"1\");\n\
+                 \x20 return user ? user.id : \"none\";\n\
+                 }\n",
+            ),
+        ],
+    );
+
+    let options = Options { rules: BTreeSet::from(["overwide-contract"]), ..Options::default() };
+    let fixed = fix(&dir, &options, &allow_dirty()).unwrap();
+    assert!(fixed.broken.is_empty(), "broken: {:?}", fixed.broken);
+    assert!(fixed.unmatched.is_empty(), "unmatched: {:?}", fixed.unmatched);
+    assert!(fixed.left.findings.is_empty(), "left: {:?}", fixed.left.findings);
+    assert_eq!(fixed.applied.len(), 1);
+
+    let users = fs::read_to_string(dir.join("src/users.ts")).unwrap();
+    assert!(users.contains("export async function fetchUser(id: string): Promise<User> {"), "{users}");
+}
+
+#[test]
+fn overwide_contract_fixes_private_class_method_param_and_async_return() {
+    let dir = scratch("overwide-private-method");
+    write_files(
+        &dir,
+        &[
+            ("tsconfig.json", TSCONFIG),
+            (
+                "src/service.ts",
+                "export interface User {\n\
+                 \x20 id: string;\n\
+                 }\n\
+                 \n\
+                 export class UserService {\n\
+                 \x20 async run(a: User, b: User): Promise<string> {\n\
+                 \x20   const first = await this.format(a, \"!\");\n\
+                 \x20   const second = await this.format(b, \"?\");\n\
+                 \x20   return `${first}:${second}`;\n\
+                 \x20 }\n\
+                 \n\
+                 \x20 private async format(user: User, suffix?: string): Promise<string | undefined> {\n\
+                 \x20   return `${user.id}${suffix ?? \"\"}`;\n\
+                 \x20 }\n\
+                 }\n",
+            ),
+        ],
+    );
+
+    let options = Options { rules: BTreeSet::from(["overwide-contract"]), ..Options::default() };
+    let fixed = fix(&dir, &options, &allow_dirty()).unwrap();
+    assert!(fixed.broken.is_empty(), "broken: {:?}", fixed.broken);
+    assert!(fixed.unmatched.is_empty(), "unmatched: {:?}", fixed.unmatched);
+    assert!(fixed.left.findings.is_empty(), "left: {:?}", fixed.left.findings);
+    assert_eq!(fixed.applied.len(), 2);
+
+    let service = fs::read_to_string(dir.join("src/service.ts")).unwrap();
+    assert!(service.contains("private async format(user: User, suffix: string): Promise<string> {"), "{service}");
+    assert!(service.contains("return `${user.id}${suffix}`;"), "{service}");
+}

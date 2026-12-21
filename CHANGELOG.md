@@ -6,6 +6,21 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `overwide-contract` now checks `async` function return types (`Promise<T | null>` / `Promise<T | undefined>`, using awaited expression types and autofixing only the inner type argument) as well as private and non-public, non-inherited, non-extended class methods.
+- `invariant-argument` now checks private and non-public, non-inherited, non-extended class methods alongside module-level functions.
+- `write-only-state` now catches fresh-owned write-only collections (`Array`, `Map`, `Set` — including `private`/`#private` class fields and exported module collections — while excluding `WeakMap`/`WeakSet`, caller-aliased collections, and mutator calls whose return value is used).
+- `time-in-test` now detects project wait helpers (`new Promise(r => setTimeout(r, ms))` and `timers/promises` `setTimeout(ms)`) called with positive delays outside long `Promise.race` guards.
+- `blocking-in-async` now catches `fs.fsyncSync`, `fs.fdatasyncSync`, `fs.openSync`, `fs.readSync`, `fs.writeSync`, `fs.cpSync`, and `fs.mkdtempSync`, and seeds reachability from `http`/`https`/`http2.createServer` request handlers and `setInterval` callbacks.
+- `stringly-matched-error` now extracts error messages from non-first arguments of custom `Error` constructors (matching a `message`/`msg` parameter or non-string arg 0), follows 1-hop local `reject` wrappers inside `new Promise` executors, handles `??`/`||` error text fallbacks, `.match(/.../)`, and presence-compared `.indexOf(...)`.
+- `semantic-clone` now ignores erased local variable type annotations and `satisfies` expressions during hashing and size counting, and matches identical cross-class methods accessing same-named, same-typed instance fields (`this.field`).
+
+### Fixed
+
+- `time-in-test` no longer lets `*.test.*`/`*.spec.*` files using conditional or chained test callees (such as `(isLinux ? test : test.skip)(...)` or `it.each(...)`) alongside `useFakeTimers()` trigger the repo-wide setup-file kill-switch.
+- Passing a project object or config to a destructured `await import(...)` function, a non-public concrete class method, or a non-public class with an explicit constructor whose declared parameter has the exact same non-nullable type no longer marks the argument as read whole in `inert-config-field` and `write-only-state`.
+
 ## [0.4.4] - 2026-12-21
 
 ### Fixed

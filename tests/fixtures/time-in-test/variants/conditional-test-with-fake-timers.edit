@@ -1,0 +1,22 @@
+A test file using a conditional test callee like `(cond ? test : test.skip)` together with `vi.useFakeTimers()` must not trigger the global setup-file kill-switch and silence sibling tests.
+
+--- test/foo.test.ts
++++
+declare const isLinux: boolean;
+declare const test: ((name: string, body: () => void) => void) & {
+  skip(name: string, body: () => void): void;
+};
+declare const vi: { useFakeTimers(): void };
+
+vi.useFakeTimers();
+
+(isLinux ? test : test.skip)("conditional test with fake timers", () => {
+  setTimeout(() => {}, 10);
+});
+--- test/bar.test.ts
++++
+declare function test(name: string, body: () => void): void;
+
+test("waits on real timer", () => {
+  setTimeout(() => {}, 10);
+});

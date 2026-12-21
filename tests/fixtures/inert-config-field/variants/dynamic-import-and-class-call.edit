@@ -1,0 +1,41 @@
+Passing a config object to a dynamically imported helper or a project class constructor/method whose declared parameter matches the config type must not mark it whole-read, while passing to `unknown` still does.
+
+--- src/helper.ts
++++
+import type { AppConfig } from "./config.js";
+
+export function validateConfig(cfg: AppConfig): string {
+  return cfg.host.trim();
+}
+
+export function logAny(data: unknown): string {
+  return String(data);
+}
+
+export class Service {
+  constructor(private cfg: AppConfig) {}
+
+  describe(cfg: AppConfig): string {
+    return `${this.cfg.host}:${cfg.host}`;
+  }
+}
+
+--- src/load.ts
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${cfg.host}:${env.port}`;
+}
++++
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+import { Service } from "./helper.js";
+
+export async function start(rawJson: string, rawEnv: unknown): Promise<string> {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  const { validateConfig, logAny } = await import("./helper.js");
+  const svc = new Service(cfg);
+  return `${validateConfig(cfg)}:${svc.describe(cfg)}:${logAny(env)}:${env.port}`;
+}

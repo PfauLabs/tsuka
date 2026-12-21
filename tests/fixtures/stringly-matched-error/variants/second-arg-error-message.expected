@@ -1,0 +1,2 @@
++ error[stringly-matched-error]: distinguishes errors from `lookupResource` by matching message text `"missing resource"` with `includes`
++ error[stringly-matched-error]: distinguishes errors from `openChannel` by matching message text `"Host increased limits"` with `===`

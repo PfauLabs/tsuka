@@ -2,7 +2,7 @@
 
 **Profile:** experimental · **Severity:** warning · **Category:** Async safety
 
-Catches `async` functions, methods, and callbacks (such as MCP tool or IPC handlers, plus Promise combinators and synchronous array callbacks inside `async` code) that call blocking Node.js or runtime APIs (`fs.readFileSync`, `fs.writeFileSync`, `child_process.execSync`, `crypto.pbkdf2Sync`, `zlib.*Sync`, `Atomics.wait`), directly or through synchronous helpers across files (up to 4 hops, including destructured `await import(...)`). Transitive findings are grouped on the blocking sync helper so one leaf does not spam every async caller.
+Catches `async` functions, methods, and callbacks (such as MCP tool or IPC handlers, Promise combinators, and synchronous array callbacks inside `async` code) — plus `http`/`https`/`http2.createServer` handlers and `setInterval` callbacks — that call blocking Node.js or runtime APIs (`fs.readFileSync`, `fs.writeFileSync`, `fs.openSync`, `fs.fsyncSync`, `fs.cpSync`, `fs.mkdtempSync`, `child_process.execSync`, `crypto.pbkdf2Sync`, `zlib.*Sync`, `Atomics.wait`), directly or through synchronous helpers across files (up to 4 hops, including destructured `await import(...)`). Transitive findings are grouped on the blocking sync helper so one leaf does not spam every async caller.
 
 ```text
 warning[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code

@@ -1,0 +1,61 @@
+Private class methods are checked for always-passed optional parameters and non-nullish returns, while public methods on public classes and inherited/overridden methods stay silent.
+
+--- package.json
+{ "name": "app", "private": true }
++++
+{ "name": "app", "exports": { "./service": "./src/service.ts" } }
+
+--- src/service.ts
++++
+import type { User } from "./users.js";
+
+export class PublicService {
+  render(user: User, suffix?: string): string | null {
+    return `${this.format(user, "!")}:${this.format(user, "?")}:${suffix ?? ""}`;
+  }
+
+  private format(user: User, suffix?: string): string | null {
+    return `${user.name}${suffix ?? ""}`;
+  }
+}
+
+export class BaseService {
+  lookup(user?: User): User | undefined {
+    if (!user) throw new Error("missing");
+    return user;
+  }
+}
+
+export class SubService extends BaseService {
+  override lookup(user?: User): User | undefined {
+    if (!user) throw new Error("missing in sub");
+    return user;
+  }
+}
+
+--- src/main.ts
+import { greet, requireUser, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+import { BaseService, PublicService, SubService } from "./service.js";
+import { greet, requireUser, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+const svc = new PublicService();
+const base = new BaseService();
+const sub = new SubService();
+console.log(
+  greet(ada, "!"),
+  greet(bob, "?"),
+  requireUser("1"),
+  svc.render(ada, "!"),
+  svc.render(bob, "?"),
+  base.lookup(ada),
+  base.lookup(bob),
+  sub.lookup(ada),
+  sub.lookup(bob),
+);

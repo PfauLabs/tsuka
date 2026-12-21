@@ -1,0 +1,137 @@
+Custom Error constructors with non-first `message` parameter (or non-string arg 0) are extracted, while dynamic `message` at param 0 does not fall back to later literal args.
+
+--- src/session.ts
+export function openSession(token: string): string {
+  if (token === "busy") {
+    throw new Error(`session rate limited for ${token}`);
+  }
+  return `ok:${token}`;
+}
+
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
++++
+export enum ErrorCode {
+  Invalid = "INVALID",
+}
+
+export class ChannelError extends Error {
+  constructor(
+    public readonly code: ErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class StatusError extends Error {
+  constructor(
+    public readonly status: number,
+    detail: string,
+  ) {
+    super(detail);
+  }
+}
+
+export class CustomError extends Error {
+  constructor(
+    message: string,
+    public readonly causeText: string,
+  ) {
+    super(message);
+  }
+}
+
+export function openSession(token: string): string {
+  if (token === "busy") {
+    throw new Error(`session rate limited for ${token}`);
+  }
+  return `ok:${token}`;
+}
+
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
+
+export function openChannel(limit: number): string {
+  if (limit > 10) {
+    throw new ChannelError(ErrorCode.Invalid, "Host increased limits");
+  }
+  return "ok";
+}
+
+export function lookupResource(id: number): string {
+  if (id === 0) {
+    throw new StatusError(404, "missing resource");
+  }
+  return "ok";
+}
+
+export function runDynamic(dynamicMsg: string): string {
+  throw new CustomError(dynamicMsg, "literal cause");
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import {
+  ChannelError,
+  CustomError,
+  StatusError,
+  fetchSession,
+  lookupResource,
+  openChannel,
+  openSession,
+  runDynamic,
+} from "./session.js";
+--- src/handler.ts
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
+
+export function handleChannel(limit: number): string {
+  try {
+    return openChannel(limit);
+  } catch (err) {
+    if (err instanceof ChannelError && err.message === "Host increased limits") {
+      return err.code;
+    }
+    throw err;
+  }
+}
+
+export function handleLookup(id: number): string {
+  try {
+    return lookupResource(id);
+  } catch (err) {
+    if (err instanceof StatusError && err.message.includes("missing resource")) {
+      return String(err.status);
+    }
+    throw err;
+  }
+}
+
+export function handleDynamic(msg: string): string {
+  try {
+    return runDynamic(msg);
+  } catch (err) {
+    if (err instanceof CustomError && err.message === "literal cause") {
+      return err.causeText;
+    }
+    throw err;
+  }
+}

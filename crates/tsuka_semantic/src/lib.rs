@@ -253,6 +253,7 @@ fn keep_project_evidence(facts: &mut facts::FileFacts, project: &BTreeSet<String
         name_compares: all.name_compares,
         fake_timers: all.fake_timers,
         fake_timer_helpers: all.fake_timer_helpers,
+        wait_helpers: all.wait_helpers,
         date_mocked: all.date_mocked,
         test_cases: all.test_cases,
         is_worker_thread: all.is_worker_thread,

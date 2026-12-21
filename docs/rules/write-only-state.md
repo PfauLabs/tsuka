@@ -24,7 +24,7 @@ warning[write-only-state]: `Counter.count` is written but never read
 
 - Fields read directly, via destructuring, via a namespace import, through a subclass `override`/`declare` redeclaration, in a test, or via a postfix expression whose old value is used (`count++`).
 - Fields read by name through an interface, object type, or project-owned `.d.ts` declaration that the class's instances fit, through `any` or a type parameter, or by code outside `tsconfig.json`. A read through the type of the class's own constructor parameter, as in `this.path = details.path`, does not count.
-- Objects spread, serialized, handed out to external code (directly or inside an array), or cast with `as` to another type, `private` fields (covered by `tsc`), and interface-implemented fields.
+- Objects spread, serialized, handed out to external code (directly or inside an array), or cast with `as` to another type, `private` scalar fields (covered by `tsc`; fresh-owned `private` `Array`/`Map`/`Set` collections are still checked), `WeakMap`/`WeakSet`, caller-aliased collections, collection mutators whose return value is used, and interface-implemented fields.
 - Entry-point exports, generated, vendored, and support files. See [`tests/fixtures/write-only-state/variants/`](../../tests/fixtures/write-only-state/variants/).
 
 ## Suppressing

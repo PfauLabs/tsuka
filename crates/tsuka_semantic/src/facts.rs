@@ -89,6 +89,10 @@ pub struct FileFacts {
     pub bodies: Vec<BodyShape>,
     /// In a test file: calls that read the real clock or wait for real time.
     pub clock_reads: Vec<ClockRead>,
+    /// Project functions whose body sleeps via `new Promise(r => setTimeout(r, param))` or `timers/promises`.
+    pub wait_helpers: Vec<WaitHelper>,
+    /// In a test file: calls passing a positive numeric delay to a project function (matched against `wait_helpers`).
+    pub test_delay_calls: Vec<TestDelayCall>,
     /// In a test file: a call of `useFakeTimers`.
     pub fake_timers: bool,
     /// Functions in test/support files that install fake timers directly or via another helper in the same file.
@@ -110,6 +114,9 @@ pub struct FileFacts {
     pub call_edges: Vec<CallEdge>,
     /// Async functions and async methods in this file.
     pub async_callables: Vec<AsyncCallable>,
+    /// Named synchronous functions or methods registered as event-loop callbacks (e.g. `http.createServer(fn)`,
+    /// `setInterval(fn, ms)`).
+    pub event_loop_roots: Vec<SymbolKey>,
     /// Blocking Node.js / lib synchronous calls (`fs.readFileSync`, `execSync`, etc.).
     pub blocking_calls: Vec<BlockingCall>,
     /// Functions or methods whose body returns a constant/empty stub and carries nearby comments.
@@ -143,12 +150,38 @@ pub struct CallEdge {
     pub to_async: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncCallableKind {
+    Async,
+    EventLoopCallback,
+}
+
 #[derive(Debug)]
 pub struct AsyncCallable {
     pub key: SymbolKey,
     pub at: Location,
+    pub kind: AsyncCallableKind,
     /// Function/method named `main`, `bootstrap`, `init`, `start`, or `run`.
     pub is_startup_name: bool,
+}
+
+#[derive(Debug)]
+pub struct WaitHelper {
+    pub key: SymbolKey,
+    pub delay_param: usize,
+}
+
+#[derive(Debug)]
+pub struct DelayArg {
+    pub param: usize,
+    pub raced_long: bool,
+}
+
+#[derive(Debug)]
+pub struct TestDelayCall {
+    pub callee: SymbolKey,
+    pub at: Location,
+    pub args: Vec<DelayArg>,
 }
 
 #[derive(Debug)]
@@ -412,6 +445,9 @@ pub struct WriteMeta {
     /// For a standalone `RefKind::Write` expression statement whose receiver and assigned value are pure (effect-free),
     /// the span of the entire statement.
     pub statement: Option<Location>,
+    /// For a `RefKind::Write`, true when the assigned value is a freshly constructed collection (`[]`, `new Array`,
+    /// `new Map`, `new Set`) or `null`/`undefined`, rather than an aliased collection passed in from outside.
+    pub fresh_collection_rhs: bool,
 }
 
 /// A use of a project declaration by name.
@@ -527,6 +563,8 @@ pub struct Member {
     pub decl_extent: Option<Location>,
     /// True when a field has no initializer or a pure (effect-free) initializer (always true for methods/accessors).
     pub pure_initializer: bool,
+    /// True when a field's initializer is absent or creates a fresh `Array`/`Map`/`Set` (not aliased from a caller).
+    pub fresh_collection_init: bool,
     /// True when the member carries the `override` modifier.
     pub is_override: bool,
     /// True for `readonly` interface properties typed strictly as `undefined`, `never`, or `unique symbol`.
@@ -580,6 +618,8 @@ pub struct Variable {
     pub decl_extent: Option<Location>,
     /// True when the initializer is absent or pure (effect-free).
     pub pure_initializer: bool,
+    /// True when the initializer is absent or creates a fresh `Array`/`Map`/`Set`.
+    pub fresh_collection_init: bool,
 }
 
 #[derive(Debug)]
@@ -650,8 +690,8 @@ pub struct Returns {
     /// The annotation as written.
     pub declared: String,
     pub at: Location,
-    /// Replacement type text with `null` and `undefined` stripped, if any non-nullish union members remain.
-    pub non_nullish_type: Option<String>,
+    /// Replacement type span and text with `null` and `undefined` stripped, if any non-nullish union members remain.
+    pub non_nullish_type: Option<TypeReplacement>,
     /// A `return` may give `null` or `undefined`, or the end of the body is reachable.
     pub nullish: bool,
 }

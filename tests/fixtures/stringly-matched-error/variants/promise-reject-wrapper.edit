@@ -1,0 +1,74 @@
+Local 1-hop wrapper functions inside a `new Promise` executor that forward a parameter to `reject` are tracked as thrown errors.
+
+--- src/session.ts
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
++++
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
+
+export function writeChunk(): Promise<void> {
+  return new Promise((_resolve, fail) => {
+    const abort = (e: Error) => {
+      fail(e);
+    };
+    abort(new Error("storage is full"));
+  });
+}
+
+export function flushChunk(cleanup: () => Promise<void>): Promise<void> {
+  return new Promise((_resolve, fail) => {
+    function abort(_code: number, reason: Error) {
+      cleanup().then(() => fail(reason));
+    }
+    abort(507, new Error("disk quota exceeded"));
+  });
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import { fetchSession, flushChunk, openSession, writeChunk } from "./session.js";
+--- src/handler.ts
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
+
+export async function handleWrite(): Promise<string> {
+  try {
+    await writeChunk();
+    return "ok";
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("storage is full")) {
+      return "full";
+    }
+    throw err;
+  }
+}
+
+export async function handleFlush(cleanup: () => Promise<void>): Promise<string> {
+  try {
+    await flushChunk(cleanup);
+    return "ok";
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("disk quota exceeded")) {
+      return "quota";
+    }
+    throw err;
+  }
+}

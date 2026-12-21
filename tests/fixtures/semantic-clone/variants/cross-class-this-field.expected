@@ -1,0 +1,2 @@
++ error[semantic-clone]: `BetaList.summarize` repeats the logic of `AlphaList.summarize` in src/billing/price.ts
++ error[semantic-clone]: `BetaPrivate.render` repeats the logic of `AlphaPrivate.render` in src/billing/price.ts

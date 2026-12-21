@@ -1,6 +1,41 @@
-An async function is left alone.
+Async functions declaring `Promise<T | null>` or `Promise<T | undefined>` are reported when every return awaits to a non-nullish value, while null returns, unawaited nullable promises, bare returns, and async generators stay silent.
 
 --- src/users.ts
 export function requireUser(id: string): User | undefined {
+  const user = users.get(id);
+  if (!user) throw new Error(`no user ${id}`);
+  return user;
+}
 +++
 export async function requireUser(id: string): Promise<User | undefined> {
+  const user = users.get(id);
+  if (!user) throw new Error(`no user ${id}`);
+  return user;
+}
+
+export async function fetchUser(id: string): Promise<User | undefined> {
+  const user = users.get(id);
+  if (!user) throw new Error(`missing ${id}`);
+  return user;
+}
+
+export async function maybeUser(id: string): Promise<User | null> {
+  return users.get(id) ?? null;
+}
+
+export async function delegateNullable(id: string): Promise<User | null> {
+  if (!id) throw new Error("empty id");
+  return maybeUser(id);
+}
+
+export async function bareReturn(id: string): Promise<User | undefined> {
+  const user = users.get(id);
+  if (!user) return;
+  return user;
+}
+
+export async function* gen(id: string): AsyncGenerator<User | null> {
+  const user = users.get(id);
+  if (!user) throw new Error(`no user ${id}`);
+  yield user;
+}

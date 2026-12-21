@@ -1,0 +1,44 @@
+Write-only fresh-owned collections (including private and `#private` fields and exported shared collections) are reported, while `WeakMap`/`WeakSet`, used-result mutators, and caller-aliased collections are silenced.
+
+--- src/collections.ts
++++
+class Store {
+  private readonly cache = new Map<string, number>();
+  #tags = new Set<string>();
+  items: string[] = [];
+  private readonly pins = new WeakMap<object, string>();
+  private readonly seen = new Set<string>();
+
+  record(key: string, value: number, target: object): boolean {
+    this.cache.set(key, value);
+    this.cache.clear();
+    this.#tags.add(key);
+    this.items.push(key);
+    this.pins.set(target, key);
+    this.seen.add(key);
+    if (this.seen.delete(key)) {
+      return true;
+    }
+    return false;
+  }
+}
+
+class Writer {
+  items: string[];
+
+  constructor(items: string[]) {
+    this.items = items;
+  }
+
+  add(x: string): void {
+    this.items.push(x);
+  }
+}
+
+export const sharedCache = new Map<string, number>();
+
+export function exercise(target: object, out: string[]): boolean {
+  sharedCache.set("k", 1);
+  new Writer(out).add("a");
+  return new Store().record("k", 1, target);
+}

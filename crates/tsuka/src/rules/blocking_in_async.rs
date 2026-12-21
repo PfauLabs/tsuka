@@ -2,7 +2,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
-use tsuka_semantic::facts::{AsyncCallable, BlockingCall, FileFacts, SymbolKey};
+use tsuka_semantic::facts::{AsyncCallableKind, BlockingCall, FileFacts, Location, SymbolKey};
 
 use super::{Check, callable_key, callable_name, list_names};
 use crate::index::Index;
@@ -19,10 +19,25 @@ pub(super) const RULE: Rule = Rule {
 
 const MAX_CALL_DEPTH: usize = 4;
 
+#[derive(Clone, Copy)]
+enum RootKind {
+    Async { startup: bool },
+    EventLoop,
+}
+
+struct DirectEntry<'a> {
+    key: &'a SymbolKey,
+    at: Location,
+    kind: AsyncCallableKind,
+    calls: Vec<&'a BlockingCall>,
+    all_startup: bool,
+}
+
 // Group transitive blocking chains by the synchronous leaf function so one blocking helper reached from
 // ten async callers produces one actionable finding on that helper instead of ten duplicates.
 struct LeafGroup<'a> {
     callers: BTreeSet<String>,
+    has_async_caller: bool,
     all_startup: bool,
     shortest_chain: Vec<&'a SymbolKey>,
     calls: &'a [&'a BlockingCall],
@@ -58,57 +73,124 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     }
 
     let mut findings = Vec::new();
-    let mut direct_by_key: BTreeMap<String, (&AsyncCallable, Vec<&BlockingCall>, bool)> = BTreeMap::new();
+    let mut direct_by_key: BTreeMap<String, DirectEntry<'_>> = BTreeMap::new();
     let mut transitive_by_leaf: BTreeMap<&SymbolKey, LeafGroup<'_>> = BTreeMap::new();
 
     for &file in &checked_files {
         for callable in &file.async_callables {
             if let Some(direct) = direct_by_fn.get(&callable.key) {
-                match direct_by_key.entry(callable_key(index, &callable.key)) {
-                    Entry::Vacant(slot) => {
-                        slot.insert((callable, direct.clone(), callable.is_startup_name));
-                    }
-                    Entry::Occupied(mut slot) => {
-                        let (_, calls, all_startup) = slot.get_mut();
-                        calls.extend(direct.iter().copied());
-                        *all_startup &= callable.is_startup_name;
-                    }
-                }
+                insert_direct(
+                    &mut direct_by_key,
+                    callable_key(index, &callable.key),
+                    DirectEntry {
+                        key: &callable.key,
+                        at: callable.at.clone(),
+                        kind: callable.kind,
+                        calls: direct.clone(),
+                        all_startup: callable.is_startup_name,
+                    },
+                );
             }
-            for (chain, calls) in find_transitive(&callable.key, &sync_edges, &sync_by_fn) {
-                let Some(&leaf) = chain.last() else {
-                    continue;
-                };
-                match transitive_by_leaf.entry(leaf) {
-                    Entry::Vacant(slot) => {
-                        slot.insert(LeafGroup {
-                            callers: BTreeSet::from([callable_name(index, &callable.key)]),
-                            all_startup: callable.is_startup_name,
-                            shortest_chain: chain,
-                            calls,
-                        });
-                    }
-                    Entry::Occupied(mut slot) => {
-                        let group = slot.get_mut();
-                        group.callers.insert(callable_name(index, &callable.key));
-                        group.all_startup &= callable.is_startup_name;
-                        if chain.len() < group.shortest_chain.len() {
-                            group.shortest_chain = chain;
-                        }
-                    }
-                }
-            }
+            let root_kind = match callable.kind {
+                AsyncCallableKind::Async => RootKind::Async { startup: callable.is_startup_name },
+                AsyncCallableKind::EventLoopCallback => RootKind::EventLoop,
+            };
+            record_transitive_from(index, &callable.key, root_kind, &sync_edges, &sync_by_fn, &mut transitive_by_leaf);
         }
     }
-    for (finding_key, (callable, calls, is_startup)) in direct_by_key {
-        findings.push(report_direct(index, finding_key, callable, &calls, is_startup));
+
+    let event_loop_roots: BTreeSet<&SymbolKey> = checked_files
+        .iter()
+        .flat_map(|file| file.event_loop_roots.iter())
+        .filter(|root| !async_keys.contains(*root))
+        .collect();
+    for root in event_loop_roots {
+        if let Some(direct) = sync_by_fn.get(root)
+            && let Some(first) = direct.first()
+        {
+            insert_direct(
+                &mut direct_by_key,
+                callable_key(index, root),
+                DirectEntry {
+                    key: root,
+                    at: first.from_at.clone(),
+                    kind: AsyncCallableKind::EventLoopCallback,
+                    calls: direct.clone(),
+                    all_startup: false,
+                },
+            );
+        }
+        record_transitive_from(index, root, RootKind::EventLoop, &sync_edges, &sync_by_fn, &mut transitive_by_leaf);
+    }
+
+    for (finding_key, entry) in &direct_by_key {
+        findings.push(report_direct(index, finding_key.clone(), entry));
     }
     for (leaf, group) in transitive_by_leaf {
-        if let Some(&first) = group.calls.first() {
-            findings.push(report_transitive(index, leaf, first, &group));
+        let leaf_key = callable_key(index, leaf);
+        if !direct_by_key.contains_key(&leaf_key)
+            && let Some(&first) = group.calls.first()
+        {
+            findings.push(report_transitive(index, leaf_key, leaf, first, &group));
         }
     }
     findings
+}
+
+fn insert_direct<'a>(
+    direct_by_key: &mut BTreeMap<String, DirectEntry<'a>>,
+    finding_key: String,
+    incoming: DirectEntry<'a>,
+) {
+    match direct_by_key.entry(finding_key) {
+        Entry::Vacant(slot) => {
+            slot.insert(incoming);
+        }
+        Entry::Occupied(mut slot) => {
+            let entry = slot.get_mut();
+            entry.calls.extend(incoming.calls);
+            entry.all_startup &= incoming.all_startup;
+        }
+    }
+}
+
+fn record_transitive_from<'a>(
+    index: &Index<'_>,
+    root: &'a SymbolKey,
+    root_kind: RootKind,
+    sync_edges: &BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>,
+    sync_by_fn: &'a BTreeMap<&'a SymbolKey, Vec<&'a BlockingCall>>,
+    transitive_by_leaf: &mut BTreeMap<&'a SymbolKey, LeafGroup<'a>>,
+) {
+    let (is_async, is_startup) = match root_kind {
+        RootKind::Async { startup } => (true, startup),
+        RootKind::EventLoop => (false, false),
+    };
+    for (chain, calls) in find_transitive(root, sync_edges, sync_by_fn) {
+        let Some(&leaf) = chain.last() else {
+            continue;
+        };
+        match transitive_by_leaf.entry(leaf) {
+            Entry::Vacant(slot) => {
+                slot.insert(LeafGroup {
+                    callers: BTreeSet::from([callable_name(index, root)]),
+                    has_async_caller: is_async,
+                    all_startup: is_startup,
+                    shortest_chain: chain,
+                    calls,
+                });
+            }
+            Entry::Occupied(mut slot) => {
+                let group = slot.get_mut();
+                group.callers.insert(callable_name(index, root));
+                group.has_async_caller |= is_async;
+                group.all_startup &= is_startup;
+                if chain.len() < group.shortest_chain.len() {
+                    group.shortest_chain = chain;
+                }
+            }
+        }
+    }
 }
 
 fn skip_file(index: &Index<'_>, file: &FileFacts) -> bool {
@@ -199,25 +281,23 @@ fn format_calls(calls: &[&BlockingCall]) -> (String, String) {
     (list_names(names), alts)
 }
 
-fn report_direct(
-    index: &Index<'_>,
-    finding_key: String,
-    callable: &AsyncCallable,
-    calls: &[&BlockingCall],
-    is_startup: bool,
-) -> Finding {
-    let (names, alts) = format_calls(calls);
-    let name = callable_name(index, &callable.key);
+fn report_direct(index: &Index<'_>, finding_key: String, entry: &DirectEntry<'_>) -> Finding {
+    let (names, alts) = format_calls(&entry.calls);
+    let name = callable_name(index, entry.key);
+    let prefix = match entry.kind {
+        AsyncCallableKind::Async => "async",
+        AsyncCallableKind::EventLoopCallback => "event-loop callback",
+    };
     let mut evidence: Vec<String> =
-        calls.iter().take(3).map(|c| format!("{}: `{}` blocks the Node.js event loop", c.at, c.call)).collect();
-    if is_startup {
+        entry.calls.iter().take(3).map(|c| format!("{}: `{}` blocks the Node.js event loop", c.at, c.call)).collect();
+    if entry.all_startup {
         evidence.push("startup function: acceptable if this runs once before serving requests".to_owned());
     }
     Finding {
         rule: &RULE,
         key: finding_key,
-        at: callable.at.clone(),
-        message: format!("async `{name}` calls blocking API directly: {names}"),
+        at: entry.at.clone(),
+        message: format!("{prefix} `{name}` calls blocking API directly: {names}"),
         evidence,
         fix: format!("in `{name}`, switch to the async equivalents ({alts})"),
         legit_if: LEGIT_IF.to_owned(),
@@ -225,12 +305,23 @@ fn report_direct(
     }
 }
 
-fn report_transitive(index: &Index<'_>, leaf: &SymbolKey, first: &BlockingCall, group: &LeafGroup<'_>) -> Finding {
+fn report_transitive(
+    index: &Index<'_>,
+    finding_key: String,
+    leaf: &SymbolKey,
+    first: &BlockingCall,
+    group: &LeafGroup<'_>,
+) -> Finding {
     let (names, alts) = format_calls(group.calls);
     let chain_str = group.shortest_chain.iter().map(|&k| callable_name(index, k)).collect::<Vec<_>>().join(" → ");
     let name = callable_name(index, leaf);
+    let (reached_from, context_phrase) = if group.has_async_caller {
+        ("reached from async callers", "async code")
+    } else {
+        ("reached from event-loop callbacks", "an event-loop callback")
+    };
     let mut evidence = vec![
-        format!("reached from async callers: {}", list_names(group.callers.iter().map(String::as_str))),
+        format!("{reached_from}: {}", list_names(group.callers.iter().map(String::as_str))),
         format!("call chain: {chain_str}"),
         format!("{}: `{}`", first.at, first.call),
     ];
@@ -241,9 +332,9 @@ fn report_transitive(index: &Index<'_>, leaf: &SymbolKey, first: &BlockingCall, 
     }
     Finding {
         rule: &RULE,
-        key: callable_key(index, leaf),
+        key: finding_key,
         at: first.from_at.clone(),
-        message: format!("sync `{name}` blocks the event loop via {names} when called from async code"),
+        message: format!("sync `{name}` blocks the event loop via {names} when called from {context_phrase}"),
         evidence,
         fix: format!("make `{name}` async and use the async equivalents ({alts})"),
         legit_if: LEGIT_IF.to_owned(),
@@ -280,5 +371,52 @@ export async function runDynamic(): Promise<string> {
         .map(|(_, key)| key)
         .collect();
         assert_eq!(keys, [r#"src/server.ts#tool("save")"#, "src/server.ts#<async callback>", "src/sub.ts#loadSync"]);
+    }
+
+    #[test]
+    fn event_loop_callbacks_report_direct_and_transitive_with_accurate_wording() {
+        let node = r#"
+declare module "node:fs" {
+  export function readFileSync(path: string): string;
+}
+declare module "node:http" {
+  export function createServer(listener: (req: unknown, res: unknown) => void): void;
+  export function createServer(options: { keepAlive?: boolean }, listener: (req: unknown, res: unknown) => void): void;
+}
+declare function setTimeout(cb: () => void, ms: number): void;
+"#;
+        let sub = r#"import { readFileSync } from "node:fs";
+export function loadSync(): string { return readFileSync("sub"); }
+"#;
+        let server = r#"import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { loadSync } from "./sub.js";
+
+function handleReq(_req: unknown, _res: unknown): string {
+  return loadSync();
+}
+
+createServer({ keepAlive: true }, handleReq);
+createServer((_req, _res) => {
+  readFileSync("inline");
+});
+setTimeout(() => {
+  readFileSync("ignored");
+}, 1000);
+"#;
+        let findings = super::super::tests::check_project(
+            "blocking-event-loop-wording",
+            &[super::RULE.name],
+            &[("node.d.ts", node), ("sub.ts", sub), ("server.ts", server)],
+        );
+        let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "event-loop callback `createServer` calls blocking API directly: `fs.readFileSync`",
+                "sync `loadSync` blocks the event loop via `fs.readFileSync` when called from an event-loop callback",
+            ]
+        );
+        assert!(findings[1].evidence[0].starts_with("reached from event-loop callbacks:"));
     }
 }

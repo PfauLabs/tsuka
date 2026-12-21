@@ -4,8 +4,8 @@ use tsuka_semantic::facts::{
     Call, Function, Location, NullCleanup, NullCleanupKind, Param, RefKind, Returns, SymbolKey,
 };
 
-use super::invariant_argument::{self, ParamLabel};
-use super::{Check, OVERWIDE, key, list, snippet};
+use super::invariant_argument::{self, ContractScope, ParamLabel};
+use super::{Check, OVERWIDE, callable_name, key, list, snippet};
 use crate::fix::FixOp;
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
@@ -22,11 +22,15 @@ pub(super) const RULE: Rule = Rule {
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for function in index.functions.values() {
-        if index.is_public(&function.key) {
+        let Some(scope) = invariant_argument::contract_scope(index, function) else {
             continue;
-        }
+        };
         if let Some(returns) = function.returns.as_ref().filter(|returns| !returns.nullish) {
-            findings.push(return_finding(function, returns));
+            let display = callable_name(index, &function.key);
+            findings.push(return_finding(function, &display, scope, returns));
+        }
+        if matches!(scope, ContractScope::InternalMethod(_)) && index.read_structurally(&function.key.name) {
+            continue;
         }
         // A function passed around as a value may be called with anything; test-only calls do not establish a
         // production contract.
@@ -52,6 +56,10 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let invariant = invariant_argument::invariant_positions(index, function);
         let emitted: Vec<(usize, &Param)> =
             candidates.into_iter().filter(|(position, _)| !invariant.contains(position)).collect();
+        if emitted.is_empty() {
+            continue;
+        }
+        let display = callable_name(index, &function.key);
         let emitted_positions: BTreeSet<usize> = emitted.iter().map(|&(position, _)| position).collect();
         let first_remaining_question = function
             .params
@@ -64,7 +72,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if param.question.is_some() && first_remaining_question.is_some_and(|first| position > first) {
                 continue;
             }
-            let mut finding = param_finding(index, function, param, position, calls);
+            let mut finding = param_finding(index, function, &display, scope, param, position, calls);
             if param.question.is_some() {
                 if earlier_question_unfixable {
                     finding.autofix.clear();
@@ -78,8 +86,15 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     findings
 }
 
-fn param_finding(index: &Index<'_>, function: &Function, param: &Param, position: usize, calls: &[&Call]) -> Finding {
-    let name = &function.key.name;
+fn param_finding(
+    index: &Index<'_>,
+    function: &Function,
+    display: &str,
+    scope: ContractScope<'_>,
+    param: &Param,
+    position: usize,
+    calls: &[&Call],
+) -> Finding {
     let label = ParamLabel::new(param, position);
     let checks: Vec<&Location> = param
         .key
@@ -89,21 +104,38 @@ fn param_finding(index: &Index<'_>, function: &Function, param: &Param, position
         .map(|reference| &reference.at)
         .collect();
     let (message, mut fix) = if param.question.is_some() {
-        (format!("{label} of `{name}` is optional, but every call passes it"), format!("make {label} required"))
+        (format!("{label} of `{display}` is optional, but every call passes it"), format!("make {label} required"))
     } else {
         (
-            format!("{label} of `{name}` admits `null` or `undefined`, but no call passes either"),
+            format!("{label} of `{display}` admits `null` or `undefined`, but no call passes either"),
             format!("remove `null` and `undefined` from the type of {label}"),
         )
     };
     let (noun, verb) = if calls.len() == 1 { ("call", "passes") } else { ("calls", "pass") };
+    let (scope_evidence, legit_if) = match scope {
+        ContractScope::FreeFunction => (
+            format!("`{display}` is not passed around as a value and is not reachable from an entry point"),
+            format!("callers outside the project leave it out; then export `{display}` from an entry point"),
+        ),
+        ContractScope::PrivateMethod(class) => (
+            format!("`{display}` is private to `{}` and is not passed around as a value", class.key.name),
+            "future callers inside the class are expected to leave it out or pass `null` or `undefined`".to_owned(),
+        ),
+        ContractScope::InternalMethod(class) => (
+            format!(
+                "`{display}` is not passed around as a value and `{}` is not reachable from an entry point",
+                class.key.name
+            ),
+            format!("callers outside the project leave it out; then export `{}` from an entry point", class.key.name),
+        ),
+    };
     let mut evidence = vec![
         format!(
             "{} {noun}, tests included, {verb} a value whose type rules out `null` and `undefined`: {}",
             calls.len(),
             list(calls.iter().map(|call| &call.at))
         ),
-        format!("`{name}` is not passed around as a value and is not reachable from an entry point"),
+        scope_evidence,
     ];
     if !checks.is_empty() {
         evidence.push(format!("these checks of {label} are then dead: {}", list(checks)));
@@ -125,12 +157,12 @@ fn param_finding(index: &Index<'_>, function: &Function, param: &Param, position
     }
     Finding {
         rule: &RULE,
-        key: label.finding_key(&function.key.file, name),
+        key: label.finding_key(&function.key.file, display),
         at: param.at.clone(),
         message,
         evidence,
         fix,
-        legit_if: format!("callers outside the project leave it out; then export `{name}` from an entry point"),
+        legit_if,
         autofix,
     }
 }
@@ -165,30 +197,34 @@ fn cleanups(index: &Index<'_>, param: &SymbolKey) -> Option<Vec<FixOp>> {
         .collect()
 }
 
-fn return_finding(function: &Function, returns: &Returns) -> Finding {
-    let name = &function.key.name;
+fn return_finding(function: &Function, display: &str, scope: ContractScope<'_>, returns: &Returns) -> Finding {
     let autofix = returns
         .non_nullish_type
         .iter()
-        .cloned()
-        .map(|replacement| FixOp::Replace(returns.at.clone(), replacement))
+        .map(|replacement| FixOp::Replace(replacement.at.clone(), replacement.text.clone()))
         .collect();
+    let scope_evidence = match scope {
+        ContractScope::FreeFunction => format!("`{display}` is not reachable from an entry point"),
+        ContractScope::PrivateMethod(class) => format!("`{display}` is private to `{}`", class.key.name),
+        ContractScope::InternalMethod(class) => format!("`{}` is not reachable from an entry point", class.key.name),
+    };
     Finding {
         rule: &RULE,
-        key: key(&function.key.file, format_args!("{name}:return")),
+        key: key(&function.key.file, format_args!("{display}:return")),
         at: returns.at.clone(),
         message: format!(
-            "`{name}` declares `{}`, but never returns `null` or `undefined`",
+            "`{display}` declares `{}`, but never returns `null` or `undefined`",
             snippet(&returns.declared, 40)
         ),
         evidence: vec![
             "every `return` gives a value whose type rules out `null` and `undefined`, and the end of the body is \
              unreachable"
                 .to_owned(),
-            format!("`{name}` is not reachable from an entry point"),
+            scope_evidence,
         ],
         fix: format!(
-            "remove `null` and `undefined` from the return type of `{name}`, and the checks callers make on its result"
+            "remove `null` and `undefined` from the return type of `{display}`, and the checks callers make on its \
+             result"
         ),
         legit_if: "a missing result is part of the contract and an implementation that returns one is planned"
             .to_owned(),

@@ -1,0 +1,2 @@
++ error[stringly-matched-error]: distinguishes errors from `flushChunk` by matching message text `"disk quota exceeded"` with `includes`
++ error[stringly-matched-error]: distinguishes errors from `writeChunk` by matching message text `"storage is full"` with `includes`

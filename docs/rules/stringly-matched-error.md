@@ -2,7 +2,7 @@
 
 **Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Precision:** 100% (7/7)
 
-Catches production `catch` / `.catch(...)` branches — and error-object helper functions called from them — that distinguish project-thrown or `new Promise` rejected errors by matching `err.message` text (`.includes`, `.startsWith`, `.endsWith`, `===`, plain `/regex/` or `/a|b/` alternations, including `const` needles and `const` thrown messages) when a reachable project `throw` / `reject` (up to 6 hops across files, including destructured `await import(...)` and bounded multi-implementer interfaces) produces matching text.
+Catches production `catch` / `.catch(...)` branches — and error-object helper functions called from them — that distinguish project-thrown or `new Promise` rejected errors (including custom `Error` constructors with a `message`/`msg` argument and 1-hop executor reject wrappers) by matching `err.message` text (`.includes`, `.startsWith`, `.endsWith`, `===`, `.match`, presence-compared `.indexOf`, plain `/regex/` or `/a|b/` alternations, `??`/`||` fallbacks, including `const` needles and `const` thrown messages) when a reachable project `throw` / `reject` (up to 6 hops across files, including destructured `await import(...)` and bounded multi-implementer interfaces) produces matching text.
 
 ```text
 warning[stringly-matched-error]: distinguishes errors from `openSession` by matching message text `"rate limited"` with `includes`

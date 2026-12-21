@@ -2,7 +2,7 @@
 
 **Profile:** experimental · **Severity:** warning · **Category:** Tests · **Precision:** 83% (10/12)
 
-Catches unit tests that read the real clock (`Date.now()`, `process.hrtime()`) or sleep with `setTimeout` / `setInterval` (delay > 0) without fake timers.
+Catches unit tests that read the real clock (`Date.now()`, `process.hrtime()`) or sleep with `setTimeout` / `setInterval` or project wait helpers (`new Promise(r => setTimeout(r, ms))`, `timers/promises` `setTimeout`) with delay > 0 without fake timers.
 
 ```text
 warning[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setTimeout`

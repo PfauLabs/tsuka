@@ -1,7 +1,10 @@
 use tsrs_ast::{self as ast, Kind, Node, Symbol};
 use tsrs_core::P;
 
-use super::{Extractor, declared_in_libs, member_or_ident, owner_name};
+use super::{
+    Extractor, callee_function_or_method, declared_in_libs, implementation, is_async_fn, member_or_ident, owner_name,
+    peel_type_wrappers,
+};
 use crate::facts::BlockingCall;
 
 struct BlockingSpec {
@@ -33,6 +36,13 @@ const NODE_BLOCKING: &[BlockingSpec] = &[
     blocking!("fs", "rmdirSync", "fs/promises.rmdir"),
     blocking!("fs", "renameSync", "fs/promises.rename"),
     blocking!("fs", "unlinkSync", "fs/promises.unlink"),
+    blocking!("fs", "fsyncSync", "fs/promises.FileHandle.sync"),
+    blocking!("fs", "fdatasyncSync", "fs/promises.FileHandle.datasync"),
+    blocking!("fs", "openSync", "fs/promises.open"),
+    blocking!("fs", "readSync", "fs/promises.FileHandle.read"),
+    blocking!("fs", "writeSync", "fs/promises.FileHandle.write"),
+    blocking!("fs", "cpSync", "fs/promises.cp"),
+    blocking!("fs", "mkdtempSync", "fs/promises.mkdtemp"),
     // node:child_process
     blocking!("child_process", "execSync", "promisify(exec)"),
     blocking!("child_process", "execFileSync", "promisify(execFile)"),
@@ -83,6 +93,67 @@ impl Extractor<'_> {
             async_alt,
             at: self.loc(call),
         });
+    }
+
+    /// Whether an inline arrow or function expression is passed directly as the callback argument of
+    /// lib `http`/`https`/`http2.createServer` or lib `setInterval`.
+    pub(super) fn is_event_loop_callback_arg(&mut self, node: P<Node>) -> bool {
+        let mut child = node;
+        while let Some(parent) = child.parent() {
+            if matches!(parent.kind(), Kind::ParenthesizedExpression | Kind::AsExpression | Kind::SatisfiesExpression) {
+                child = parent;
+            } else {
+                return parent.kind() == Kind::CallExpression && self.event_loop_callback_arg(parent) == Some(child);
+            }
+        }
+        false
+    }
+
+    /// Records named synchronous functions or methods passed as callbacks to lib `http`/`https`/`http2.createServer`
+    /// or lib `setInterval` so `blocking-in-async` checks them as event-loop roots.
+    pub(super) fn event_loop_registration(&mut self, call: P<Node>) {
+        let Some(callback) = self.event_loop_callback_arg(call) else {
+            return;
+        };
+        let Some(inner) = peel_type_wrappers(callback) else {
+            return;
+        };
+        let Some(target) = member_or_ident(inner).filter(|name| name.kind() == Kind::Identifier) else {
+            return;
+        };
+        let Some(symbol) = self.resolve(target) else {
+            return;
+        };
+        let Some((resolved, key)) = self.resolve_callable_or_method(symbol) else {
+            return;
+        };
+        if implementation(resolved).and_then(callee_function_or_method).is_some_and(is_async_fn) {
+            return;
+        }
+        self.facts.event_loop_roots.push(key);
+    }
+
+    fn event_loop_callback_arg(&mut self, call: P<Node>) -> Option<P<Node>> {
+        let target = call.expression().and_then(member_or_ident).filter(|name| name.kind() == Kind::Identifier)?;
+        if !self.has_aliased_import && !matches!(target.text(), "createServer" | "setInterval") {
+            return None;
+        }
+        let symbol = self.resolve(target).filter(|&symbol| declared_in_libs(symbol))?;
+        match symbol.name() {
+            "setInterval" => call.arguments().first().copied(),
+            "createServer"
+                if declared_in_module(symbol, "http")
+                    || declared_in_module(symbol, "https")
+                    || declared_in_module(symbol, "http2") =>
+            {
+                match call.arguments() {
+                    [listener] => Some(*listener),
+                    [_, listener, ..] => Some(*listener),
+                    [] => None,
+                }
+            }
+            _ => None,
+        }
     }
 }
 

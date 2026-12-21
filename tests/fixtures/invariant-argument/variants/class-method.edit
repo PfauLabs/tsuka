@@ -1,0 +1,60 @@
+Private class methods with invariant arguments are reported, while base and overridden methods stay silent.
+
+--- src/worker.ts
++++
+export class Worker {
+  run(a: string, b: string): string {
+    return `${this.step(a, 0)}:${this.step(b, 0)}`;
+  }
+
+  private step(name: string, retries: number): string {
+    return `${name}:${retries}`;
+  }
+}
+
+export class BaseRunner {
+  execute(name: string, retries: number): string {
+    return `${name}:${retries}`;
+  }
+}
+
+export class SubRunner extends BaseRunner {
+  override execute(name: string, retries: number): string {
+    return `${name}:${retries}:sub`;
+  }
+}
+
+--- src/page.ts
+import { draw, fetchUser, format, run, Mode, RETRIES } from "./api.js";
+
+export function page(n: number): string {
+  fetchUser("a", 3, undefined);
+  fetchUser("b", 3);
+  run("x", Mode.Fast, RETRIES);
+  run("y", Mode.Fast, RETRIES);
+  return format(n, "s") + format(n + 1, "m") + draw("box") + draw("circle");
+}
++++
+import { draw, fetchUser, format, run, Mode, RETRIES } from "./api.js";
+import { BaseRunner, SubRunner, Worker } from "./worker.js";
+
+export function page(n: number): string {
+  fetchUser("a", 3, undefined);
+  fetchUser("b", 3);
+  run("x", Mode.Fast, RETRIES);
+  run("y", Mode.Fast, RETRIES);
+  const worker = new Worker();
+  const base = new BaseRunner();
+  const sub = new SubRunner();
+  return (
+    format(n, "s")
+    + format(n + 1, "m")
+    + draw("box")
+    + draw("circle")
+    + worker.run("a", "b")
+    + base.execute("a", 0)
+    + base.execute("b", 0)
+    + sub.execute("a", 0)
+    + sub.execute("b", 0)
+  );
+}

@@ -12,6 +12,13 @@ error[field-leak]: `handlers` is changed from other modules
    = fix: make the changes through functions that `src/config.ts` exports, or pass the object to the code that changes it
    = legit if: it is a registry that other modules fill in once, at startup
 
+error[write-only-state]: `handlers` is written but never read
+  --> src/config.ts:3:14
+   = evidence: written at src/main.ts:15:1
+   = evidence: no code, tests included, reads it by name or reads the whole object; `handlers` is not reachable from an entry point
+   = fix: remove `handlers` and the assignments to it
+   = legit if: code outside the project reads it, then export `handlers` from an entry point; or a serializer or framework reads it without naming it
+
 error[field-leak]: `Queue.items` is changed from outside `Queue`
   --> src/queue.ts:2:3
    = evidence: changed at src/main.ts:5:9

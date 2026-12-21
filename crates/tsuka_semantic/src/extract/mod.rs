@@ -18,7 +18,9 @@ use tsrs_ast::{self as ast, FunctionFlags, Kind, Node, NodeFlags, SourceFile, Sy
 use tsrs_checker::{Checker, Type};
 use tsrs_core::P;
 
-use crate::facts::{AsyncCallable, FileFacts, FileKind, ImportBinding, Location, SymbolKey, TypeName};
+use crate::facts::{
+    AsyncCallable, AsyncCallableKind, FileFacts, FileKind, ImportBinding, Location, SymbolKey, TypeName,
+};
 use crate::{is_own_source, line_and_column, relative};
 
 /// Lib keyed-collection constructors whose empty `new C()` is pure and constant.
@@ -76,8 +78,8 @@ pub(crate) fn file_facts(
     } else {
         directives::directives(&path, file)
     };
-    // Only the blocking-call and clock checks of production and test files use it.
-    let has_aliased_import = matches!(kind, FileKind::Production | FileKind::Test) && has_aliased_import(checker, file);
+    // Only the blocking-call and clock/wait-helper checks of non-generated files use it.
+    let has_aliased_import = kind != FileKind::Generated && has_aliased_import(checker, file);
     let mut extractor = Extractor {
         root,
         file,
@@ -302,22 +304,33 @@ impl Extractor<'_> {
         let mut entered_async: Option<bool> = None;
         let mut entered_anon_async: Option<Option<(SymbolKey, Location)>> = None;
         match node.kind() {
-            Kind::FunctionDeclaration if prod && node.body().is_some() => {
-                entered = self.function(node, node);
-                entered_async = Some(is_async_fn(node));
-                entered_anon_async = Some(None);
-                if let Some((ref key, _)) = entered {
-                    self.scan_param_error_checks(node, key);
+            Kind::FunctionDeclaration if node.body().is_some() => {
+                if self.facts.kind != FileKind::Generated {
+                    self.wait_helper(node, node);
                 }
-            }
-            Kind::VariableDeclaration if prod => {
-                self.config_zod_schema(node);
-                if let Some(function) = callee_function(node) {
-                    entered = self.function(node, function);
-                    entered_async = Some(is_async_fn(function));
+                if prod {
+                    entered = self.function(node, node);
+                    entered_async = Some(is_async_fn(node));
                     entered_anon_async = Some(None);
                     if let Some((ref key, _)) = entered {
-                        self.scan_param_error_checks(function, key);
+                        self.scan_param_error_checks(node, key);
+                    }
+                }
+            }
+            Kind::VariableDeclaration => {
+                let callee_fn = (self.facts.kind != FileKind::Generated).then(|| callee_function(node)).flatten();
+                if let Some(function) = callee_fn {
+                    self.wait_helper(node, function);
+                }
+                if prod {
+                    self.config_zod_schema(node);
+                    if let Some(function) = callee_fn {
+                        entered = self.function(node, function);
+                        entered_async = Some(is_async_fn(function));
+                        entered_anon_async = Some(None);
+                        if let Some((ref key, _)) = entered {
+                            self.scan_param_error_checks(function, key);
+                        }
                     }
                 }
             }
@@ -332,6 +345,16 @@ impl Extractor<'_> {
                             entered_anon_async = Some(Some((key, at)));
                             entered_async = Some(true);
                         }
+                    } else if self.is_event_loop_callback_arg(node) {
+                        let (key, at) = self.anon_async_key(node);
+                        self.facts.async_callables.push(AsyncCallable {
+                            key: key.clone(),
+                            at: at.clone(),
+                            kind: AsyncCallableKind::EventLoopCallback,
+                            is_startup_name: false,
+                        });
+                        entered_anon_async = Some(Some((key, at)));
+                        entered_async = Some(true);
                     } else if self.in_async && !preserves_async_context(node) {
                         entered_async = Some(false);
                         entered_anon_async = Some(None);
@@ -352,6 +375,7 @@ impl Extractor<'_> {
                 self.untyped_require(node);
                 if prod {
                     self.blocking_call(node);
+                    self.event_loop_registration(node);
                     self.config_load_call(node);
                     self.promise_reject_call(node);
                     self.dot_catch_call(node);
@@ -550,7 +574,12 @@ impl Extractor<'_> {
     pub(super) fn record_async_callable(&mut self, key: &SymbolKey, at: &Location) {
         let is_startup_name =
             ["main", "bootstrap", "init", "start", "run"].iter().any(|name| key.name.eq_ignore_ascii_case(name));
-        self.facts.async_callables.push(AsyncCallable { key: key.clone(), at: at.clone(), is_startup_name });
+        self.facts.async_callables.push(AsyncCallable {
+            key: key.clone(),
+            at: at.clone(),
+            kind: AsyncCallableKind::Async,
+            is_startup_name,
+        });
     }
 
     /// Named `import { ... }` bindings resolving to project declarations, for cleaning up imports of deleted types,

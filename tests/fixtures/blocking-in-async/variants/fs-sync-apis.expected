@@ -1,0 +1,1 @@
++ error[blocking-in-async]: async `writeAtomic` calls blocking API directly: `fs.fsyncSync`, `fs.mkdtempSync`, `fs.openSync`

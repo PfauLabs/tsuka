@@ -1,0 +1,26 @@
+Heavy synchronous `node:fs` APIs (`mkdtempSync`, `openSync`, `fsyncSync`) inside an `async` function are reported.
+
+--- src/node.d.ts
+declare module "node:fs" {
+  export function readFileSync(path: string, encoding: "utf8"): string;
+  export function existsSync(path: string): boolean;
++++
+declare module "node:fs" {
+  export function readFileSync(path: string, encoding: "utf8"): string;
+  export function existsSync(path: string): boolean;
+  export function mkdtempSync(prefix: string): string;
+  export function openSync(path: string, flags: string): number;
+  export function fsyncSync(fd: number): void;
+--- src/server.ts
+import { execSync } from "node:child_process";
+import { loadTemplate } from "./templates.js";
++++
+import { execSync } from "node:child_process";
+import { fsyncSync, mkdtempSync, openSync } from "node:fs";
+import { loadTemplate } from "./templates.js";
+
+export async function writeAtomic(prefix: string): Promise<void> {
+  const dir = mkdtempSync(prefix);
+  const fd = openSync(`${dir}/out.txt`, "w");
+  fsyncSync(fd);
+}

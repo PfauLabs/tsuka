@@ -1,0 +1,36 @@
+A project wait helper (`sleep`) called with a positive delay is reported, while `sleep(0)`, long `Promise.race` timeouts, and hang-guard `rejectAfter` helpers stay silent.
+
+--- src/sleep.ts
++++
+export const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+export const rejectAfter = (ms: number): Promise<never> =>
+  new Promise((_resolve, reject) => setTimeout(() => reject(new Error("timeout")), ms));
+
+export class Stream {
+  sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+}
+--- test/sleep-reported.test.ts
++++
+import { sleep } from "../src/sleep.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+
+it("sleeps for real time", async () => {
+  await sleep(50);
+});
+--- test/sleep-silenced.test.ts
++++
+import { Stream, rejectAfter, sleep } from "../src/sleep.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+
+it("allows zero delay, raced timeout, hang guard, and class method under test", async () => {
+  await sleep(0);
+  await Promise.race([Promise.resolve(), sleep(5_000)]);
+  await Promise.race([Promise.resolve(), rejectAfter(50)]);
+  await new Stream().sleep(50);
+});
