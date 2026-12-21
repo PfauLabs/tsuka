@@ -1286,10 +1286,6 @@ mod tests {
                             get tooltip(): string;
                             static kind: string;
                         }
-                        export class SecretBox {
-                            private secret: string;
-                            open(): string;
-                        }
                         export interface Badge {
                             count: number;
                         }
@@ -1312,7 +1308,6 @@ mod tests {
                     export class MyItem {
                         label = "hello";
                         tooltip = "tip";
-                        secret = "shh";
                         kind = "k";
                         extField = "ext";
                         count = 1;

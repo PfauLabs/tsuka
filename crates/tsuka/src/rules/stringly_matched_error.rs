@@ -96,7 +96,7 @@ fn add_interface_edges<'a>(index: &Index<'a>, call_graph: &mut BTreeMap<&'a Symb
         let Some(implementers) = index.implementers.get(&interface.key) else {
             continue;
         };
-        if implementers.is_empty() || implementers.len() > MAX_INTERFACE_IMPLEMENTERS {
+        if implementers.len() > MAX_INTERFACE_IMPLEMENTERS {
             continue;
         }
         for iface_member in &interface.members {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use tsuka_semantic::facts::{Class, Import, Location, RefKind, SymbolKey};
 
@@ -50,7 +50,7 @@ pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey,
         || index.in_test(&only.at)
         || index.is_public(abstraction)
         || index.extended_interfaces.contains(abstraction)
-        || has_multiple_concrete_subclasses(index, only)
+        || std::iter::once(only).chain(index.subclasses(&only.key)).filter(|class| !class.is_abstract).nth(1).is_some()
     {
         return false;
     }
@@ -60,29 +60,6 @@ pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey,
         .filter(|reference| matches!(reference.kind, RefKind::Implements | RefKind::Extends))
         .count()
         == 1
-}
-
-/// Walks `root` and its transitive `extends` subclasses, stopping once two concrete classes are found.
-fn has_multiple_concrete_subclasses(index: &Index<'_>, root: &Class) -> bool {
-    let mut seen: BTreeSet<&SymbolKey> = BTreeSet::from([&root.key]);
-    let mut stack = vec![root];
-    let mut concrete = 0usize;
-    while let Some(cur) = stack.pop() {
-        if !cur.is_abstract {
-            concrete += 1;
-            if concrete >= 2 {
-                return true;
-            }
-        }
-        if let Some(children) = index.implementers.get(&cur.key) {
-            for &sub in children {
-                if sub.extends.as_ref() == Some(&cur.key) && seen.insert(&sub.key) {
-                    stack.push(sub);
-                }
-            }
-        }
-    }
-    false
 }
 
 fn report(index: &Index<'_>, abstraction: &SymbolKey, at: &Location, class: &Class) -> Finding {

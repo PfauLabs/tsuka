@@ -15,22 +15,23 @@ impl Extractor<'_> {
         let key = self.decl_key(declaration)?;
         let at = self.name_loc(declaration);
         let is_pub = self.public.contains(&key);
-        let is_overloaded = (declaration.kind() == Kind::FunctionDeclaration
-            && declaration.symbol().is_some_and(|symbol| {
-                symbol.declarations().iter().any(|&d| d.kind() == Kind::FunctionDeclaration && d.body().is_none())
-            }))
+        let skip_contract = is_pub
+            || (declaration.kind() == Kind::FunctionDeclaration
+                && declaration.symbol().is_some_and(|symbol| {
+                    symbol.declarations().iter().any(|&d| d.kind() == Kind::FunctionDeclaration && d.body().is_none())
+                }))
             || (declaration.kind() == Kind::VariableDeclaration
                 && declaration.type_node().is_some_and(|type_node| {
                     let t = self.checker.get_type_from_type_node_exported(type_node);
                     self.checker.get_signatures_of_type_exported(t, SignatureKind::Call).len() > 1
                 }));
-        let params = if is_pub || is_overloaded {
+        let params = if skip_contract {
             Vec::new()
         } else {
             own_params(function).iter().map(|&param| self.param(param)).collect()
         };
         let forward = self.forward(declaration, function);
-        let returns = if is_pub || is_overloaded { None } else { self.returns(function) };
+        let returns = if skip_contract { None } else { self.returns(function) };
         self.body_shape(declaration, function);
         self.stub(declaration, function, stubs::StubOwner::Free);
         if is_async_fn(function) {

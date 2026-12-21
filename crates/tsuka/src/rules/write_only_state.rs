@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use tsuka_semantic::facts::{Class, Location, Member, MemberKind, Ref, RefKind, SymbolKey, Visibility};
 
 use super::{Check, STATE, key, list};
@@ -22,7 +20,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         if class.decorated || index.is_public(&class.key) || index.read_whole(&class.key) {
             continue;
         }
-        let subs = subclasses(index, &class.key);
+        let subs = index.subclasses(&class.key);
         if subs.iter().any(|sub| sub.decorated || index.is_public(&sub.key) || index.read_whole(&sub.key)) {
             continue;
         }
@@ -82,28 +80,6 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
     findings
-}
-
-/// Transitive project subclasses extending `root`, guarded against cycles.
-fn subclasses<'a>(index: &Index<'a>, root: &'a SymbolKey) -> Vec<&'a Class> {
-    if !index.implementers.contains_key(root) {
-        return Vec::new();
-    }
-    let mut seen = BTreeSet::from([root]);
-    let mut stack = vec![root];
-    let mut result = Vec::new();
-    while let Some(cur) = stack.pop() {
-        let Some(children) = index.implementers.get(cur) else {
-            continue;
-        };
-        for &sub in children {
-            if sub.extends.as_ref() == Some(cur) && seen.insert(&sub.key) {
-                result.push(sub);
-                stack.push(&sub.key);
-            }
-        }
-    }
-    result
 }
 
 /// Whether any subclass redeclares `field` (via `override`, normal field, or `declare`) and has a read on it.

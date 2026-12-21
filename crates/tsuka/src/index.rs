@@ -179,4 +179,26 @@ impl<'a> Index<'a> {
         })
         .take(32)
     }
+
+    /// Transitive project subclasses extending `root`, guarded against cycles.
+    pub(crate) fn subclasses(&self, root: &SymbolKey) -> Vec<&'a Class> {
+        let Some((&root_key, _)) = self.implementers.get_key_value(root) else {
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::from([root_key]);
+        let mut stack = vec![root_key];
+        let mut result = Vec::new();
+        while let Some(cur) = stack.pop() {
+            let Some(children) = self.implementers.get(cur) else {
+                continue;
+            };
+            for &sub in children {
+                if sub.extends.as_ref() == Some(cur) && seen.insert(&sub.key) {
+                    result.push(sub);
+                    stack.push(&sub.key);
+                }
+            }
+        }
+        result
+    }
 }

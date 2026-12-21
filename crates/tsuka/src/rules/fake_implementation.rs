@@ -1,4 +1,4 @@
-use tsuka_semantic::facts::{Stub, Visibility};
+use tsuka_semantic::facts::{Stub, SymbolKey, Visibility};
 
 use super::{Check, HOLLOW, key, list_names, snippet};
 use crate::index::Index;
@@ -124,9 +124,9 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if stub_comments.iter().chain(&class_comments).any(|(raw, lower)| is_on_purpose(raw, lower)) {
                 continue;
             }
-            if stub.owner.is_some()
+            if let Some(owner) = &stub.owner
                 && !stub_comments.iter().any(|(raw, lower)| has_todo_marker(raw, lower))
-                && (is_abstract_protected_hook(index, stub)
+                && (is_abstract_protected_hook(index, &owner.class, stub)
                     || stub_comments.iter().any(|(_, lower)| contains_any(lower, SUBCLASS_HOOK_PHRASES)))
             {
                 continue;
@@ -227,14 +227,11 @@ fn is_standin_name(name: &str) -> bool {
             .any(|word| starts_with_ignore_ascii_case(name, word))
 }
 
-fn is_abstract_protected_hook(index: &Index<'_>, stub: &Stub) -> bool {
+fn is_abstract_protected_hook(index: &Index<'_>, owner_class: &SymbolKey, stub: &Stub) -> bool {
     if stub.returns.is_some() {
         return false;
     }
-    let Some(owner) = &stub.owner else {
-        return false;
-    };
-    let Some(class) = index.classes.get(&owner.class) else {
+    let Some(class) = index.classes.get(owner_class) else {
         return false;
     };
     class.is_abstract
@@ -294,10 +291,7 @@ fn has_todo_marker(raw: &str, lower: &str) -> bool {
 
 fn contains_unnegated_phrase(haystack: &str, phrase: &str) -> bool {
     phrase_matches(haystack, phrase).any(|(before, _)| {
-        let Some(before_space) = before.strip_suffix(' ') else {
-            return true;
-        };
-        let prefix = before_space.trim_end_matches(' ');
+        let prefix = before.trim_end_matches(' ');
         !NEGATION_WORDS.iter().any(|neg| {
             prefix.strip_suffix(neg).is_some_and(|head| head.as_bytes().last().is_none_or(|&b| !is_word_byte(b)))
         })

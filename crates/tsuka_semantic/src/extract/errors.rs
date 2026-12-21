@@ -188,10 +188,10 @@ impl Extractor<'_> {
     /// Extracts a static string message (exact literal or template/`+`/conditional chunks) from `node`,
     /// following one hop through a `const` variable initializer when `node` is an identifier.
     fn extract_message(&mut self, node: P<Node>) -> Option<ErrorMessage> {
-        if let Some(exact) = self.const_string_literal(node) {
+        let target = self.resolve_const_initializer(node).unwrap_or(node);
+        if let Some(exact) = string_literal(target) {
             return (!exact.is_empty()).then(|| ErrorMessage::Exact(exact.to_owned()));
         }
-        let target = self.resolve_const_initializer(node).unwrap_or(node);
         let mut parts = Vec::new();
         collect_static_chunks(target, &mut parts);
         (!parts.is_empty()).then_some(ErrorMessage::Parts(parts))

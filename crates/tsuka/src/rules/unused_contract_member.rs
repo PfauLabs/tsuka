@@ -78,26 +78,20 @@ fn transitive_sub_interfaces<'a>(
     sub_interfaces: &BTreeMap<&'a SymbolKey, Vec<&'a Interface>>,
     root: &'a SymbolKey,
 ) -> Vec<&'a Interface> {
-    let Some(direct) = sub_interfaces.get(root) else {
+    if !sub_interfaces.contains_key(root) {
         return Vec::new();
-    };
-    let mut seen = BTreeSet::from([root]);
-    let mut stack = Vec::new();
-    let mut result = Vec::new();
-    for &sub in direct {
-        if seen.insert(&sub.key) {
-            result.push(sub);
-            stack.push(sub);
-        }
     }
+    let mut seen = BTreeSet::from([root]);
+    let mut stack = vec![root];
+    let mut result = Vec::new();
     while let Some(cur) = stack.pop() {
-        let Some(children) = sub_interfaces.get(&cur.key) else {
+        let Some(children) = sub_interfaces.get(cur) else {
             continue;
         };
         for &sub in children {
             if seen.insert(&sub.key) {
                 result.push(sub);
-                stack.push(sub);
+                stack.push(&sub.key);
             }
         }
     }

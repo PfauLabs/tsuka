@@ -262,7 +262,7 @@ impl Extractor<'_> {
     /// Whether an interface `readonly` property is typed strictly as `undefined`, `never`, or `unique symbol`
     /// (a compile-time phantom brand with no meaningful runtime value).
     fn is_phantom_brand(&mut self, member: P<Node>) -> bool {
-        if member.kind() != Kind::PropertySignature || !ast::has_syntactic_modifier(member, ModifierFlags::Readonly) {
+        if !ast::has_syntactic_modifier(member, ModifierFlags::Readonly) {
             return false;
         }
         let Some(type_node) = member.type_node() else {
