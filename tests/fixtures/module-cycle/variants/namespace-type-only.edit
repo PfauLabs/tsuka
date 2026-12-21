@@ -1,0 +1,23 @@
+A namespace import used only in qualified type annotations does not create a runtime module cycle.
+
+--- src/a.ts
+export const PREFIX = "#";
++++
+export type Label = string;
+
+export namespace Nested {
+  export type Tag = string;
+}
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+import * as a from "./a.js";
+
+export function format(id: number): a.Label {
+  const tag: a.Nested.Tag = `#${id}`;
+  return tag;
+}

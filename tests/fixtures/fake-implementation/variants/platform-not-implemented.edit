@@ -1,0 +1,20 @@
+Platform-scoped "not implemented" is intentional, while "not implemented yet" is still flagged.
+
+--- src/billing.ts
+// TODO: call Stripe in a real implementation
+export function chargeCard(cardId: string, amount: number): { ok: boolean } {
+  return { ok: true };
+}
+
+export class BillingClient {
+  // Placeholder for now
+  refund(txId: string): Promise<boolean> {
++++
+// not implemented in the web
+export function chargeCard(cardId: string, amount: number): { ok: boolean } {
+  return { ok: true };
+}
+
+export class BillingClient {
+  // not implemented yet
+  refund(txId: string): Promise<boolean> {

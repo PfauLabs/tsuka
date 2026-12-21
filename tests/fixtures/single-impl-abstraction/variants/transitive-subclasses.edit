@@ -1,0 +1,77 @@
+An abstraction whose single direct implementer fans out into multiple concrete subclasses is not a single-implementation abstraction, while a degenerate chain with only one concrete subclass still is.
+
+--- src/users.ts
+export class MemoryUserRepository implements UserRepository {
+  private users = new Map<string, User>();
+
+  find(id: string): User | undefined {
+    return this.users.get(id);
+  }
+
+  save(user: User): void {
+    this.users.set(user.id, user);
+  }
+}
++++
+export abstract class BaseUserRepository implements UserRepository {
+  protected users = new Map<string, User>();
+
+  abstract find(id: string): User | undefined;
+
+  save(user: User): void {
+    this.users.set(user.id, user);
+  }
+}
+
+export class MemoryUserRepository extends BaseUserRepository {
+  find(id: string): User | undefined {
+    return this.users.get(id);
+  }
+}
+
+export class CachedUserRepository extends BaseUserRepository {
+  find(id: string): User | undefined {
+    return this.users.get(id);
+  }
+}
+
+export interface Logger {
+  log(message: string): void;
+}
+
+export class BaseLogger implements Logger {
+  log(message: string): void {
+    console.log(message);
+  }
+}
+
+export class PrefixedLogger extends BaseLogger {
+  override log(message: string): void {
+    super.log(`[app] ${message}`);
+  }
+}
+--- src/handlers.ts
+export abstract class Handler {
++++
+export interface Runner {
+  run(input: string): string;
+}
+
+export abstract class Handler implements Runner {
+--- src/main.ts
+import { MemoryUserRepository } from "./users.js";
+
+signup(new MemoryUserRepository(), "1", "Ada");
+console.log(new UpperHandler().run(" hi "));
++++
+import { BaseLogger, CachedUserRepository, type Logger, MemoryUserRepository, PrefixedLogger } from "./users.js";
+import type { Runner } from "./handlers.js";
+
+function emit(logger: Logger, runner: Runner): void {
+  logger.log(runner.run(" hi "));
+}
+
+signup(new MemoryUserRepository(), "1", "Ada");
+signup(new CachedUserRepository(), "2", "Grace");
+emit(new BaseLogger(), new UpperHandler());
+emit(new PrefixedLogger(), new UpperHandler());

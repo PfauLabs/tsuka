@@ -286,10 +286,8 @@ fn overwide_contract_bisects_out_a_fix_that_breaks_type_checking() {
                  \x20 return user?.name ?? \"anon\";\n\
                  }\n\
                  \n\
-                 export function breaks(user: User | null): string {\n\
-                 \x20 const name = String(user);\n\
-                 \x20 user = null;\n\
-                 \x20 return name;\n\
+                 export function breaks(user: User): User | null {\n\
+                 \x20 return user;\n\
                  }\n",
             ),
             (
@@ -297,7 +295,9 @@ fn overwide_contract_bisects_out_a_fix_that_breaks_type_checking() {
                 "import { good, breaks, type User } from \"./lib.js\";\n\
                  const ada: User = { name: \"Ada\" };\n\
                  const bob: User = { name: \"Bob\" };\n\
-                 console.log(good(ada), good(bob), breaks(ada), breaks(bob));\n",
+                 let chosen = breaks(ada);\n\
+                 chosen = null;\n\
+                 console.log(good(ada), good(bob), breaks(bob), chosen);\n",
             ),
         ],
     );
@@ -310,7 +310,7 @@ fn overwide_contract_bisects_out_a_fix_that_breaks_type_checking() {
 
     let lib = fs::read_to_string(dir.join("src/lib.ts")).unwrap();
     assert!(lib.contains("export function good(user: User): string {"));
-    assert!(lib.contains("export function breaks(user: User | null): string {"));
+    assert!(lib.contains("export function breaks(user: User): User | null {"));
     let summary = render(&fixed);
     assert!(summary.contains("tsuka: fixed 1 finding in 1 file"));
     assert!(summary.contains("the fix breaks type checking"));
@@ -547,6 +547,69 @@ fn pass_through_reexports_public_wrappers_and_inlines_same_file_wrappers() {
     let compute = fs::read_to_string(dir.join("src/compute.ts")).unwrap();
     assert!(!compute.contains("localWrap"));
     assert!(compute.contains("return compute(n) + 1;"));
+}
+
+#[test]
+fn pass_through_does_not_delete_exported_wrapper_with_zero_static_callers() {
+    let dir = scratch("pass-through-exported-zero-callers");
+    write_files(
+        &dir,
+        &[
+            ("tsconfig.json", TSCONFIG),
+            (
+                "src/worker.ts",
+                "function runImpl(input: string): string {\n\
+                 \x20 return input.trim();\n\
+                 }\n\
+                 \n\
+                 export function activate(input: string): string {\n\
+                 \x20 return runImpl(input);\n\
+                 }\n",
+            ),
+        ],
+    );
+
+    let options = Options { rules: BTreeSet::from(["pass-through"]), ..Options::default() };
+    let fixed = fix(&dir, &options, &allow_dirty()).unwrap();
+    assert!(fixed.applied.is_empty(), "applied: {:?}", fixed.applied);
+    assert!(fixed.broken.is_empty(), "broken: {:?}", fixed.broken);
+    assert_eq!(fixed.left.findings.len(), 1, "left: {:?}", fixed.left.findings);
+    assert_eq!(fixed.left.findings[0].key, "src/worker.ts#activate");
+
+    let worker = fs::read_to_string(dir.join("src/worker.ts")).unwrap();
+    assert!(worker.contains("export function activate(input: string): string {"));
+}
+
+#[test]
+fn overwide_contract_still_reports_function_merged_with_namespace() {
+    let dir = scratch("overwide-fn-namespace-merge");
+    write_files(
+        &dir,
+        &[
+            ("tsconfig.json", TSCONFIG),
+            (
+                "src/lib.ts",
+                "export function format(value: string | null): string {\n\
+                 \x20 return value ?? \"empty\";\n\
+                 }\n\
+                 export namespace format {\n\
+                 \x20 export type Label = string;\n\
+                 }\n",
+            ),
+            (
+                "src/main.ts",
+                "import { format } from \"./lib.js\";\n\
+                 const a: format.Label = format(\"a\");\n\
+                 const b: format.Label = format(\"b\");\n\
+                 console.log(a, b);\n",
+            ),
+        ],
+    );
+
+    let options = Options { rules: BTreeSet::from(["overwide-contract"]), ..Options::default() };
+    let report = tsuka::check(&dir, &options).unwrap();
+    let keys: Vec<&str> = report.findings.iter().map(|finding| finding.key.as_str()).collect();
+    assert_eq!(keys, ["src/lib.ts#format(value)"]);
 }
 
 #[test]

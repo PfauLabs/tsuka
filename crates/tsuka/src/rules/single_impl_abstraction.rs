@@ -43,12 +43,14 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
 }
 
 /// Whether `only` is the sole implementation of a closed abstraction: a module-level production class, with no
-/// sub-interfaces extending `abstraction` and no other `implements`/`extends` references (such as test doubles).
+/// sub-interfaces extending `abstraction`, fewer than two concrete subclasses in `only`'s `extends` hierarchy, and
+/// no other `implements`/`extends` references (such as test doubles).
 pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey, only: &Class) -> bool {
     if !only.module_level
         || index.in_test(&only.at)
         || index.is_public(abstraction)
         || index.extended_interfaces.contains(abstraction)
+        || std::iter::once(only).chain(index.subclasses(&only.key)).filter(|class| !class.is_abstract).nth(1).is_some()
     {
         return false;
     }

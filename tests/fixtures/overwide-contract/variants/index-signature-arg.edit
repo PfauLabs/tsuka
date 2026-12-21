@@ -1,0 +1,9 @@
+A property read through an explicit index signature (`{ [key: string]: string }`) may be `undefined` when `noUncheckedIndexedAccess` is off.
+
+--- src/main.ts
+const bob: User = { id: "2", name: "Bob" };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+const bob: User = { id: "2", name: "Bob" };
+const groups: { [key: string]: string } = {};
+console.log(greet(ada, groups.foo), greet(bob, "?"), requireUser("1"));

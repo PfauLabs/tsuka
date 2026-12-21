@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use tsuka_semantic::facts::{ErrorCheckSource, ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError};
+use tsuka_semantic::facts::{
+    ErrorCheckSource, ErrorMessage, ErrorTextCheck, MemberKind, SymbolKey, TextMatchMethod, ThrownError,
+};
 
 use super::{Check, OVERWIDE, callable_key, callable_name, key, list, snippet};
 use crate::index::Index;
@@ -16,6 +18,7 @@ pub(super) const RULE: Rule = Rule {
 };
 
 const MAX_CALL_DEPTH: usize = 6;
+const MAX_INTERFACE_IMPLEMENTERS: usize = 8;
 
 #[derive(Default)]
 struct MergedCatchSources<'a> {
@@ -44,8 +47,8 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             entry.inline_throws.extend(helper_call.inline_throws.iter());
         }
     }
-    // Follow calls to sole-implementation interface methods to their implementing class method.
-    add_sole_interface_edges(index, &mut call_graph);
+    // Follow calls to interface methods with a bounded set of implementers to their implementing class methods.
+    add_interface_edges(index, &mut call_graph);
 
     let mut findings = Vec::new();
     for file in index.production_files() {
@@ -88,14 +91,27 @@ fn first_matching_finding(index: &Index<'_>, check: &ErrorTextCheck, candidates:
     None
 }
 
-fn add_sole_interface_edges<'a>(index: &Index<'a>, call_graph: &mut BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>) {
+fn add_interface_edges<'a>(index: &Index<'a>, call_graph: &mut BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>) {
     for interface in index.interfaces.values() {
-        let Some([only]) = index.implementers.get(&interface.key).map(Vec::as_slice) else {
+        let Some(implementers) = index.implementers.get(&interface.key) else {
             continue;
         };
+        if implementers.len() > MAX_INTERFACE_IMPLEMENTERS {
+            continue;
+        }
         for iface_member in &interface.members {
-            if let Some(impl_member) = only.members.iter().find(|m| m.key.name == iface_member.key.name) {
-                call_graph.entry(&iface_member.key).or_default().insert(&impl_member.key);
+            if iface_member.kind != MemberKind::Method {
+                continue;
+            }
+            for cls in implementers {
+                if let Some(impl_member) = index.ancestors(&cls.key).find_map(|ancestor| {
+                    ancestor
+                        .members
+                        .iter()
+                        .find(|m| m.kind == MemberKind::Method && !m.is_static && m.key.name == iface_member.key.name)
+                }) {
+                    call_graph.entry(&iface_member.key).or_default().insert(&impl_member.key);
+                }
             }
         }
     }

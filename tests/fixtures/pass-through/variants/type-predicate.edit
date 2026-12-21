@@ -1,0 +1,38 @@
+A wrapper with a different or added type predicate is not a pass-through, while a wrapper with an identical type predicate still is.
+
+--- src/repo.ts
+export interface User {
+  id: string;
+}
++++
+export interface User {
+  id: string;
+}
+
+export interface Admin extends User {
+  role: string;
+}
+
+export function isUser(x: unknown): x is User {
+  return typeof x === "object" && x !== null && "id" in x;
+}
+
+export function hasId(x: unknown): boolean {
+  return typeof x === "object" && x !== null && "id" in x;
+}
+--- src/service.ts
+import { findUser, Cache, type User } from "./repo.js";
++++
+import { findUser, Cache, hasId, isUser, type Admin, type User } from "./repo.js";
+
+export function isAdmin(x: unknown): x is Admin {
+  return isUser(x);
+}
+
+export function isUserFromBool(x: unknown): x is User {
+  return hasId(x);
+}
+
+export function isSameUser(val: unknown): val is User {
+  return isUser(val);
+}

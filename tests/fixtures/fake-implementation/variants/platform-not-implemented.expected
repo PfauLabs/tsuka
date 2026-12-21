@@ -1,0 +1,1 @@
+- error[fake-implementation]: `chargeCard` ignores `cardId`, `amount` and always returns `{ ok: true }`

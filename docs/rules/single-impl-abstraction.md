@@ -18,7 +18,7 @@ warning[single-impl-abstraction]: abstract class `Handler` has one subclass, `Up
 
 ## When it stays silent
 
-- Interfaces or abstract classes with two or more implementations (classes, object literals, test doubles, or mocking libraries), or extended by another interface.
+- Interfaces or abstract classes with two or more implementations (classes, transitive concrete subclasses, object literals, test doubles, or mocking libraries), or extended by another interface (including declaration-merged interfaces).
 - Dependency-inversion ports (where the implementation depends on the interface's consumer), decorated abstract classes, and classes declared locally inside a function body.
 - Entry-point exports, generated, vendored, and support files. See [`tests/fixtures/single-impl-abstraction/variants/`](../../tests/fixtures/single-impl-abstraction/variants/).
 

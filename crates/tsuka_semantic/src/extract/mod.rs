@@ -49,6 +49,8 @@ pub(crate) struct FileContext<'a> {
     pub(crate) public: &'a BTreeSet<SymbolKey>,
     /// The file is outside `tsconfig.json` and read only because it imports the project.
     pub(crate) outside: bool,
+    /// Whether `noUncheckedIndexedAccess` is enabled in the TypeScript compiler options.
+    pub(crate) no_unchecked_indexed_access: bool,
     /// The project file that a module specifier names from a containing file.
     pub(crate) own_module: &'a (dyn Fn(&str, &str) -> Option<P<SourceFile>> + Sync),
     /// Every file of the program being read.
@@ -61,7 +63,7 @@ pub(crate) fn file_facts(
     file: P<SourceFile>,
     cache: &mut CheckerCache,
 ) -> FileFacts {
-    let FileContext { root, public, outside, own_module, files } = *context;
+    let FileContext { root, public, outside, no_unchecked_indexed_access, own_module, files } = *context;
     let path = relative(root, file.file_name());
     let kind = match classify_path(&path, is_generated(file)) {
         // Code that `tsconfig.json` leaves out is evidence like a test: it varies arguments, but its own bodies,
@@ -90,11 +92,14 @@ pub(crate) fn file_facts(
         anon_async: None,
         in_async: false,
         has_aliased_import,
+        no_unchecked_indexed_access,
+        test_helper_edges: Vec::new(),
     };
     file.as_node().for_each_child(&mut |child| {
         extractor.visit(child);
         false
     });
+    extractor.propagate_fake_timer_helpers();
     extractor.facts
 }
 
@@ -168,6 +173,9 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
     let e2e = in_e2e_dir
         || file_name.contains(".e2e.")
         || file_name.contains("-e2e.")
+        || file_name.contains(".perf.")
+        || file_name.contains(".bench.")
+        || file_name.contains(".benchmark.")
         || ((in_test_dir || has_test_marker) && (file_name.starts_with("e2e.") || file_name.starts_with("e2e-")));
     let test_file = !e2e && has_test_marker;
     let support = in_support_dir
@@ -202,6 +210,10 @@ struct Extractor<'a> {
     anon_async: Option<(SymbolKey, Location)>,
     in_async: bool,
     has_aliased_import: bool,
+    no_unchecked_indexed_access: bool,
+    /// Direct intra-file `(caller, callee)` edges between named helpers in `Test`/`Support` files,
+    /// used to propagate `facts.fake_timer_helpers`.
+    test_helper_edges: Vec<(SymbolKey, SymbolKey)>,
 }
 
 impl Extractor<'_> {
@@ -345,8 +357,8 @@ impl Extractor<'_> {
                     self.dot_catch_call(node);
                     self.null_check(node);
                 }
-                if self.facts.kind == FileKind::Test {
-                    self.test_call(node);
+                if matches!(self.facts.kind, FileKind::Test | FileKind::Support) {
+                    self.test_or_support_call(node);
                 }
             }
             Kind::NewExpression => {
@@ -415,6 +427,9 @@ impl Extractor<'_> {
                 self.name_compare(node);
                 if prod {
                     self.null_check(node);
+                }
+                if matches!(self.facts.kind, FileKind::Test | FileKind::Support) {
+                    self.test_or_support_assignment(node);
                 }
                 self.assigned_out(node);
             }

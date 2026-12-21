@@ -1,0 +1,2 @@
+- error[blocking-in-async]: async `runDiagnostic` calls blocking API directly: `child_process.execSync`
+- error[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code

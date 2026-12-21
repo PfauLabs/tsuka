@@ -1,0 +1,63 @@
+Readonly phantom brand properties (`undefined`) are skipped, while normal unused readonly properties and nullable unions are still reported.
+
+--- src/plugins.ts
+export interface Plugin {
+  setup(): void;
+}
+
+export class Analytics implements Plugin {
+  setup() {}
+}
+
+export class Telemetry implements Plugin {
+  setup() {}
+}
++++
+export interface Plugin {
+  readonly _serviceBrand: undefined;
+}
+
+export class Analytics implements Plugin {
+  readonly _serviceBrand: undefined;
+  setup() {}
+}
+
+export class Telemetry implements Plugin {
+  readonly _serviceBrand: undefined;
+  setup() {}
+}
+--- src/store.ts
+export interface Store {
+  get(key: string): string | undefined;
+  set(key: string, value: string): void;
+  clear(): void;
+  size(): number;
+}
+
+export class MemoryStore implements Store {
+  private data = new Map<string, string>();
++++
+export interface Store {
+  readonly _serviceBrand: undefined;
+  readonly label: string;
+  readonly count: number | undefined;
+  get(key: string): string | undefined;
+  set(key: string, value: string): void;
+  clear(): void;
+  size(): number;
+}
+
+export class MemoryStore implements Store {
+  readonly _serviceBrand: undefined;
+  readonly label = "memory";
+  readonly count: number | undefined = 0;
+  private data = new Map<string, string>();
+--- src/store.ts
+export class NoStore implements Store {
+  get() {
++++
+export class NoStore implements Store {
+  readonly _serviceBrand: undefined;
+  readonly label = "none";
+  readonly count: number | undefined = undefined;
+  get() {

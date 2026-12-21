@@ -36,6 +36,8 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut direct_by_fn: BTreeMap<&SymbolKey, Vec<&BlockingCall>> = BTreeMap::new();
     let mut sync_by_fn: BTreeMap<&SymbolKey, Vec<&BlockingCall>> = BTreeMap::new();
     let mut sync_edges: BTreeMap<&SymbolKey, BTreeSet<&SymbolKey>> = BTreeMap::new();
+    let async_keys: BTreeSet<&SymbolKey> =
+        checked_files.iter().flat_map(|file| file.async_callables.iter().map(|callable| &callable.key)).collect();
 
     for &file in &checked_files {
         for call in &file.blocking_calls {
@@ -46,10 +48,12 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             }
         }
         for edge in &file.call_edges {
-            // Stop at async callees: an async callee is checked and reported on its own.
-            if !edge.to_async {
-                sync_edges.entry(&edge.from).or_default().insert(&edge.to);
+            // Stop at async callees (checked on their own) and skip calls from an async function made inside a
+            // deferred sync callback such as `process.on("exit", () => cleanup())`.
+            if edge.to_async || (async_keys.contains(&edge.from) && !edge.in_async) {
+                continue;
             }
+            sync_edges.entry(&edge.from).or_default().insert(&edge.to);
         }
     }
 
@@ -119,7 +123,7 @@ fn skip_file(index: &Index<'_>, file: &FileFacts) -> bool {
 
 fn is_script_or_config_path(path: &str) -> bool {
     let file_name = path.rsplit_once('/').map_or(path, |(_, name)| name);
-    if file_name.contains(".config.") {
+    if file_name.contains(".config.") || file_name.contains(".cli.") {
         return true;
     }
     let stem = file_name.split_once('.').map_or(file_name, |(stem, _)| stem);

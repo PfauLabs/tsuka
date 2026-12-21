@@ -205,6 +205,8 @@ fn extract_facts(
             root: &loaded.root,
             public,
             outside: loaded.outside,
+            no_unchecked_indexed_access: loaded.program.options().no_unchecked_indexed_access
+                == tsrs_core::Tristate::True,
             own_module: &own_module,
             files: &loaded.files,
         };
@@ -240,6 +242,7 @@ fn keep_project_evidence(facts: &mut facts::FileFacts, project: &BTreeSet<String
                     || class.implements.iter().any(|entry| in_project(&entry.target))
             })
             .collect(),
+        extended_interfaces: all.extended_interfaces.into_iter().filter(in_project).collect(),
         refs: all.refs.into_iter().filter(|reference| in_project(&reference.to)).collect(),
         calls: all.calls.into_iter().filter(|call| in_project(&call.callee)).collect(),
         whole_reads: all.whole_reads.into_iter().filter(in_project).collect(),
@@ -249,6 +252,7 @@ fn keep_project_evidence(facts: &mut facts::FileFacts, project: &BTreeSet<String
         untyped_reads: all.untyped_reads,
         name_compares: all.name_compares,
         fake_timers: all.fake_timers,
+        fake_timer_helpers: all.fake_timer_helpers,
         date_mocked: all.date_mocked,
         test_cases: all.test_cases,
         is_worker_thread: all.is_worker_thread,

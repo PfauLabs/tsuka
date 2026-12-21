@@ -1,0 +1,35 @@
+Overloaded function declarations and multi-signature typed function variables are skipped so their implementation is not narrowed out of sync with their overloads.
+
+--- src/users.ts
+export function greet(user: User | null, punctuation?: string): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${punctuation ?? "!"}`;
+}
++++
+export function greet(user: User, punctuation?: string): string;
+export function greet(user: User | null, punctuation?: string): string;
+export function greet(user: User | null, punctuation?: string): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${punctuation ?? "!"}`;
+}
+
+type FormatOverloaded = {
+  (value: string): string;
+  (value: string | null): string | null;
+};
+
+export const formatOverloaded: FormatOverloaded = (value: string | null): string | null => {
+  return value ? value.trim() : "empty";
+};
+--- src/main.ts
+import { greet, requireUser, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+import { formatOverloaded, greet, requireUser, type User } from "./users.js";
+
+const ada: User = { id: "1", name: "Ada" };
+const bob: User = { id: "2", name: "Bob" };
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"), formatOverloaded("a"), formatOverloaded("b"));

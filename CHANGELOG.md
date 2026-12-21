@@ -6,6 +6,20 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `overwide-contract` (and `invariant-argument`) now skip overloaded functions, treat property reads on explicit index signatures (`{ [key: string]: T }`, such as `RegExpExecArray["groups"]`) as potentially `undefined` when `noUncheckedIndexedAccess` is off, and skip parameters reassigned to a potentially nullish value inside the function body.
+- `pass-through` now compares TypeScript type predicates (`x is T`, `asserts x`) rather than only erased `boolean`/`void` return types, and `tsuka fix` no longer deletes `export`ed wrappers with zero static callers (such as dynamically loaded worker entry points).
+- `blocking-in-async` no longer leaks transitive call edges from deferred synchronous callbacks inside `async` functions (such as `process.on("exit", () => cleanup())`), and treats `*.cli.*` files as CLI entry scripts alongside `cli.*`.
+- `write-only-state` now recognizes structural reads through project-owned `.d.ts` interfaces and `declare class` declarations (without scanning external `lib.*.d.ts` or `node_modules/@types/*`), checks transitive subclass `override`/`declare` field redeclarations for reads, and withholds autofix on base fields overridden by a subclass.
+- `unused-contract-member` now follows transitive sub-interface member narrowing/redeclarations and transitive super-interfaces in `implements` checks, skips `readonly` type-level phantom brand properties (`undefined`, `never`, `unique symbol`), and deduplicates overloaded interface methods without emitting partial-overload deletions.
+- `module-cycle` now treats the namespace left-hand side of qualified type names (`Tasks.ITaskDefinition`) as type-only references instead of runtime edges.
+- `single-impl-abstraction` now classifies namespace-qualified `implements ns.Foo` as implementations, preserves `extends` edges from declaration-merged `const` + `interface` declarations, and stays silent when a sole base class has two or more transitive concrete subclasses.
+- `undistinguished-error` now descends into conditional expressions (`a ? b : c`) when checking whether a subclass constructor passes its own message text to `super(...)`.
+- `fake-implementation` no longer matches negated phrases like `"not implement this"`, treats `protected` empty hooks on `abstract` classes and subclass-override notes without `TODO`/`FIXME`/`XXX` as intentional, and recognizes platform-scoped `"not implemented in web/browser/..."` comments.
+- `time-in-test` now treats `*.perf.*` and `*.bench.*` files as support benchmarks, and tracks fake-timer wrapper helpers (such as `runWithFakedTimers` or `fakeTimersResource`) per caller instead of letting helper files silence unrelated tests.
+- `stringly-matched-error` now resolves `const` string messages at `throw` sites and follows interface methods across up to 8 implementers (including inherited methods).
+
 ## [0.4.3] - 2026-12-21
 
 ### Fixed

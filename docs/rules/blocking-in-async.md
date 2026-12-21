@@ -21,7 +21,7 @@ warning[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.re
 
 - Async equivalents (`fs/promises.*`, `spawn`, `Atomics.waitAsync`) and cheap metadata checks like `fs.existsSync`.
 - Synchronous functions never called from an `async` function, and project-defined `*Sync` functions not declared in `.d.ts` runtime libs.
-- CLI-only packages (`package.json` with `"bin"`, no `"exports"`, and no server or MCP framework dependency such as `@modelcontextprotocol/sdk`), `cli.*` files, `scripts/`/`bin/`/`cli/`/`*.config.*` paths, event listeners (`process.on("exit", ...)`), and `worker_threads` files.
+- CLI-only packages (`package.json` with `"bin"`, no `"exports"`, and no server or MCP framework dependency such as `@modelcontextprotocol/sdk`), `cli.*` / `*.cli.*` files, `scripts/`/`bin/`/`cli/`/`*.config.*` paths, event listeners (`process.on("exit", ...)`), and `worker_threads` files.
 - Generated, vendored, test, and support files. See [`tests/fixtures/blocking-in-async/variants/`](../../tests/fixtures/blocking-in-async/variants/).
 
 ## Suppressing

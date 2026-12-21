@@ -15,10 +15,23 @@ impl Extractor<'_> {
         let key = self.decl_key(declaration)?;
         let at = self.name_loc(declaration);
         let is_pub = self.public.contains(&key);
-        let params =
-            if is_pub { Vec::new() } else { own_params(function).iter().map(|&param| self.param(param)).collect() };
+        let skip_contract = is_pub
+            || (declaration.kind() == Kind::FunctionDeclaration
+                && declaration.symbol().is_some_and(|symbol| {
+                    symbol.declarations().iter().any(|&d| d.kind() == Kind::FunctionDeclaration && d.body().is_none())
+                }))
+            || (declaration.kind() == Kind::VariableDeclaration
+                && declaration.type_node().is_some_and(|type_node| {
+                    let t = self.checker.get_type_from_type_node_exported(type_node);
+                    self.checker.get_signatures_of_type_exported(t, SignatureKind::Call).len() > 1
+                }));
+        let params = if skip_contract {
+            Vec::new()
+        } else {
+            own_params(function).iter().map(|&param| self.param(param)).collect()
+        };
         let forward = self.forward(declaration, function);
-        let returns = if is_pub { None } else { self.returns(function) };
+        let returns = if skip_contract { None } else { self.returns(function) };
         self.body_shape(declaration, function);
         self.stub(declaration, function, stubs::StubOwner::Free);
         if is_async_fn(function) {
@@ -31,6 +44,10 @@ impl Extractor<'_> {
             decl_extent,
             key: key.clone(),
             deprecated: ast::is_deprecated_declaration(declaration),
+            exported: ast::has_syntactic_modifier(
+                single_var_statement(declaration).unwrap_or(declaration),
+                ModifierFlags::Export,
+            ),
             type_params,
             params,
             forward,
@@ -260,6 +277,23 @@ impl Extractor<'_> {
                 return false;
             }
         }
+        match (
+            checker.get_type_predicate_of_signature_exported(own),
+            checker.get_type_predicate_of_signature_exported(called),
+        ) {
+            (None, None) => {}
+            (Some(a), Some(b)) => {
+                if a.kind() != b.kind() || a.parameter_index() != b.parameter_index() {
+                    return false;
+                }
+                match (a.type_(), b.type_()) {
+                    (None, None) => {}
+                    (Some(ta), Some(tb)) if checker.is_type_identical_to(ta, tb) => {}
+                    _ => return false,
+                }
+            }
+            (Some(_), None) | (None, Some(_)) => return false,
+        }
         let a = checker.get_return_type_of_signature(own);
         let b = checker.get_return_type_of_signature(called);
         checker.is_type_identical_to(a, b)
@@ -281,10 +315,20 @@ impl Extractor<'_> {
                 let to_async =
                     implementation(resolved_sym).and_then(callee_function_or_method).is_some_and(is_async_fn);
                 if let Some((from, _)) = &self.enclosing {
-                    self.facts.call_edges.push(CallEdge { from: from.clone(), to: to.clone(), to_async });
+                    self.facts.call_edges.push(CallEdge {
+                        from: from.clone(),
+                        to: to.clone(),
+                        in_async: self.in_async,
+                        to_async,
+                    });
                 }
                 if !to_async && let Some((from, _)) = &self.anon_async {
-                    self.facts.call_edges.push(CallEdge { from: from.clone(), to, to_async: false });
+                    self.facts.call_edges.push(CallEdge {
+                        from: from.clone(),
+                        to,
+                        in_async: self.in_async,
+                        to_async: false,
+                    });
                 }
             }
         }

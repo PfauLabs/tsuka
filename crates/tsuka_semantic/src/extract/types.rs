@@ -1,4 +1,4 @@
-use tsrs_ast::{self as ast, Kind, Node, NodeFlags, Symbol, SymbolFlags};
+use tsrs_ast::{self as ast, CheckFlags, Kind, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
 use tsrs_checker::types::{ObjectFlags, SignatureKind, TypeFlags, TypeFormatFlags};
 use tsrs_core::P;
@@ -51,9 +51,15 @@ impl Extractor<'_> {
         }
         match expression.kind() {
             Kind::ElementAccessExpression => true,
-            // A name that resolves to no property is read through an index signature: `record.key`.
-            Kind::PropertyAccessExpression => {
-                expression.name().is_some_and(|name| self.checker.get_symbol_at_location_exported(name).is_none())
+            // A name that resolves to no property, or to a synthetic index-signature symbol, is read through an
+            // index signature (`record.key` / `groups.foo`), which may be `undefined` when `noUncheckedIndexedAccess`
+            // is off.
+            Kind::PropertyAccessExpression if !self.no_unchecked_indexed_access => {
+                expression.name().is_some_and(|name| {
+                    self.checker
+                        .get_symbol_at_location_exported(name)
+                        .is_none_or(|sym| sym.check_flags().contains(CheckFlags::IndexSymbol))
+                })
             }
             Kind::Identifier if depth < 2 => {
                 let Some(&declaration) = self
@@ -145,8 +151,21 @@ impl Extractor<'_> {
     }
 
     /// `x == null`, `x === undefined`, `typeof x === "undefined"`, `x ?? y`, `x?.y`, `x?.[y]` or `x?.()` on a
-    /// parameter.
+    /// parameter, plus assignments (`x = rhs` / `x &&= rhs`) that may store a nullish value back into a parameter.
     pub(super) fn null_check(&mut self, node: P<Node>) {
+        if node.kind() == Kind::BinaryExpression {
+            let data = node.as_binary_expression();
+            if matches!(data.operator_token.kind(), Kind::EqualsToken | Kind::AmpersandAmpersandEqualsToken) {
+                let lhs = ast::skip_parentheses(data.left);
+                if lhs.kind() == Kind::Identifier
+                    && let Some(param_key) = self.param_key(lhs)
+                    && self.may_be_nullish(data.right.get())
+                {
+                    self.facts.reassigned_nullish.insert(param_key);
+                }
+                return;
+            }
+        }
         let Some(checked) =
             null_checked(node).map(ast::skip_parentheses).filter(|checked| checked.kind() == Kind::Identifier)
         else {

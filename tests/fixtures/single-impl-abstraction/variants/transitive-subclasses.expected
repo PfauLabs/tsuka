@@ -1,0 +1,2 @@
+- error[single-impl-abstraction]: `UserRepository` has one implementation, `MemoryUserRepository`
++ error[single-impl-abstraction]: `Runner` has one implementation, `Handler`

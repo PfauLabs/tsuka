@@ -1,0 +1,3 @@
+- error[unused-contract-member]: no member of `Plugin` is used through `Plugin`
++ error[unused-contract-member]: `Store.count` is never used through `Store`
++ error[unused-contract-member]: `Store.label` is never used through `Store`

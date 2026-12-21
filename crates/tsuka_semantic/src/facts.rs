@@ -62,6 +62,8 @@ pub struct FileFacts {
     pub calls: Vec<Call>,
     pub classes: Vec<Class>,
     pub interfaces: Vec<Interface>,
+    /// Project interfaces extended by merged/ambient declarations not emitted into `interfaces`.
+    pub extended_interfaces: Vec<SymbolKey>,
     /// Exported module-level `let` and `var` variables.
     pub mutable_exports: Vec<Variable>,
     /// Exported module-level `const` objects, arrays and collections, which other modules can change.
@@ -89,6 +91,8 @@ pub struct FileFacts {
     pub clock_reads: Vec<ClockRead>,
     /// In a test file: a call of `useFakeTimers`.
     pub fake_timers: bool,
+    /// Functions in test/support files that install fake timers directly or via another helper in the same file.
+    pub fake_timer_helpers: BTreeSet<SymbolKey>,
     /// In a test file: a call of `spyOn(Date, "now")` or `setSystemTime`, mocking `Date.now` without fake timers.
     pub date_mocked: bool,
     /// In a test file: a call of `it` or `test`, so the file holds test cases rather than only setup.
@@ -96,6 +100,8 @@ pub struct FileFacts {
     pub directives: Vec<Directive>,
     /// Dead null-handling sites on parameters (`x?.y`, `x ?? fallback`, `x!`, `if (x == null) ...`, `x && y`, ...).
     pub null_cleanups: Vec<NullCleanup>,
+    /// Parameters reassigned to a potentially nullish value inside their function body.
+    pub reassigned_nullish: BTreeSet<SymbolKey>,
     /// Named `import { ... }` specifiers pointing to project declarations.
     pub import_bindings: Vec<ImportBinding>,
     /// File imports `parentPort` or `workerData` from `worker_threads` / `node:worker_threads`.
@@ -131,6 +137,8 @@ impl FileFacts {
 pub struct CallEdge {
     pub from: SymbolKey,
     pub to: SymbolKey,
+    /// True when the call site executes synchronously inside an `async` body (not deferred in a sync callback).
+    pub in_async: bool,
     /// True when `to` is declared `async`.
     pub to_async: bool,
 }
@@ -490,6 +498,8 @@ pub struct Class {
     pub dynamic_fields: bool,
     pub type_params: Vec<TypeParam>,
     pub members: Vec<Member>,
+    /// Non-private, non-static `declare` property redeclarations on the class (type-narrowing inherited fields).
+    pub ambient_fields: Vec<SymbolKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,6 +529,8 @@ pub struct Member {
     pub pure_initializer: bool,
     /// True when the member carries the `override` modifier.
     pub is_override: bool,
+    /// True for `readonly` interface properties typed strictly as `undefined`, `never`, or `unique symbol`.
+    pub is_phantom: bool,
     /// The type parameters of a method.
     pub type_params: Vec<TypeParam>,
 }
@@ -579,6 +591,8 @@ pub struct Function {
     pub decl_extent: Option<Location>,
     /// Marked `@deprecated` in JSDoc.
     pub deprecated: bool,
+    /// Carries an `export` modifier on its declaration or enclosing variable statement.
+    pub exported: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub forward: Option<Forward>,

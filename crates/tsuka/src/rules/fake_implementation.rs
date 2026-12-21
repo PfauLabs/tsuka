@@ -1,4 +1,4 @@
-use tsuka_semantic::facts::Stub;
+use tsuka_semantic::facts::{Stub, SymbolKey, Visibility};
 
 use super::{Check, HOLLOW, key, list_names, snippet};
 use crate::index::Index;
@@ -47,9 +47,6 @@ const STRONG_PLACEHOLDER_PHRASES: &[&str] = &[
     "not implemented",
     "not yet implemented",
     "to be implemented",
-    "implement this",
-    "implement me",
-    "implement later",
     "would normally",
     "would typically",
     "would usually",
@@ -62,6 +59,30 @@ const STRONG_PLACEHOLDER_PHRASES: &[&str] = &[
     "fake",
     "faked",
 ];
+
+const NEGATABLE_IMPLEMENT_PHRASES: &[&str] = &["implement this", "implement me", "implement later"];
+
+const NEGATION_WORDS: &[&str] = &["not", "never", "don't", "cannot", "can't"];
+
+const SUBCLASS_HOOK_PHRASES: &[&str] = &[
+    "by subclass",
+    "by subclasses",
+    "by a subclass",
+    "in subclass",
+    "in subclasses",
+    "in a subclass",
+    "by derived",
+    "in derived",
+    "subclasses can",
+    "subclasses may",
+    "subclasses should",
+    "subclasses must",
+];
+
+const PLATFORM_PREPOSITIONS: &[&str] = &[" in ", " on ", " for "];
+
+const PLATFORM_WORDS: &[&str] =
+    &["web", "browser", "electron", "node", "windows", "linux", "macos", "darwin", "desktop"];
 
 const SOFT_PLACEHOLDER_PHRASES: &[&str] = &["for now", "temporarily", "temporary"];
 
@@ -100,7 +121,14 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 .iter()
                 .map(|c| (c.as_str(), c.to_ascii_lowercase()))
                 .collect();
-            if stub_comments.iter().chain(&class_comments).any(|(_, lower)| is_on_purpose(lower)) {
+            if stub_comments.iter().chain(&class_comments).any(|(raw, lower)| is_on_purpose(raw, lower)) {
+                continue;
+            }
+            if let Some(owner) = &stub.owner
+                && !stub_comments.iter().any(|(raw, lower)| has_todo_marker(raw, lower))
+                && (is_abstract_protected_hook(index, &owner.class, stub)
+                    || stub_comments.iter().any(|(_, lower)| contains_any(lower, SUBCLASS_HOOK_PHRASES)))
+            {
                 continue;
             }
             // Destructured parameters have no name, so no `_` saying they are ignored on purpose.
@@ -199,16 +227,46 @@ fn is_standin_name(name: &str) -> bool {
             .any(|word| starts_with_ignore_ascii_case(name, word))
 }
 
+fn is_abstract_protected_hook(index: &Index<'_>, owner_class: &SymbolKey, stub: &Stub) -> bool {
+    if stub.returns.is_some() {
+        return false;
+    }
+    let Some(class) = index.classes.get(owner_class) else {
+        return false;
+    };
+    class.is_abstract
+        && class.members.iter().any(|member| member.key == stub.key && member.visibility == Visibility::Protected)
+}
+
 fn contains_any(haystack: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| contains_phrase(haystack, phrase))
 }
 
-fn is_on_purpose(lower: &str) -> bool {
-    contains_any(lower, ON_PURPOSE_PHRASES)
+fn is_on_purpose(raw: &str, lower: &str) -> bool {
+    contains_any(lower, ON_PURPOSE_PHRASES) || is_platform_not_implemented(raw, lower)
+}
+
+fn is_platform_not_implemented(raw: &str, lower: &str) -> bool {
+    if has_todo_marker(raw, lower) || contains_phrase(lower, "yet") {
+        return false;
+    }
+    phrase_matches(lower, "not implemented").any(|(_, rest)| {
+        let Some(after_prep) = PLATFORM_PREPOSITIONS.iter().find_map(|prep| rest.strip_prefix(prep)) else {
+            return false;
+        };
+        let after_article = after_prep.strip_prefix("the ").unwrap_or(after_prep);
+        PLATFORM_WORDS.iter().any(|word| {
+            after_article
+                .strip_prefix(word)
+                .is_some_and(|tail| tail.as_bytes().first().is_none_or(|&b| !is_word_byte(b)))
+        })
+    })
 }
 
 fn is_strong_placeholder(raw: &str, lower: &str) -> bool {
-    has_todo_marker(raw, lower) || contains_any(lower, STRONG_PLACEHOLDER_PHRASES)
+    has_todo_marker(raw, lower)
+        || contains_any(lower, STRONG_PLACEHOLDER_PHRASES)
+        || NEGATABLE_IMPLEMENT_PHRASES.iter().any(|phrase| contains_unnegated_phrase(lower, phrase))
 }
 
 fn is_placeholder(raw: &str, lower: &str) -> bool {
@@ -225,18 +283,34 @@ fn is_class_placeholder(raw: &str, lower: &str) -> bool {
 fn has_todo_marker(raw: &str, lower: &str) -> bool {
     contains_phrase(raw, "TODO")
         || contains_phrase(raw, "FIXME")
+        || contains_phrase(raw, "XXX")
         || contains_phrase(lower, "todo:")
         || contains_phrase(lower, "fixme:")
+        || contains_phrase(lower, "xxx:")
+}
+
+fn contains_unnegated_phrase(haystack: &str, phrase: &str) -> bool {
+    phrase_matches(haystack, phrase).any(|(before, _)| {
+        let prefix = before.trim_end_matches(' ');
+        !NEGATION_WORDS.iter().any(|neg| {
+            prefix.strip_suffix(neg).is_some_and(|head| head.as_bytes().last().is_none_or(|&b| !is_word_byte(b)))
+        })
+    })
+}
+
+fn phrase_matches<'a>(haystack: &'a str, phrase: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+    let skip_after = phrase.ends_with([' ', ':']);
+    haystack.match_indices(phrase).filter_map(move |(start, matched)| {
+        let (before, tail) = haystack.split_at_checked(start)?;
+        let after = tail.strip_prefix(matched)?;
+        let before_ok = before.as_bytes().last().is_none_or(|&b| !is_word_byte(b));
+        let after_ok = skip_after || after.as_bytes().first().is_none_or(|&b| !is_word_byte(b));
+        (before_ok && after_ok).then_some((before, after))
+    })
 }
 
 fn contains_phrase(haystack: &str, phrase: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let skip_after = phrase.ends_with([' ', ':']);
-    haystack.match_indices(phrase).any(|(start, _)| {
-        let before_ok = start.checked_sub(1).and_then(|i| bytes.get(i)).is_none_or(|&b| !is_word_byte(b));
-        let after_ok = skip_after || bytes.get(start + phrase.len()).is_none_or(|&b| !is_word_byte(b));
-        before_ok && after_ok
-    })
+    phrase_matches(haystack, phrase).next().is_some()
 }
 
 fn is_word_byte(b: u8) -> bool {
