@@ -2,7 +2,7 @@
 
 **Profile:** experimental · **Severity:** warning · **Category:** Async safety
 
-Catches `async` functions that call blocking Node.js or runtime APIs (`fs.readFileSync`, `fs.writeFileSync`, `child_process.execSync`, `crypto.pbkdf2Sync`, `zlib.*Sync`, `Atomics.wait`), directly or through synchronous helpers across files (up to 4 hops). Transitive findings are grouped on the blocking sync helper so one leaf does not spam every async caller.
+Catches `async` functions, methods, and callbacks (such as MCP tool or IPC handlers, plus Promise combinators and synchronous array callbacks inside `async` code) that call blocking Node.js or runtime APIs (`fs.readFileSync`, `fs.writeFileSync`, `child_process.execSync`, `crypto.pbkdf2Sync`, `zlib.*Sync`, `Atomics.wait`), directly or through synchronous helpers across files (up to 4 hops, including destructured `await import(...)`). Transitive findings are grouped on the blocking sync helper so one leaf does not spam every async caller.
 
 ```text
 warning[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code
@@ -21,7 +21,7 @@ warning[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.re
 
 - Async equivalents (`fs/promises.*`, `spawn`, `Atomics.waitAsync`) and cheap metadata checks like `fs.existsSync`.
 - Synchronous functions never called from an `async` function, and project-defined `*Sync` functions not declared in `.d.ts` runtime libs.
-- CLI-only packages (`package.json` with `"bin"` and no server framework dependency), `cli.*` files, `scripts/`/`bin/`/`cli/`/`*.config.*` paths, and `worker_threads` files.
+- CLI-only packages (`package.json` with `"bin"`, no `"exports"`, and no server or MCP framework dependency such as `@modelcontextprotocol/sdk`), `cli.*` files, `scripts/`/`bin/`/`cli/`/`*.config.*` paths, event listeners (`process.on("exit", ...)`), and `worker_threads` files.
 - Generated, vendored, test, and support files. See [`tests/fixtures/blocking-in-async/variants/`](../../tests/fixtures/blocking-in-async/variants/).
 
 ## Suppressing
