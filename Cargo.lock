@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "tsuka"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "tsuka_semantic"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde_json",
  "tsrs_ast",

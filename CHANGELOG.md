@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-21
+
 ### Fixed
 
 - `overwide-contract` (and `invariant-argument`) now skip overloaded functions, treat property reads on explicit index signatures (`{ [key: string]: T }`, such as `RegExpExecArray["groups"]`) as potentially `undefined` when `noUncheckedIndexedAccess` is off, and skip parameters reassigned to a potentially nullish value inside the function body.
@@ -210,7 +212,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.4.3...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/OneMoreLint/tsuka/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/OneMoreLint/tsuka/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/OneMoreLint/tsuka/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/OneMoreLint/tsuka/compare/v0.4.0...v0.4.1
