@@ -1,0 +1,2 @@
+- error[pass-through]: `loadUser` only passes its arguments on: loadUser → getUser → findUser
++ error[pass-through]: `getUser` only passes its arguments to `findUser`

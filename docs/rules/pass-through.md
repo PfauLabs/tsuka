@@ -22,7 +22,7 @@ error[pass-through]: `loadUser` only passes its arguments on: loadUser → getUs
 
 ## When it stays silent
 
-- Wrappers that do extra work, change an argument, add a default, narrow a parameter type, or specialize a generic (`useAppDispatch = () => useDispatch<AppDispatch>()`).
+- Wrappers that do extra work, change an argument, add a differing default, narrow or alter the signature (including via a `const fn: T = ...` type annotation), forward to a mutable `let`/`var` binding, or specialize a generic (`useAppDispatch = () => useDispatch<AppDispatch>()`).
 - Nested local closures (event listeners, React `useEffectEvent`), `@deprecated` aliases, `new` factories passed as callback values, mutual forwarding cycles, and `*ForTesting` seams called only in tests.
 - Chains stop at public intermediate boundaries instead of folding across them.
 - `@ts-nocheck`, generated, vendored, and support files. See [`tests/fixtures/pass-through/variants/`](../../tests/fixtures/pass-through/variants/).

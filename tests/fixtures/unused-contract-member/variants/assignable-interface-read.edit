@@ -1,0 +1,15 @@
+A named project interface that `Store` is assignable to suppresses `Store.size`.
+
+--- src/main.ts
+function remember(store: Store, key: string): string {
++++
+interface Sizable {
+  size(): number;
+}
+
+function measure(target: Sizable): number {
+  return target.size();
+}
+
+function remember(store: Store, key: string): string {
+  measure(store);

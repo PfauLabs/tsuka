@@ -1,0 +1,7 @@
+A local `const` timeout promise (`>= 1000` ms) raced in `Promise.race` stays silent.
+
+--- test/clock.test.ts
+  await new Promise((resolve) => setTimeout(resolve, 20));
++++
+  const timeout = new Promise((resolve) => setTimeout(resolve, 5_000));
+  await Promise.race([Promise.resolve(), timeout]);

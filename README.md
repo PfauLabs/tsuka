@@ -165,9 +165,9 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
   </picture>
 </p>
 
-- **Published packages stay safe.** Reads `package.json` (`exports`, `main`, `module`, `types`, including monorepo workspace packages) and types reachable from exported surfaces so library APIs never get closed-world findings, while CLI-only `bin` apps are checked in full.
-- **Tests and callers outside `tsconfig.json` count.** Tests count as real call-site variation; files below the project root outside `tsconfig.json` that import project files are read as evidence and type-checked by `tsuka fix` (never reported or edited); modules loaded via untyped `require()`, `@generated`, `@ts-nocheck`, stories, and mocks are handled honestly.
-- **Deterministic &amp; verified autofix.** Runs on ordered `BTreeMap`/`BTreeSet` structures for byte-identical output across threads, accounts for unchecked index access when `noUncheckedIndexedAccess` is off, and verifies every `tsuka fix` batch in memory with `tsrs` (bisecting out any breaking edit and refusing dirty/untracked files without `--allow-dirty`).
+- **Published packages stay safe.** Reads `package.json` (`exports` including prefix wildcards, `main`, `module`, `types`, monorepo workspaces, and enclosing manifests for sub-project `tsconfig.json`s) plus types reachable from exported surfaces so library APIs never get closed-world findings; CLI-only `bin` apps (without `exports` or server/MCP deps) are handled accordingly.
+- **Tests and callers outside `tsconfig.json` count.** Tests count as real call-site variation (`*.test-d.*` type tests and `e2e.*` suites are classified accurately); files below the project root outside `tsconfig.json` that import project files are read as evidence and type-checked by `tsuka fix` (never reported or edited); modules loaded via untyped `require()`, `@generated`, `@ts-nocheck`, stories, and mocks are handled honestly.
+- **Deterministic &amp; verified autofix.** Runs on ordered `BTreeMap`/`BTreeSet` structures for byte-identical output across threads, respects TS1016 parameter ordering and unchecked index access when `noUncheckedIndexedAccess` is off, and verifies every `tsuka fix` batch in memory with `tsrs` (bisecting out any breaking edit and refusing dirty/untracked files without `--allow-dirty`).
 
 ## What it catches
 
@@ -175,7 +175,7 @@ All **17 rules** run by default (`slop` as errors, `architecture` and `experimen
 
 - **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
 - **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
-- **Errors, async &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async`), [`time-in-test`](docs/rules/time-in-test.md).
+- **Errors, async &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or callbacks), [`time-in-test`](docs/rules/time-in-test.md).
 - **Module &amp; type architecture** — [`field-leak`](docs/rules/field-leak.md), [`module-cycle`](docs/rules/module-cycle.md), [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md).
 
 <details>

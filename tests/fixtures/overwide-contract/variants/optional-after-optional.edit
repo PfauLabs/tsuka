@@ -1,0 +1,10 @@
+An optional parameter after another optional parameter that stays optional cannot be made required (TS1016).
+
+--- src/users.ts
+export function greet(user: User | null, punctuation?: string): string {
++++
+export function greet(user?: User, punctuation?: string): string {
+--- src/main.ts
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+console.log(greet(undefined, "!"), greet(bob, "?"), requireUser("1"));

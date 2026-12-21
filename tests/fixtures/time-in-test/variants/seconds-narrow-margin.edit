@@ -1,0 +1,10 @@
+`Date.now() / 1000` with a narrow offset (`< 10` s) still fires `time-in-test`.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const tightSec = Date.now() / 1000 + 2;
+  if (stamp() < tightSec) throw new Error("too tight");

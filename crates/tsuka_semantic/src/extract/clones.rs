@@ -1,9 +1,9 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, Symbol, SymbolFlags};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_core::P;
 
-use super::{Extractor, source_text};
+use super::{Extractor, literal, source_text};
 use crate::facts::BodyShape;
 
 /// Symbols that a function body declares and that renaming leaves the same.
@@ -13,6 +13,8 @@ const LOCALS: SymbolFlags = SymbolFlags::Variable.union(SymbolFlags::Function).u
 const MIN_BODY_SIZE: u32 = 40;
 /// Class and object-literal methods have slightly more boilerplate than standalone functions.
 const MIN_METHOD_BODY_SIZE: u32 = 45;
+/// Recursion limit when checking and hashing compile-time primitive constant initializers.
+const MAX_CONST_DEPTH: u32 = 16;
 
 impl Extractor<'_> {
     /// Hashes a function's parameters and body. An expression body counts as a block that returns it, so an arrow
@@ -79,6 +81,10 @@ impl Extractor<'_> {
     }
 
     fn hash(&mut self, shape: &mut Shape, node: P<Node>) {
+        if let Some(only) = unwrap_control_flow_block(node) {
+            self.hash(shape, only);
+            return;
+        }
         node.kind().hash(&mut shape.hasher);
         match node.kind() {
             Kind::Identifier | Kind::PrivateIdentifier => self.hash_name(shape, node),
@@ -126,14 +132,122 @@ impl Extractor<'_> {
                 index.hash(&mut shape.hasher);
                 return;
             }
-            if !declared_inside && let Some(key) = self.decl_key(declaration) {
-                1u8.hash(&mut shape.hasher);
-                key.hash(&mut shape.hasher);
-                return;
+            if !declared_inside {
+                if let Some(hash) = primitive_const_hash(declaration) {
+                    (3u8, hash).hash(&mut shape.hasher);
+                    return;
+                }
+                if let Some(key) = self.decl_key(declaration) {
+                    1u8.hash(&mut shape.hasher);
+                    key.hash(&mut shape.hasher);
+                    return;
+                }
             }
         }
         2u8.hash(&mut shape.hasher);
         name.text().hash(&mut shape.hasher);
+    }
+}
+
+fn unwrap_control_flow_block(node: P<Node>) -> Option<P<Node>> {
+    if node.kind() != Kind::Block {
+        return None;
+    }
+    let parent = node.parent()?;
+    if !matches!(
+        parent.kind(),
+        Kind::IfStatement
+            | Kind::ForStatement
+            | Kind::ForInStatement
+            | Kind::ForOfStatement
+            | Kind::WhileStatement
+            | Kind::DoStatement
+    ) {
+        return None;
+    }
+    let &[only] = node.statements() else {
+        return None;
+    };
+    (!is_lexical_declaration(only)).then_some(only)
+}
+
+fn is_lexical_declaration(statement: P<Node>) -> bool {
+    match statement.kind() {
+        Kind::ClassDeclaration | Kind::FunctionDeclaration => true,
+        Kind::VariableStatement => {
+            let list = statement.as_variable_statement().declaration_list.get();
+            list.flags().intersects(NodeFlags::Let | NodeFlags::Constant)
+        }
+        _ => false,
+    }
+}
+
+fn primitive_const_hash(declaration: P<Node>) -> Option<u64> {
+    if declaration.kind() != Kind::VariableDeclaration
+        || !ast::get_combined_node_flags(declaration).contains(NodeFlags::Const)
+    {
+        return None;
+    }
+    let list = declaration.parent().filter(|parent| parent.kind() == Kind::VariableDeclarationList)?;
+    let stmt = list.parent().filter(|parent| parent.kind() == Kind::VariableStatement)?;
+    if !stmt.parent().is_some_and(|scope| scope.kind() == Kind::SourceFile) {
+        return None;
+    }
+    let init = declaration.initializer()?;
+    let mut hasher = DefaultHasher::new();
+    try_hash_primitive_const(&mut hasher, init, 0).then(|| hasher.finish())
+}
+
+fn is_const_type_reference(node: P<Node>) -> bool {
+    if node.kind() != Kind::TypeReference || !node.type_arguments().is_empty() {
+        return false;
+    }
+    let name = node.as_type_reference_node().type_name;
+    name.kind() == Kind::Identifier && name.text() == "const"
+}
+
+fn try_hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>, depth: u32) -> bool {
+    if depth > MAX_CONST_DEPTH {
+        return false;
+    }
+    let node = ast::skip_parentheses(node);
+    if let Some(lit) = literal(node) {
+        (0u8, lit).hash(hasher);
+        return true;
+    }
+    match node.kind() {
+        Kind::RegularExpressionLiteral => {
+            (1u8, source_text(node)).hash(hasher);
+            true
+        }
+        Kind::Identifier if node.text() == "undefined" => {
+            2u8.hash(hasher);
+            true
+        }
+        Kind::AsExpression => {
+            node.type_node().is_some_and(is_const_type_reference)
+                && node.expression().is_some_and(|expr| try_hash_primitive_const(hasher, expr, depth + 1))
+        }
+        Kind::PrefixUnaryExpression => {
+            let data = node.as_prefix_unary_expression();
+            if !matches!(data.operator, Kind::PlusToken | Kind::MinusToken | Kind::TildeToken | Kind::ExclamationToken)
+            {
+                return false;
+            }
+            (3u8, data.operator).hash(hasher);
+            try_hash_primitive_const(hasher, data.operand, depth + 1)
+        }
+        Kind::BinaryExpression => {
+            let data = node.as_binary_expression();
+            let op = data.operator_token.kind();
+            if ast::is_assignment_operator(op) || op == Kind::CommaToken {
+                return false;
+            }
+            (4u8, op).hash(hasher);
+            try_hash_primitive_const(hasher, data.left, depth + 1)
+                && try_hash_primitive_const(hasher, data.right.get(), depth + 1)
+        }
+        _ => false,
     }
 }
 

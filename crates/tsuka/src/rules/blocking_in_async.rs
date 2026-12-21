@@ -54,17 +54,27 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     }
 
     let mut findings = Vec::new();
+    let mut direct_by_key: BTreeMap<String, (&AsyncCallable, Vec<&BlockingCall>, bool)> = BTreeMap::new();
     let mut transitive_by_leaf: BTreeMap<&SymbolKey, LeafGroup<'_>> = BTreeMap::new();
 
     for &file in &checked_files {
         for callable in &file.async_callables {
             if let Some(direct) = direct_by_fn.get(&callable.key) {
-                findings.push(report_direct(index, callable, direct));
-                continue;
+                match direct_by_key.entry(callable_key(index, &callable.key)) {
+                    Entry::Vacant(slot) => {
+                        slot.insert((callable, direct.clone(), callable.is_startup_name));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let (_, calls, all_startup) = slot.get_mut();
+                        calls.extend(direct.iter().copied());
+                        *all_startup &= callable.is_startup_name;
+                    }
+                }
             }
-            if let Some((chain, calls)) = find_transitive(&callable.key, &sync_edges, &sync_by_fn)
-                && let Some(&leaf) = chain.last()
-            {
+            for (chain, calls) in find_transitive(&callable.key, &sync_edges, &sync_by_fn) {
+                let Some(&leaf) = chain.last() else {
+                    continue;
+                };
                 match transitive_by_leaf.entry(leaf) {
                     Entry::Vacant(slot) => {
                         slot.insert(LeafGroup {
@@ -85,6 +95,9 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 }
             }
         }
+    }
+    for (finding_key, (callable, calls, is_startup)) in direct_by_key {
+        findings.push(report_direct(index, finding_key, callable, &calls, is_startup));
     }
     for (leaf, group) in transitive_by_leaf {
         if let Some(&first) = group.calls.first() {
@@ -120,7 +133,8 @@ fn find_transitive<'a, 'b>(
     root: &'a SymbolKey,
     sync_edges: &BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>,
     sync_by_fn: &'b BTreeMap<&'a SymbolKey, Vec<&'a BlockingCall>>,
-) -> Option<(Vec<&'a SymbolKey>, &'b [&'a BlockingCall])> {
+) -> Vec<(Vec<&'a SymbolKey>, &'b [&'a BlockingCall])> {
+    let mut found = Vec::new();
     let mut parent: BTreeMap<&SymbolKey, &SymbolKey> = BTreeMap::new();
     let mut queue: VecDeque<(&SymbolKey, usize)> = VecDeque::new();
     if let Some(edges) = sync_edges.get(root) {
@@ -142,7 +156,7 @@ fn find_transitive<'a, 'b>(
                 cursor = prev;
             }
             path.reverse();
-            return Some((path, calls.as_slice()));
+            found.push((path, calls.as_slice()));
         }
         if depth >= MAX_CALL_DEPTH {
             continue;
@@ -158,7 +172,7 @@ fn find_transitive<'a, 'b>(
             }
         }
     }
-    None
+    found
 }
 
 const LEGIT_IF: &str =
@@ -181,17 +195,23 @@ fn format_calls(calls: &[&BlockingCall]) -> (String, String) {
     (list_names(names), alts)
 }
 
-fn report_direct(index: &Index<'_>, callable: &AsyncCallable, calls: &[&BlockingCall]) -> Finding {
+fn report_direct(
+    index: &Index<'_>,
+    finding_key: String,
+    callable: &AsyncCallable,
+    calls: &[&BlockingCall],
+    is_startup: bool,
+) -> Finding {
     let (names, alts) = format_calls(calls);
     let name = callable_name(index, &callable.key);
     let mut evidence: Vec<String> =
         calls.iter().take(3).map(|c| format!("{}: `{}` blocks the Node.js event loop", c.at, c.call)).collect();
-    if callable.is_startup_name {
+    if is_startup {
         evidence.push("startup function: acceptable if this runs once before serving requests".to_owned());
     }
     Finding {
         rule: &RULE,
-        key: callable_key(index, &callable.key),
+        key: finding_key,
         at: callable.at.clone(),
         message: format!("async `{name}` calls blocking API directly: {names}"),
         evidence,
@@ -224,5 +244,37 @@ fn report_transitive(index: &Index<'_>, leaf: &SymbolKey, first: &BlockingCall, 
         fix: format!("make `{name}` async and use the async equivalents ({alts})"),
         legit_if: LEGIT_IF.to_owned(),
         autofix: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn anon_async_callbacks_and_dynamic_imports_get_stable_deduplicated_keys() {
+        let node = r#"declare module "node:fs" { export function readFileSync(path: string): string; }"#;
+        let sub = r#"import { readFileSync } from "node:fs";
+export function loadSync(): string { return readFileSync("sub"); }
+"#;
+        let server = r#"import { readFileSync } from "node:fs";
+declare const server: { tool(name: string, fn: () => Promise<string>): void };
+server.tool("save", async () => readFileSync("save"));
+export const list = [
+  async () => readFileSync("one"),
+  async () => readFileSync("two"),
+];
+export async function runDynamic(): Promise<string> {
+  const { loadSync } = await import("./sub.js");
+  return loadSync();
+}
+"#;
+        let keys: Vec<String> = super::super::tests::keys(
+            "blocking-anon-keys",
+            &[super::RULE.name],
+            &[("node.d.ts", node), ("sub.ts", sub), ("server.ts", server)],
+        )
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect();
+        assert_eq!(keys, [r#"src/server.ts#tool("save")"#, "src/server.ts#<async callback>", "src/sub.ts#loadSync"]);
     }
 }

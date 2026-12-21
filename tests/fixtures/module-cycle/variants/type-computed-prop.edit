@@ -1,0 +1,26 @@
+Computed property names using a unique symbol in a type or interface are erased by TypeScript and do not create a runtime cycle.
+
+--- src/a.ts
+export const PREFIX = "#";
++++
+export const KEY: unique symbol = Symbol("key");
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+import { KEY } from "./a.js";
+import * as a from "./a.js";
+
+export interface Tagged {
+  [KEY]: string;
+  get [a.KEY](): number;
+}
+
+export type Wrapped = { [(KEY)]: number };
+
+export function format(id: number): string {
+  return `#${id}`;
+}

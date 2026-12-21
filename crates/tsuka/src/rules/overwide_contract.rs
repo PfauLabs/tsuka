@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use tsuka_semantic::facts::{
     Call, Function, Location, NullCleanup, NullCleanupKind, Param, RefKind, Returns, SymbolKey,
 };
@@ -47,10 +49,29 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             continue;
         }
         let invariant = invariant_argument::invariant_positions(index, function);
-        for (position, param) in candidates {
-            if !invariant.contains(&position) {
-                findings.push(param_finding(index, function, param, position, calls));
+        let emitted: Vec<(usize, &Param)> =
+            candidates.into_iter().filter(|(position, _)| !invariant.contains(position)).collect();
+        let emitted_positions: BTreeSet<usize> = emitted.iter().map(|&(position, _)| position).collect();
+        let first_remaining_question = function
+            .params
+            .iter()
+            .enumerate()
+            .take_while(|(_, param)| !param.rest)
+            .find_map(|(i, param)| (param.question.is_some() && !emitted_positions.contains(&i)).then_some(i));
+        let mut earlier_question_unfixable = false;
+        for (position, param) in emitted {
+            if param.question.is_some() && first_remaining_question.is_some_and(|first| position > first) {
+                continue;
             }
+            let mut finding = param_finding(index, function, param, position, calls);
+            if param.question.is_some() {
+                if earlier_question_unfixable {
+                    finding.autofix.clear();
+                } else if finding.autofix.is_empty() {
+                    earlier_question_unfixable = true;
+                }
+            }
+            findings.push(finding);
         }
     }
     findings

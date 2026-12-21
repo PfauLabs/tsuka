@@ -1,0 +1,12 @@
+`Date.now() / 1000` offset by a wide margin in seconds (`>= 10` s) is not clock flakiness.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const expiresSec = Date.now() / 1000 + 100;
+  const roundedSec = Math.floor(Date.now() / 1000) + 100;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (stamp() < 0 || expiresSec < 0 || roundedSec < 0) throw new Error("unexpected");

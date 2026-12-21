@@ -1,4 +1,5 @@
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, SymbolFlags};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, SymbolFlags};
+use tsrs_checker::types::SignatureKind;
 use tsrs_core::P;
 
 use super::{
@@ -87,14 +88,21 @@ impl Extractor<'_> {
         {
             return None;
         }
-        let call = self.single_forwarded_call(function)?;
+        let call = self.single_forwarded_call_for(declaration, function)?;
         let callee = ast::skip_parentheses(call.expression()?);
         if !self.names_function(callee) {
             return None;
         }
+        let callee_symbol = self.resolve(callee);
+        if let Some(&decl) = callee_symbol.and_then(|symbol| symbol.declarations().first())
+            && decl.kind() == Kind::VariableDeclaration
+            && !ast::get_combined_node_flags(decl).intersects(NodeFlags::Constant)
+        {
+            return None;
+        }
         let callee_text = source_text(callee).to_string();
         let plain_identifier = callee.kind() == Kind::Identifier;
-        let target = match self.resolve(callee).and_then(|symbol| self.callable_key(symbol)) {
+        let target = match callee_symbol.and_then(|symbol| self.callable_key(symbol)) {
             Some(key) => Target::Workspace(key),
             None => Target::External(callee_text.clone()),
         };
@@ -104,6 +112,10 @@ impl Extractor<'_> {
     /// The single call or `new` expression that `function`'s body consists of (unwrapping `return` and `await`),
     /// if every parameter is passed unchanged and in order and the callee has an identical signature.
     pub(super) fn single_forwarded_call(&mut self, function: P<Node>) -> Option<P<Node>> {
+        self.single_forwarded_call_for(function, function)
+    }
+
+    fn single_forwarded_call_for(&mut self, declaration: P<Node>, function: P<Node>) -> Option<P<Node>> {
         let body = function.body()?;
         let returned = if body.kind() == Kind::Block {
             let [statement] = body.statements() else {
@@ -126,7 +138,7 @@ impl Extractor<'_> {
         if !self.params_match_args(function, call) {
             return None;
         }
-        (self.same_signature(function, call) && !self.specializes(call)).then_some(call)
+        (self.same_signature(declaration, function, call) && !self.specializes(call)).then_some(call)
     }
 
     fn params_match_args(&mut self, function: P<Node>, call: P<Node>) -> bool {
@@ -135,10 +147,23 @@ impl Extractor<'_> {
         if params.len() != args.len() {
             return false;
         }
-        for (&param, &arg) in params.iter().zip(args) {
+        let mut callee_params: Option<Option<&'static [P<Node>]>> = None;
+        for (index, (&param, &arg)) in params.iter().zip(args).enumerate() {
             let data = param.as_parameter_declaration();
-            if data.initializer().is_some() || param.name().is_none_or(|name| name.kind() != Kind::Identifier) {
+            if param.name().is_none_or(|name| name.kind() != Kind::Identifier) {
                 return false;
+            }
+            if let Some(wrapper_init) = data.initializer() {
+                let target_params = *callee_params.get_or_insert_with(|| self.callee_params(call));
+                let Some(callee_init) = target_params
+                    .and_then(|list| list.get(index))
+                    .and_then(|callee_param| callee_param.as_parameter_declaration().initializer())
+                else {
+                    return false;
+                };
+                if !self.same_static_default(wrapper_init, callee_init) {
+                    return false;
+                }
             }
             let passed = if data.dot_dot_dot_token().is_some() {
                 if arg.kind() != Kind::SpreadElement {
@@ -159,6 +184,32 @@ impl Extractor<'_> {
             }
         }
         true
+    }
+
+    fn callee_params(&mut self, call: P<Node>) -> Option<&'static [P<Node>]> {
+        let callee = ast::skip_parentheses(call.expression()?);
+        let symbol = self.resolve(callee)?;
+        let decl = implementation(symbol)?;
+        if call.kind() == Kind::NewExpression && decl.kind() == Kind::ClassDeclaration {
+            let ctor = decl
+                .members()
+                .iter()
+                .copied()
+                .find(|member| member.kind() == Kind::Constructor && member.body().is_some())?;
+            return Some(own_params(ctor));
+        }
+        callee_function_or_method(decl).map(own_params)
+    }
+
+    fn same_static_default(&mut self, a: P<Node>, b: P<Node>) -> bool {
+        let a = ast::skip_parentheses(a);
+        let b = ast::skip_parentheses(b);
+        match (self.arg_value(a), self.arg_value(b)) {
+            (ArgValue::Other, ArgValue::Other) => {
+                matches!((empty_literal(a), empty_literal(b)), (Some(ea), Some(eb)) if ea == eb)
+            }
+            (va, vb) => va == vb,
+        }
     }
 
     /// Whether the call fixes a type argument of a generic callee to a concrete type, as typed hooks such as
@@ -182,9 +233,19 @@ impl Extractor<'_> {
         }
     }
 
-    fn same_signature(&mut self, function: P<Node>, call: P<Node>) -> bool {
+    fn same_signature(&mut self, declaration: P<Node>, function: P<Node>, call: P<Node>) -> bool {
         let checker = &mut *self.checker;
-        let own = checker.get_signature_from_declaration_exported(function);
+        let own = if declaration.kind() == Kind::VariableDeclaration
+            && let Some(type_node) = declaration.type_node()
+        {
+            let decl_type = checker.get_type_from_type_node_exported(type_node);
+            let &[own] = checker.get_signatures_of_type_exported(decl_type, SignatureKind::Call) else {
+                return false;
+            };
+            own
+        } else {
+            checker.get_signature_from_declaration_exported(function)
+        };
         let called = checker.get_resolved_signature_exported(call);
         if own.parameters().len() != called.parameters().len()
             || own.min_argument_count() != called.min_argument_count()
@@ -211,16 +272,20 @@ impl Extractor<'_> {
         self.mutation(callee);
         let is_prop_access = callee.kind() == Kind::PropertyAccessExpression;
         let direct_sym = if is_prop_access { None } else { self.resolve(callee) };
-        if self.enclosing.is_some() {
+        if self.enclosing.is_some() || self.anon_async.is_some() {
             let target_sym =
                 if is_prop_access { callee.name().and_then(|name| self.resolve(name)) } else { direct_sym };
             if let Some(target_sym) = target_sym
-                && let Some(to) = self.callable_or_method_key(target_sym)
-                && let Some((from, _)) = &self.enclosing
+                && let Some((resolved_sym, to)) = self.resolve_callable_or_method(target_sym)
             {
-                let from = from.clone();
-                let to_async = implementation(target_sym).and_then(callee_function_or_method).is_some_and(is_async_fn);
-                self.facts.call_edges.push(CallEdge { from, to, to_async });
+                let to_async =
+                    implementation(resolved_sym).and_then(callee_function_or_method).is_some_and(is_async_fn);
+                if let Some((from, _)) = &self.enclosing {
+                    self.facts.call_edges.push(CallEdge { from: from.clone(), to: to.clone(), to_async });
+                }
+                if !to_async && let Some((from, _)) = &self.anon_async {
+                    self.facts.call_edges.push(CallEdge { from: from.clone(), to, to_async: false });
+                }
             }
         }
         let sym = if is_prop_access { self.resolve(callee) } else { direct_sym };

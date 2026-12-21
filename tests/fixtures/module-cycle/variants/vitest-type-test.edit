@@ -1,0 +1,23 @@
+Vitest type-test files (`*.test-d.ts`) are test files and do not create production module cycles.
+
+--- src/a.ts
+import { format } from "./b.js";
++++
+import { format } from "./b.test-d.js";
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+export function format(id: number): string {
+  return `#${id}`;
+}
+--- src/b.test-d.ts
++++
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}

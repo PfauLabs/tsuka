@@ -1,0 +1,64 @@
+Two clones that hoist identical primitive compile-time constants into file-local `const` bindings still match.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
++++
+const SCALE = 10 * 10;
+const DOT = "." as const;
+const GROUP_RE = /\B(?=(\d{3})+(?!\d))/g;
+const SEP = ",";
+
+export function formatPrice(amount: number, currency: string): string {
+  const rounded = Math.round(amount * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${currency} ${grouped}.${cents}`;
+}
+
+export function formatRate(amount: number, label: string): string {
+  const rounded = Math.round(amount * SCALE) / SCALE;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(DOT);
+  const grouped = whole.replace(GROUP_RE, SEP);
+  return `${label}: ${grouped}${DOT}${cents}`;
+}
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
++++
+const FACTOR = (10 * 10);
+const DECIMAL = ".";
+const DIGIT_RE = /\B(?=(\d{3})+(?!\d))/g;
+const COMMA = ',';
+
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
+
+export const showRate = (value: number, unit: string): string => {
+  const rounded = Math.round(value * FACTOR) / FACTOR;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(DECIMAL);
+  const grouped = whole.replace(DIGIT_RE, COMMA);
+  return `${unit}: ${grouped}${DECIMAL}${cents}`;
+};
+--- src/main.ts
+import { formatPrice } from "./billing/price.js";
+import { showTotal } from "./cart/total.js";
+
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"));
++++
+import { formatPrice, formatRate } from "./billing/price.js";
+import { showTotal, showRate } from "./cart/total.js";
+
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"), formatRate(1, "A"), showRate(2, "B"));

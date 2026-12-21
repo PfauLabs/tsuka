@@ -1,0 +1,53 @@
+Error-object helpers called from multiple catch blocks emit one deduplicated finding; bare-string helpers stay silent.
+
+--- src/handler.ts
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+function errorStatus(error: unknown): number {
+  if (error instanceof Error && error.message.startsWith("session rate limited")) {
+    return 429;
+  }
+  return 500;
+}
+
+function sanitize(msg: string): string {
+  return msg.includes("rate limited") ? "busy" : msg;
+}
+
+export function handleSync(token: string): string {
+  try {
+    return openSession(token);
+  } catch (err) {
+    if (errorStatus(err) === 429) {
+      return sanitize(err instanceof Error ? err.message : "");
+    }
+    throw err;
+  }
+}
+
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (errorStatus(err) === 429) {
+      return "retry";
+    }
+    throw err;
+  });
+}

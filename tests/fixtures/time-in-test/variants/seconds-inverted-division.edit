@@ -1,0 +1,10 @@
+`1000 / Date.now() + 100` is not seconds scaling and still fires `time-in-test`.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const weird = 1000 / Date.now() + 100;
+  if (stamp() < weird) throw new Error("unexpected");

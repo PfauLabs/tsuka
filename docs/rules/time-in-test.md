@@ -19,9 +19,9 @@ warning[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setT
 ## When it stays silent
 
 - Fake timers enabled in the test file, in a setup file, or in Jest config, and `spyOn(Date, "now")` / `setSystemTime`.
-- Zero-delay yields, hang timeout guards (`abort`/`kill`/`reject`/`throw` or `Promise.race`), and project functions that happen to share a timer name.
-- Fixture dates (`new Date(Date.now() ± ...)`), object-literal timestamp fields (`{ ts: Date.now() }`), unique string IDs, and wide offsets (`>= 10_000` ms).
-- Helper files without `it`/`test`, E2E suites (`*.e2e.*`), generated, vendored, and support files. See [`tests/fixtures/time-in-test/variants/`](../../tests/fixtures/time-in-test/variants/).
+- Zero-delay yields, hang timeout guards (`abort`/`kill`/`reject`/`throw` or `Promise.race`, including a local `const` timeout promise), and project functions that happen to share a timer name.
+- Fixture dates (`new Date(Date.now() ± ...)`), object-literal timestamp fields (`{ ts: Date.now() }` and shorthand `{ ts }`), unique string IDs, and wide offsets (`>= 10_000` ms, or `>= 10` s after `/ 1000`), including through local `const` bindings.
+- Helper files without `it`/`test`, E2E suites (`*.e2e.*`, `e2e.test.*`), generated, vendored, and support files. See [`tests/fixtures/time-in-test/variants/`](../../tests/fixtures/time-in-test/variants/).
 
 ## Suppressing
 

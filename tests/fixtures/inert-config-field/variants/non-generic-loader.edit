@@ -1,0 +1,37 @@
+A non-generic strong config loader (`loadConfig(): RuntimeConfig`) seeds its config-named return type.
+
+--- src/config.ts
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
++++
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
+
+export interface RuntimeConfig {
+  mode: string;
+  maxQueue: number;
+}
+
+--- src/load.ts
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${cfg.host}:${env.port}`;
+}
++++
+import { type AppConfig, type RuntimeConfig, EnvConfigSchema } from "./config.js";
+
+declare function loadConfig(): RuntimeConfig;
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  const runtime = loadConfig();
+  return `${cfg.host}:${env.port}:${runtime.mode}`;
+}

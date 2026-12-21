@@ -1,0 +1,50 @@
+Rejecting inside a `new Promise` executor (including nested callbacks) is tracked as a thrown error.
+
+--- src/session.ts
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
++++
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
+
+export function connectSession(host: string): Promise<string> {
+  return new Promise((_resolve, reject) => {
+    const fail = () => reject(new Error(`connection refused for ${host}`));
+    fail();
+  });
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import { connectSession, fetchSession, openSession } from "./session.js";
+--- src/handler.ts
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
++++
+export function handleAsync(token: string): Promise<string> {
+  return fetchSession(token).catch((err) => {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return "retry";
+    }
+    throw err;
+  });
+}
+
+export async function handleConnect(host: string): Promise<string> {
+  try {
+    return await connectSession(host);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("connection refused")) {
+      return "offline";
+    }
+    throw err;
+  }
+}

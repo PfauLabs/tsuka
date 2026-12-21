@@ -21,8 +21,11 @@ pub(crate) struct Index<'a> {
     import_bindings: BTreeMap<&'a SymbolKey, Vec<&'a ImportBinding>>,
     structural_reads: BTreeSet<&'a str>,
     fitted_reads: BTreeSet<&'a SymbolKey>,
+    fitted_reads_in_prod: BTreeSet<&'a SymbolKey>,
     untyped_reads: BTreeSet<&'a str>,
+    untyped_reads_in_prod: BTreeSet<&'a str>,
     whole_reads: BTreeSet<&'a SymbolKey>,
+    whole_reads_in_prod: BTreeSet<&'a SymbolKey>,
     name_compares: BTreeSet<&'a str>,
 }
 
@@ -43,8 +46,11 @@ impl<'a> Index<'a> {
             import_bindings: BTreeMap::new(),
             structural_reads: BTreeSet::new(),
             fitted_reads: BTreeSet::new(),
+            fitted_reads_in_prod: BTreeSet::new(),
             untyped_reads: BTreeSet::new(),
+            untyped_reads_in_prod: BTreeSet::new(),
             whole_reads: BTreeSet::new(),
+            whole_reads_in_prod: BTreeSet::new(),
             name_compares: BTreeSet::new(),
         };
         for file in &facts.files {
@@ -70,6 +76,11 @@ impl<'a> Index<'a> {
             index.fitted_reads.extend(&file.fitted_reads);
             index.untyped_reads.extend(file.untyped_reads.iter().map(String::as_str));
             index.whole_reads.extend(&file.whole_reads);
+            if file.is_production() {
+                index.fitted_reads_in_prod.extend(&file.fitted_reads);
+                index.untyped_reads_in_prod.extend(file.untyped_reads.iter().map(String::as_str));
+                index.whole_reads_in_prod.extend(&file.whole_reads);
+            }
             index.name_compares.extend(file.name_compares.iter().map(String::as_str));
         }
         for &class in index.classes.values() {
@@ -135,8 +146,16 @@ impl<'a> Index<'a> {
         self.fitted_reads.contains(field) || self.untyped_reads.contains(&*field.name)
     }
 
+    pub(crate) fn field_read_structurally_in_prod(&self, field: &SymbolKey) -> bool {
+        self.fitted_reads_in_prod.contains(field) || self.untyped_reads_in_prod.contains(&*field.name)
+    }
+
     pub(crate) fn read_whole(&self, class: &SymbolKey) -> bool {
         self.whole_reads.contains(class)
+    }
+
+    pub(crate) fn read_whole_in_prod(&self, key: &SymbolKey) -> bool {
+        self.whole_reads_in_prod.contains(key)
     }
 
     pub(crate) fn name_compared(&self, name: &str) -> bool {

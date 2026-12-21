@@ -1,0 +1,39 @@
+Anonymous async callbacks fire directly and transitively with stable keys; top-level async IIFEs stay silent.
+
+--- src/templates.ts
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
++++
+export function loadTemplate(name: string): string {
+  return readFileSync(name, "utf8");
+}
+
+export function loadBackup(name: string): string {
+  return readFileSync(name, "utf8");
+}
+--- src/server.ts
+import { loadTemplate } from "./templates.js";
++++
+import { loadBackup, loadTemplate } from "./templates.js";
+
+declare const server: {
+  tool(name: string, fn: () => Promise<string>): void;
+};
+--- src/server.ts
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}
++++
+export async function runDiagnostic(cmd: string): Promise<string> {
+  return execSync(cmd);
+}
+
+export function registerTools(): void {
+  server.tool("save", async () => execSync("save"));
+  server.tool("backup", async () => loadBackup("backup.tpl"));
+}
+
+(async () => {
+  execSync("boot");
+})();

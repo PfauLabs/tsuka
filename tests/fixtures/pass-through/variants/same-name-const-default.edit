@@ -1,0 +1,18 @@
+Two different file-local constants with the same name do not count as the same static default.
+
+--- src/repo.ts
+export function findUser(id: string): User {
++++
+const DEFAULT_ID = "a";
+
+export function findUser(id: string = DEFAULT_ID): User {
+--- src/service.ts
+export function getUser(id: string): User {
++++
+const DEFAULT_ID = "a";
+
+export function getUser(id: string = DEFAULT_ID): User {
+--- src/service.ts
+export const loadUser = (id: string): User => getUser(id);
++++
+export const loadUser = (id: string = DEFAULT_ID): User => getUser(id);

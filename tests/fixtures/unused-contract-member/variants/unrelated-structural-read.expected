@@ -1,0 +1,1 @@
++ error[unused-contract-member]: `Cache.flush` is never used through `Cache`

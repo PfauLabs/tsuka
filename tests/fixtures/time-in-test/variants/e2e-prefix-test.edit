@@ -1,0 +1,32 @@
+E2E test files named `e2e.*` or `e2e-*` inside test directories are skipped as E2E support files.
+
+--- test/clock.test.ts
+it("stamps the current time", async () => {
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
+});
++++
+--- test/e2e.test.ts
++++
+import { stamp } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+
+it("stamps the current time", async () => {
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (stamp() < before) throw new Error("the clock went back");
+});
+--- test/e2e-build.test.ts
++++
+import { stamp } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+
+it("builds with real clock", async () => {
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (stamp() < before) throw new Error("the clock went back");
+});

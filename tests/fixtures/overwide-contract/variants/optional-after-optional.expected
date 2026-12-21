@@ -1,0 +1,2 @@
+- error[overwide-contract]: `punctuation` of `greet` is optional, but every call passes it
+- error[overwide-contract]: `user` of `greet` admits `null` or `undefined`, but no call passes either

@@ -1,0 +1,38 @@
+Non-generic `getConfig()` and a `loadConfig()` returning a non-config-named type stay silent.
+
+--- src/config.ts
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
++++
+export interface AppConfig {
+  host: string;
+  retryBudget: number;
+}
+
+export interface UserProfile {
+  id: string;
+  unusedBio: string;
+}
+
+--- src/load.ts
+import { type AppConfig, EnvConfigSchema } from "./config.js";
+
+export function start(rawJson: string, rawEnv: unknown): string {
+  const cfg = JSON.parse(rawJson) as AppConfig;
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${cfg.host}:${env.port}`;
+}
++++
+import { type AppConfig, type UserProfile, EnvConfigSchema } from "./config.js";
+
+declare function getConfig(): AppConfig;
+declare function loadConfig(): UserProfile;
+
+export function start(_rawJson: string, rawEnv: unknown): string {
+  const cfg = getConfig();
+  const profile = loadConfig();
+  const env = EnvConfigSchema.parse(rawEnv);
+  return `${cfg.host}:${profile.id}:${env.port}`;
+}

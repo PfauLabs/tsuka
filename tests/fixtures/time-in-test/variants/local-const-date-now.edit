@@ -1,0 +1,14 @@
+Local `const` bindings of `Date.now()` used only for benign fixtures or shorthand object properties stay silent.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const now = Date.now();
+  const future = new Date(now + 86_400_000);
+  const createdAt = Date.now();
+  const record = { createdAt };
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  if (stamp() < 0 || !future || !record) throw new Error("unexpected");

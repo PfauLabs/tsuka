@@ -48,7 +48,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             .filter(|member| {
                 !member.inherited
                     && index.refs_of(&member.key).is_empty()
-                    && !index.read_structurally(&member.key.name)
+                    && !index.field_read_structurally(&member.key)
                     && !used_on_union(index, classes, &member.key.name)
             })
             .collect();
@@ -112,16 +112,27 @@ fn unused_member(index: &Index<'_>, interface: &Interface, member: &Member, clas
         .flat_map(|implemented| index.refs_of(&implemented.key))
         .map(|reference| &reference.at)
         .collect();
-    let autofix = member_autofix(index, interface, member, classes, !direct.is_empty());
-    let (used, fix) = if direct.is_empty() {
-        (
-            format!("nothing uses `{name}` on {implementers} either"),
-            format!("remove `{name}` from `{contract}` and from the classes"),
-        )
-    } else {
+    let structurally_used_on_class = classes
+        .iter()
+        .flat_map(|class| &class.members)
+        .filter(|implemented| &implemented.key.name == name)
+        .any(|implemented| index.field_read_structurally(&implemented.key));
+    let keep_on_classes = !direct.is_empty() || structurally_used_on_class;
+    let autofix = member_autofix(index, interface, member, classes, keep_on_classes);
+    let (used, fix) = if !direct.is_empty() {
         (
             format!("code uses `{name}` on the classes directly, at {}", list(direct)),
             format!("remove `{name}` from `{contract}`; the classes keep it"),
+        )
+    } else if structurally_used_on_class {
+        (
+            format!("code reads `{name}` structurally on {implementers}"),
+            format!("remove `{name}` from `{contract}`; the classes keep it"),
+        )
+    } else {
+        (
+            format!("nothing uses `{name}` on {implementers} either"),
+            format!("remove `{name}` from `{contract}` and from the classes"),
         )
     };
     Finding {
@@ -150,10 +161,10 @@ fn member_autofix(
     interface: &Interface,
     member: &Member,
     classes: &[&Class],
-    has_direct_uses: bool,
+    keep_on_classes: bool,
 ) -> Vec<FixOp> {
     let mut ops: Vec<FixOp> = member.decl_extent.iter().cloned().map(FixOp::DeleteDeclaration).collect();
-    if has_direct_uses {
+    if keep_on_classes {
         return ops;
     }
     let name = member.key.name.as_ref();
@@ -199,4 +210,67 @@ fn used_on_union(index: &Index<'_>, classes: &[&Class], name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn structural_read_on_implementing_class_keeps_class_method_in_autofix() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-structural-class",
+            &["unused-contract-member"],
+            &[
+                (
+                    "store.ts",
+                    r#"
+export interface Store {
+  get(key: string): string | undefined;
+  size(): number;
+}
+
+export class MemoryStore implements Store {
+  get(_key: string) { return undefined; }
+  size() { return 1; }
+  extra() {}
+}
+
+export class NoStore implements Store {
+  get(_key: string) { return undefined; }
+  size() { return 0; }
+}
+"#,
+                ),
+                (
+                    "main.ts",
+                    r#"
+import { MemoryStore, NoStore, type Store } from "./store.js";
+
+function read(store: Store, key: string) {
+  return store.get(key);
+}
+
+function inspect(target: { size(): number; extra(): void }) {
+  return target.size();
+}
+
+const memory = new MemoryStore();
+read(memory, "a");
+read(new NoStore(), "b");
+inspect(memory);
+"#,
+                ),
+            ],
+        );
+
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        let finding = &findings[0];
+        assert_eq!(finding.message, "`Store.size` is never used through `Store`");
+        assert_eq!(finding.fix, "remove `size` from `Store`; the classes keep it");
+        assert_eq!(
+            finding.autofix.len(),
+            1,
+            "must only delete Store.size, not MemoryStore.size: {:?}",
+            finding.autofix
+        );
+    }
 }

@@ -1,0 +1,56 @@
+A wrapper whose static default initializer matches the callee's default is still a pass-through.
+
+--- src/repo.ts
+export class Cache {
+  constructor(readonly size: number) {}
+}
++++
+export const DEFAULT_LIMIT = 10;
+
+export function listUsers(limit: number = DEFAULT_LIMIT): User[] {
+  return [{ id: String(limit) }];
+}
+
+export class Cache {
+  constructor(readonly size: number) {}
+}
+
+export class Pool {
+  constructor(max: number = 10) {
+    void max;
+  }
+}
+--- src/service.ts
+import { findUser, Cache, type User } from "./repo.js";
++++
+import { findUser, listUsers, Cache, Pool, DEFAULT_LIMIT, type User } from "./repo.js";
+--- src/service.ts
+export function createCache(size: number): Cache {
+  return new Cache(size);
+}
++++
+export function createCache(size: number): Cache {
+  return new Cache(size);
+}
+
+export function fetchUsers(limit: number = DEFAULT_LIMIT): User[] {
+  return listUsers(limit);
+}
+
+export function createPool(max: number = 10): Pool {
+  return new Pool(max);
+}
+--- src/main.ts
+import { loadUser, createCache, log } from "./service.js";
+
+loadUser("1");
+createCache(10);
+log("a", "b");
++++
+import { loadUser, createCache, fetchUsers, createPool, log } from "./service.js";
+
+loadUser("1");
+createCache(10);
+fetchUsers();
+createPool();
+log("a", "b");

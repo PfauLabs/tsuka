@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use tsuka_semantic::facts::{ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError};
+use tsuka_semantic::facts::{ErrorCheckSource, ErrorMessage, ErrorTextCheck, SymbolKey, TextMatchMethod, ThrownError};
 
 use super::{Check, OVERWIDE, callable_key, callable_name, key, list, snippet};
 use crate::index::Index;
@@ -17,11 +17,18 @@ pub(super) const RULE: Rule = Rule {
 
 const MAX_CALL_DEPTH: usize = 6;
 
+#[derive(Default)]
+struct MergedCatchSources<'a> {
+    try_callees: BTreeSet<&'a SymbolKey>,
+    inline_throws: Vec<&'a ThrownError>,
+}
+
 /// Production `catch` / `.catch` branches that distinguish errors thrown by project code by matching their message
 /// text (`e.message.includes(...)`, `.startsWith(...)`, `===`, etc.) instead of structured error classes or codes.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut call_graph: BTreeMap<&SymbolKey, BTreeSet<&SymbolKey>> = BTreeMap::new();
     let mut throws_by_fn: BTreeMap<&SymbolKey, Vec<&ThrownError>> = BTreeMap::new();
+    let mut helper_sources: BTreeMap<(&SymbolKey, usize), MergedCatchSources<'_>> = BTreeMap::new();
     for file in index.production_files() {
         for edge in &file.call_edges {
             call_graph.entry(&edge.from).or_default().insert(&edge.to);
@@ -31,6 +38,11 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 throws_by_fn.entry(from).or_default().push(thrown);
             }
         }
+        for helper_call in &file.catch_helper_calls {
+            let entry = helper_sources.entry((&helper_call.helper, helper_call.param_index)).or_default();
+            entry.try_callees.extend(helper_call.try_callees.iter());
+            entry.inline_throws.extend(helper_call.inline_throws.iter());
+        }
     }
     // Follow calls to sole-implementation interface methods to their implementing class method.
     add_sole_interface_edges(index, &mut call_graph);
@@ -38,17 +50,42 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for file in index.production_files() {
         for check in &file.error_text_checks {
-            if check.needle.len() < 3 || !check.needle.chars().any(|c| c.is_ascii_alphanumeric()) {
-                continue;
-            }
-            let matched = reachable_throws(check, &call_graph, &throws_by_fn);
-            let Some(&first) = matched.first() else {
-                continue;
+            let candidates = match &check.source {
+                ErrorCheckSource::Catch { try_callees, inline_throws } => {
+                    collect_reachable_throws(inline_throws.iter(), try_callees.iter(), &call_graph, &throws_by_fn)
+                }
+                ErrorCheckSource::Param { param_index } => {
+                    let Some(holder) = check.holder.as_ref() else {
+                        continue;
+                    };
+                    let Some(sources) = helper_sources.get(&(holder, *param_index)) else {
+                        continue;
+                    };
+                    collect_reachable_throws(
+                        sources.inline_throws.iter().copied(),
+                        sources.try_callees.iter().copied(),
+                        &call_graph,
+                        &throws_by_fn,
+                    )
+                }
             };
-            findings.push(report(index, check, first, &matched));
+            if let Some(finding) = first_matching_finding(index, check, &candidates) {
+                findings.push(finding);
+            }
         }
     }
     findings
+}
+
+fn first_matching_finding(index: &Index<'_>, check: &ErrorTextCheck, candidates: &[&ThrownError]) -> Option<Finding> {
+    for needle in &check.needles {
+        let matched: Vec<&ThrownError> =
+            candidates.iter().copied().filter(|thrown| matches_thrown(check, needle, thrown)).collect();
+        if let Some(&first) = matched.first() {
+            return Some(report(index, check, needle, first, &matched));
+        }
+    }
+    None
 }
 
 fn add_sole_interface_edges<'a>(index: &Index<'a>, call_graph: &mut BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>) {
@@ -64,23 +101,23 @@ fn add_sole_interface_edges<'a>(index: &Index<'a>, call_graph: &mut BTreeMap<&'a
     }
 }
 
-fn reachable_throws<'a>(
-    check: &'a ErrorTextCheck,
+fn collect_reachable_throws<'a>(
+    inline_throws: impl IntoIterator<Item = &'a ThrownError>,
+    try_callees: impl IntoIterator<Item = &'a SymbolKey>,
     call_graph: &BTreeMap<&'a SymbolKey, BTreeSet<&'a SymbolKey>>,
     throws_by_fn: &BTreeMap<&'a SymbolKey, Vec<&'a ThrownError>>,
 ) -> Vec<&'a ThrownError> {
-    let mut out: Vec<&'a ThrownError> =
-        check.inline_throws.iter().filter(|thrown| matches_thrown(check, thrown)).collect();
+    let mut out: Vec<&'a ThrownError> = inline_throws.into_iter().collect();
     let mut visited: BTreeSet<&SymbolKey> = BTreeSet::new();
     let mut queue: VecDeque<(&SymbolKey, usize)> = VecDeque::new();
-    for callee in &check.try_callees {
+    for callee in try_callees {
         if visited.insert(callee) {
             queue.push_back((callee, 0));
         }
     }
     while let Some((current, depth)) = queue.pop_front() {
         if let Some(throws) = throws_by_fn.get(current) {
-            out.extend(throws.iter().copied().filter(|thrown| matches_thrown(check, thrown)));
+            out.extend(throws.iter().copied());
         }
         if depth >= MAX_CALL_DEPTH {
             continue;
@@ -96,8 +133,7 @@ fn reachable_throws<'a>(
     out
 }
 
-fn matches_part(check: &ErrorTextCheck, part: &str) -> bool {
-    let needle = check.needle.as_str();
+fn matches_part(check: &ErrorTextCheck, needle: &str, part: &str) -> bool {
     match (check.method, check.case_insensitive) {
         (TextMatchMethod::Equals, false) => part == needle,
         (TextMatchMethod::Equals, true) => part.eq_ignore_ascii_case(needle),
@@ -107,33 +143,52 @@ fn matches_part(check: &ErrorTextCheck, part: &str) -> bool {
         (TextMatchMethod::EndsWith, true) => ends_with_ignore_ascii_case(part, needle),
         (TextMatchMethod::Includes | TextMatchMethod::RegexTest, false) => part.contains(needle),
         (TextMatchMethod::Includes | TextMatchMethod::RegexTest, true) => {
-            needle.is_empty()
-                || part.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+            let bytes = part.as_bytes();
+            let needle_bytes = needle.as_bytes();
+            let Some(first) = needle_bytes.first() else {
+                return true;
+            };
+            bytes.iter().enumerate().any(|(i, byte)| {
+                byte.eq_ignore_ascii_case(first)
+                    && i.checked_add(needle_bytes.len())
+                        .and_then(|end| bytes.get(i..end))
+                        .is_some_and(|window| window.eq_ignore_ascii_case(needle_bytes))
+            })
         }
     }
 }
 
-fn matches_thrown(check: &ErrorTextCheck, thrown: &ThrownError) -> bool {
+fn matches_thrown(check: &ErrorTextCheck, needle: &str, thrown: &ThrownError) -> bool {
     match check.method {
         TextMatchMethod::Equals => match &thrown.message {
-            ErrorMessage::Exact(msg) => matches_part(check, msg),
+            ErrorMessage::Exact(msg) => matches_part(check, needle, msg),
             ErrorMessage::Parts(_) => false,
         },
-        TextMatchMethod::StartsWith => thrown.message.parts().first().is_some_and(|first| matches_part(check, first)),
-        TextMatchMethod::EndsWith => thrown.message.parts().last().is_some_and(|last| matches_part(check, last)),
+        TextMatchMethod::StartsWith => {
+            thrown.message.parts().first().is_some_and(|first| matches_part(check, needle, first))
+        }
+        TextMatchMethod::EndsWith => {
+            thrown.message.parts().last().is_some_and(|last| matches_part(check, needle, last))
+        }
         TextMatchMethod::Includes | TextMatchMethod::RegexTest => {
-            thrown.message.parts().iter().any(|part| matches_part(check, part))
+            thrown.message.parts().iter().any(|part| matches_part(check, needle, part))
         }
     }
 }
 
-fn report(index: &Index<'_>, check: &ErrorTextCheck, first: &ThrownError, matched: &[&ThrownError]) -> Finding {
+fn report(
+    index: &Index<'_>,
+    check: &ErrorTextCheck,
+    matched_needle: &str,
+    first: &ThrownError,
+    matched: &[&ThrownError],
+) -> Finding {
     let producer = first.from.as_ref().map_or_else(|| first.at.file.to_string(), |from| callable_name(index, from));
-    let needle = snippet(&check.needle, 40);
+    let needle = snippet(matched_needle, 40);
     // `catcher>thrower:needle`, where the catcher is the function the check is in, so that the same check in two
     // functions of one file gets two keys.
     let thrower = first.from.as_ref().map_or_else(|| first.at.file.to_string(), |from| callable_key(index, from));
-    let needle_lower = check.needle.to_ascii_lowercase();
+    let needle_lower = matched_needle.to_ascii_lowercase();
     let finding_key = match &check.holder {
         Some(site) => key(&check.at.file, format_args!("{}>{thrower}:{needle_lower}", callable_name(index, site))),
         None => key(&check.at.file, format_args!("{thrower}:{needle_lower}")),
@@ -216,5 +271,36 @@ export function retry(token: string): string {
                 "src/handler.ts#retry>src/session.ts#Sessions.open:rate limited",
             ]
         );
+    }
+
+    #[test]
+    fn catch_helper_called_from_multiple_catches_emits_single_deduplicated_key() {
+        let session = r#"export function openSession(token: string): string {
+  throw new Error(`session rate limited for ${token}`);
+}
+"#;
+        let handler = r#"import { openSession } from "./session.js";
+
+function errorStatus(err: unknown): number {
+  return err instanceof Error && err.message.includes("rate limited") ? 429 : 500;
+}
+
+export function first(token: string): number {
+  try { openSession(token); return 200; } catch (err) { return errorStatus(err); }
+}
+
+export function second(token: string): number {
+  try { openSession(token); return 200; } catch (err) { return errorStatus(err); }
+}
+"#;
+        let keys: Vec<String> = super::super::tests::keys(
+            "stringly-helper-dedup",
+            &[super::RULE.name],
+            &[("session.ts", session), ("handler.ts", handler)],
+        )
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect();
+        assert_eq!(keys, ["src/handler.ts#errorStatus>src/session.ts#openSession:rate limited"]);
     }
 }

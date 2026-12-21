@@ -1,0 +1,1 @@
++ error[stringly-matched-error]: distinguishes errors from `connectSession` by matching message text `"connection refused"` with `includes`

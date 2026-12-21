@@ -114,8 +114,10 @@ pub struct FileFacts {
     pub config_loads: Vec<ConfigLoad>,
     /// `throw` and `Promise.reject` sites with static string message chunks.
     pub thrown_errors: Vec<ThrownError>,
-    /// `catch` / `.catch` branches matching an error's message text against a string literal.
+    /// `catch` / `.catch` and catch-helper branches matching an error's message text against string literals.
     pub error_text_checks: Vec<ErrorTextCheck>,
+    /// Calls from `catch` / `.catch` blocks that pass the caught error object directly to a project helper.
+    pub catch_helper_calls: Vec<CatchHelperCall>,
 }
 
 impl FileFacts {
@@ -248,13 +250,31 @@ impl TextMatchMethod {
 pub struct ErrorTextCheck {
     pub at: Location,
     pub method: TextMatchMethod,
-    pub needle: String,
+    pub needles: Vec<String>,
     pub case_insensitive: bool,
-    /// Project functions/methods called in the `try` block or `.catch` promise chain.
-    pub try_callees: Vec<SymbolKey>,
-    /// Direct `throw` statements written inside the `try` block itself.
-    pub inline_throws: Vec<ThrownError>,
+    pub source: ErrorCheckSource,
     pub holder: Option<SymbolKey>,
+}
+
+#[derive(Debug)]
+pub enum ErrorCheckSource {
+    /// A `catch` / `.catch` branch whose thrown candidates come from its enclosing `try` block or promise chain.
+    Catch {
+        /// Project functions/methods called in the `try` block or `.catch` promise chain.
+        try_callees: Vec<SymbolKey>,
+        /// Direct `throw` statements written inside the `try` block itself.
+        inline_throws: Vec<ThrownError>,
+    },
+    /// A project helper function/method matching on parameter `param_index`, fed by `CatchHelperCall`s.
+    Param { param_index: usize },
+}
+
+#[derive(Debug)]
+pub struct CatchHelperCall {
+    pub helper: SymbolKey,
+    pub param_index: usize,
+    pub try_callees: Vec<SymbolKey>,
+    pub inline_throws: Vec<ThrownError>,
 }
 
 /// A compiler error reported by TypeScript (`tsrs`) for a project source file.
@@ -466,6 +486,8 @@ pub struct Class {
     pub error_names: Vec<String>,
     /// An error whose constructor hands `super(...)` wording of its own, as in `super(cause, "Check the network.")`.
     pub message_template: bool,
+    /// An error subclass that declares an index signature or copies dynamic properties onto `this` (`Object.assign(this, ...)`).
+    pub dynamic_fields: bool,
     pub type_params: Vec<TypeParam>,
     pub members: Vec<Member>,
 }

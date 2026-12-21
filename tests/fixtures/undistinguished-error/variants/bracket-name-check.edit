@@ -1,0 +1,45 @@
+Comparing `err["name"]` against a name assigned through a `const` variable distinguishes the error.
+
+--- src/errors.ts
+export class NotFoundError extends Error {}
+
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ValidationError";
+  }
+}
++++
+const NOT_FOUND_NAME = "NotFoundTag";
+
+export class NotFoundError extends Error {
+  override name = NOT_FOUND_NAME;
+}
+
+export class ValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    const name = "AbortError";
+    this.name = name;
+  }
+}
+--- src/main.ts
+  throw new NotFoundError(id);
+}
++++
+  throw new NotFoundError(id);
+}
+
+export function tryFind(id: string): string | null {
+  try {
+    return find(id);
+  } catch (error) {
+    const record = error as Record<string, unknown>;
+    if (record["name"] === "AbortError") return null;
+    switch (record["name"]) {
+      case "NotFoundTag":
+        return "";
+    }
+    throw error;
+  }
+}
