@@ -1,6 +1,6 @@
 {
   "name": "@pfaulabs/tsuka",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Deterministic TypeScript linter against AI slop — whole-program semantic checks in Rust built to keep coding agents and teams shipping clean architecture.",
   "license": "MIT",
   "repository": {
@@ -41,10 +41,10 @@
     "access": "public"
   },
   "optionalDependencies": {
-    "@pfaulabs/tsuka-darwin-arm64": "0.4.4",
-    "@pfaulabs/tsuka-darwin-x64": "0.4.4",
-    "@pfaulabs/tsuka-linux-x64-gnu": "0.4.4",
-    "@pfaulabs/tsuka-linux-arm64-gnu": "0.4.4",
-    "@pfaulabs/tsuka-win32-x64": "0.4.4"
+    "@pfaulabs/tsuka-darwin-arm64": "0.5.0",
+    "@pfaulabs/tsuka-darwin-x64": "0.5.0",
+    "@pfaulabs/tsuka-linux-x64-gnu": "0.5.0",
+    "@pfaulabs/tsuka-linux-arm64-gnu": "0.5.0",
+    "@pfaulabs/tsuka-win32-x64": "0.5.0"
   }
 }
