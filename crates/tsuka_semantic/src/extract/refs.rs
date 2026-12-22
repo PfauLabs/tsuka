@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
-use tsrs_checker::types::{ContextFlags, ObjectFlags, TypeFlags};
+use tsrs_checker::types::{ContextFlags, ObjectFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 
 use super::{
@@ -691,9 +691,16 @@ impl Extractor<'_> {
             return;
         }
         let constructing = self.constructor_parameter_class(object);
+        let anon_literal = target.flags().contains(TypeFlags::Object)
+            && target.object_flags().contains(ObjectFlags::Anonymous)
+            && target.symbol().is_none_or(|sym| sym.flags().contains(SymbolFlags::ObjectLiteral));
         for field in self.class_fields(name) {
             if Some(field.class) != constructing
-                && (field.generic || self.checker.is_type_assignable_to_exported(field.instance, target))
+                && (field.generic
+                    || self.checker.is_type_assignable_to_exported(field.instance, target)
+                    || (anon_literal
+                        && field.class.kind() == Kind::InterfaceDeclaration
+                        && self.checker.is_type_assignable_to_exported(target, field.instance)))
             {
                 self.facts.fitted_reads.insert(field.key);
             }
@@ -950,6 +957,15 @@ impl Extractor<'_> {
         let value = ast::skip_parentheses(value);
         match value.kind() {
             Kind::ObjectLiteralExpression => {
+                if let Some(contextual) = self.checker.get_contextual_type_exported(value, ContextFlags::None)
+                    && (contextual.alias().is_some()
+                        || contextual.flags().intersects(TypeFlags::UnionOrIntersection)
+                        || contextual
+                            .symbol()
+                            .is_some_and(|sym| sym.flags().intersects(SymbolFlags::Interface | SymbolFlags::Class)))
+                {
+                    self.handed_out(contextual);
+                }
                 for &property in value.as_object_literal_expression().properties.nodes() {
                     match property.kind() {
                         Kind::PropertyAssignment => {
@@ -976,6 +992,44 @@ impl Extractor<'_> {
                     self.passed_out(expression);
                 }
             }
+            Kind::ConditionalExpression => {
+                let data = value.as_conditional_expression();
+                self.passed_out(data.when_true);
+                self.passed_out(data.when_false);
+            }
+            Kind::BinaryExpression => {
+                let data = value.as_binary_expression();
+                if matches!(
+                    data.operator_token.kind(),
+                    Kind::QuestionQuestionToken | Kind::BarBarToken | Kind::AmpersandAmpersandToken
+                ) {
+                    self.passed_out(data.left);
+                    self.passed_out(data.right.get());
+                }
+            }
+            Kind::AsExpression | Kind::TypeAssertionExpression | Kind::SatisfiesExpression => {
+                let target = self.checker.get_type_at_location(value);
+                self.handed_out(target);
+                if let Some(operand) = value.expression() {
+                    self.passed_out(operand);
+                }
+            }
+            Kind::AwaitExpression => {
+                if let Some(operand) = value.expression() {
+                    self.passed_out(operand);
+                }
+            }
+            Kind::NonNullExpression => {
+                self.passed_out(value.as_non_null_expression().expression());
+            }
+            Kind::ArrowFunction | Kind::FunctionExpression => {
+                let fn_type = self.checker.get_type_at_location(value);
+                for &sig in self.checker.get_signatures_of_type_exported(fn_type, SignatureKind::Call) {
+                    let returned = self.checker.get_return_type_of_signature(sig);
+                    self.handed_out(returned);
+                }
+                self.handed_out(fn_type);
+            }
             Kind::Identifier
             | Kind::ThisKeyword
             | Kind::PropertyAccessExpression
@@ -990,21 +1044,27 @@ impl Extractor<'_> {
     }
 
     /// Code outside the project may read all of a value of type `t`, and of the values it holds: the members of a
-    /// union and the elements of an array, a tuple, a collection or a promise.
+    /// union and the elements of an array, a tuple, a collection or a promise. Callbacks handed to external code
+    /// may also be invoked with external data, marking project types in their parameters as `open_origin`.
     fn handed_out(&mut self, t: P<Type>) {
-        if let Some(cached) = self.cache.handed_out.get(&t) {
-            self.facts.whole_reads.extend(cached.iter().cloned());
+        if let Some((whole, open)) = self.cache.handed_out.get(&t) {
+            self.facts.whole_reads.extend(whole.iter().cloned());
+            self.facts.open_origin.extend(open.iter().cloned());
             return;
         }
-        let mut keys = Vec::new();
-        self.collect_handed_out(t, 0, &mut keys);
-        keys.sort();
-        keys.dedup();
-        self.facts.whole_reads.extend(keys.iter().cloned());
-        self.cache.handed_out.insert(t, keys);
+        let mut whole = Vec::new();
+        let mut open = Vec::new();
+        self.collect_handed_out(t, 0, &mut whole, &mut open);
+        whole.sort();
+        whole.dedup();
+        open.sort();
+        open.dedup();
+        self.facts.whole_reads.extend(whole.iter().cloned());
+        self.facts.open_origin.extend(open.iter().cloned());
+        self.cache.handed_out.insert(t, (whole, open));
     }
 
-    fn collect_handed_out(&mut self, t: P<Type>, depth: u32, out: &mut Vec<SymbolKey>) {
+    fn collect_handed_out(&mut self, t: P<Type>, depth: u32, out: &mut Vec<SymbolKey>, open_out: &mut Vec<SymbolKey>) {
         const DEEPEST: u32 = 4;
         if depth > DEEPEST {
             return;
@@ -1021,10 +1081,94 @@ impl Extractor<'_> {
             self.collect_whole_read_type(t, out);
             // Passing a Zod schema builder (e.g. `z.array(SubSchema)`) does not hand out a parsed value of its
             // inferred object type.
-            if t.symbol().is_some_and(super::config::is_zod_symbol) { &[] } else { self.reference_arguments(t) }
+            if t.symbol().is_some_and(super::config::is_zod_symbol) {
+                &[]
+            } else {
+                if let Some(alias) = t.alias() {
+                    for &arg in alias.type_arguments() {
+                        self.collect_handed_out(arg, depth + 1, out, open_out);
+                    }
+                }
+                if flags.contains(TypeFlags::Object)
+                    && t.object_flags().contains(ObjectFlags::Anonymous)
+                    && !t
+                        .symbol()
+                        .is_some_and(|sym| sym.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface))
+                {
+                    let sigs = self.checker.get_signatures_of_type_exported(t, SignatureKind::Call);
+                    if !sigs.is_empty() && depth <= 3 {
+                        for &sig in sigs {
+                            for &param in sig.parameters() {
+                                let param_ty = self.checker.get_type_of_symbol_exported(param);
+                                self.collect_callback_param_types(param_ty, 0, open_out);
+                            }
+                        }
+                    }
+                    for info in self.checker.get_index_infos_of_type_exported(t) {
+                        self.collect_handed_out(info.value_type(), depth + 1, out, open_out);
+                    }
+                    if depth <= 2 {
+                        for &prop in self.checker.get_properties_of_type_exported(t) {
+                            let prop_ty = self.checker.get_type_of_symbol_exported(prop);
+                            self.collect_handed_out(prop_ty, depth + 1, out, open_out);
+                        }
+                    }
+                }
+                self.reference_arguments(t)
+            }
         };
         for &part in parts {
-            self.collect_handed_out(part, depth + 1, out);
+            self.collect_handed_out(part, depth + 1, out, open_out);
+        }
+    }
+
+    /// Collects project interface and enum keys reachable from a parameter type of a callback handed to external code.
+    fn collect_callback_param_types(&mut self, t: P<Type>, depth: u32, out: &mut Vec<SymbolKey>) {
+        if depth > 4 {
+            return;
+        }
+        let flags = t.flags();
+        if flags.intersects(TypeFlags::UnionOrIntersection) {
+            for &part in t.types() {
+                self.collect_callback_param_types(part, depth + 1, out);
+            }
+            return;
+        }
+        if flags.intersects(TypeFlags::EnumLike)
+            && let Some(sym) = t.symbol()
+        {
+            let decl = sym
+                .declarations()
+                .first()
+                .copied()
+                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
+            if let Some(key) = decl.and_then(|d| self.decl_key(d)) {
+                out.push(key);
+            }
+            return;
+        }
+        if !flags.contains(TypeFlags::Object) {
+            return;
+        }
+        if let Some(sym) = t.symbol().filter(|s| s.flags().contains(SymbolFlags::Interface))
+            && let Some(key) = self.symbol_decl_key(sym)
+        {
+            out.push(key);
+            return;
+        }
+        if let Some(alias) = t.alias() {
+            for &arg in alias.type_arguments() {
+                self.collect_callback_param_types(arg, depth + 1, out);
+            }
+        }
+        for &arg in self.reference_arguments(t) {
+            self.collect_callback_param_types(arg, depth + 1, out);
+        }
+        if t.object_flags().contains(ObjectFlags::Anonymous) && depth <= 2 {
+            for &prop in self.checker.get_properties_of_type_exported(t) {
+                let prop_ty = self.checker.get_type_of_symbol_exported(prop);
+                self.collect_callback_param_types(prop_ty, depth + 1, out);
+            }
         }
     }
 
@@ -1041,16 +1185,79 @@ impl Extractor<'_> {
         if value == target {
             return;
         }
-        let parts = if value.flags().contains(TypeFlags::Union) { value.types() } else { std::slice::from_ref(&value) };
+        let parts = if value.flags().intersects(TypeFlags::UnionOrIntersection) {
+            value.types()
+        } else {
+            std::slice::from_ref(&value)
+        };
         let mut keys = Vec::new();
         for &part in parts {
-            let instance = part.symbol().is_some_and(|symbol| symbol.flags().contains(SymbolFlags::Class))
-                && part.object_flags().intersects(ObjectFlags::Class | ObjectFlags::Reference);
-            if instance {
+            if part.alias().is_some() {
+                self.collect_whole_read_type(part, &mut keys);
+                continue;
+            }
+            let Some(symbol) = part.symbol() else {
+                continue;
+            };
+            let is_instance = (symbol.flags().contains(SymbolFlags::Class)
+                && part.object_flags().intersects(ObjectFlags::Class | ObjectFlags::Reference))
+                || symbol.flags().contains(SymbolFlags::Interface);
+            if is_instance {
                 self.collect_whole_read_type(part, &mut keys);
             }
         }
         self.facts.whole_reads.extend(keys);
+    }
+
+    /// `"prop" in obj` reads `prop` on `obj` (or reads `obj` whole for a dynamic LHS).
+    pub(super) fn in_expression(&mut self, binary: P<Node>) {
+        let data = binary.as_binary_expression();
+        if data.operator_token.kind() != Kind::InKeyword {
+            return;
+        }
+        if let Some(name) = string_literal(data.left) {
+            self.read_named_property(data.right.get(), name, data.left);
+        } else {
+            self.whole_read(data.right.get());
+        }
+    }
+
+    /// JSX attribute passed to an intrinsic element or external component may read the whole value.
+    pub(super) fn jsx_attribute_pass_out(&mut self, attr: P<Node>) {
+        let Some(init) = attr.as_jsx_attribute().initializer else {
+            return;
+        };
+        if init.kind() != Kind::JsxExpression {
+            return;
+        }
+        let Some(expr) = init.expression() else {
+            return;
+        };
+        let Some(attrs) = attr.parent().filter(|p| p.kind() == Kind::JsxAttributes) else {
+            return;
+        };
+        let Some(opening) =
+            attrs.parent().filter(|p| matches!(p.kind(), Kind::JsxOpeningElement | Kind::JsxSelfClosingElement))
+        else {
+            return;
+        };
+        let tag = match opening.kind() {
+            Kind::JsxOpeningElement => opening.as_jsx_opening_element().tag_name,
+            _ => opening.as_jsx_self_closing_element().tag_name,
+        };
+        let is_project_component = match tag.kind() {
+            Kind::Identifier => {
+                tag.text().chars().next().is_some_and(char::is_uppercase)
+                    && self.resolve_decl(tag).and_then(|d| self.decl_key(d)).is_some()
+            }
+            Kind::PropertyAccessExpression => {
+                member_or_ident(tag).and_then(|name| self.resolve_decl(name)).and_then(|d| self.decl_key(d)).is_some()
+            }
+            _ => false,
+        };
+        if !is_project_component {
+            self.passed_out(expr);
+        }
     }
 
     pub(super) fn whole_read(&mut self, expression: P<Node>) {
@@ -1116,6 +1323,10 @@ impl Extractor<'_> {
                     }
                 } else {
                     matches!(declaration.kind(), Kind::PropertySignature | Kind::MethodSignature)
+                        || (matches!(declaration.kind(), Kind::PropertyAssignment | Kind::ShorthandPropertyAssignment)
+                            && declaration
+                                .parent()
+                                .is_some_and(|parent| parent.kind() == Kind::ObjectLiteralExpression))
                         || (declaration.kind() == Kind::GetAccessor
                             && declaration.parent().is_some_and(|parent| {
                                 matches!(parent.kind(), Kind::InterfaceDeclaration | Kind::TypeLiteral)

@@ -1,0 +1,10 @@
+A passthrough body that never narrows or discriminates on the union parameter stays silent.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+export function formatId(input: string | number): string {
+  return String(input);
+}

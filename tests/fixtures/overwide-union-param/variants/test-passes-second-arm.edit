@@ -1,0 +1,9 @@
+A test call passing the second union arm exercises it.
+
+--- test/format.test.ts
++++
+import { formatId } from "../src/format.js";
+
+export function checkNumeric(): string {
+  return formatId(42);
+}

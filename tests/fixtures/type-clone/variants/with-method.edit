@@ -1,0 +1,9 @@
+An interface containing a method signature is excluded.
+
+--- src/orders/invoice.ts
+  customerId: string;
+}
++++
+  customerId: string;
+  summarize(): string;
+}

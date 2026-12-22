@@ -27,6 +27,7 @@ pub(crate) struct Index<'a> {
     untyped_reads_in_prod: BTreeSet<&'a str>,
     whole_reads: BTreeSet<&'a SymbolKey>,
     whole_reads_in_prod: BTreeSet<&'a SymbolKey>,
+    open_origin: BTreeSet<&'a SymbolKey>,
     name_compares: BTreeSet<&'a str>,
 }
 
@@ -53,6 +54,7 @@ impl<'a> Index<'a> {
             untyped_reads_in_prod: BTreeSet::new(),
             whole_reads: BTreeSet::new(),
             whole_reads_in_prod: BTreeSet::new(),
+            open_origin: BTreeSet::new(),
             name_compares: BTreeSet::new(),
         };
         for file in &facts.files {
@@ -80,6 +82,7 @@ impl<'a> Index<'a> {
             index.fitted_reads.extend(&file.fitted_reads);
             index.untyped_reads.extend(file.untyped_reads.iter().map(String::as_str));
             index.whole_reads.extend(&file.whole_reads);
+            index.open_origin.extend(&file.open_origin);
             if file.is_production() {
                 index.fitted_reads_in_prod.extend(&file.fitted_reads);
                 index.untyped_reads_in_prod.extend(file.untyped_reads.iter().map(String::as_str));
@@ -99,6 +102,12 @@ impl<'a> Index<'a> {
         for interface in index.interfaces.values() {
             index.extended_interfaces.extend(&interface.extends);
         }
+        // Propagate `whole_reads`, `whole_reads_in_prod`, and `open_origin` (seeded with `public_inputs`)
+        // transitively through interface containment edges (`Outer -> Inner`).
+        propagate_contained(&index.interfaces, &mut index.whole_reads);
+        propagate_contained(&index.interfaces, &mut index.whole_reads_in_prod);
+        index.open_origin.extend(&facts.public_inputs);
+        propagate_contained(&index.interfaces, &mut index.open_origin);
         index
     }
 
@@ -137,6 +146,14 @@ impl<'a> Index<'a> {
 
     pub(crate) fn is_public(&self, key: &SymbolKey) -> bool {
         self.facts.public.contains(key)
+    }
+
+    pub(crate) fn is_public_input(&self, key: &SymbolKey) -> bool {
+        self.facts.public_inputs.contains(key)
+    }
+
+    pub(crate) fn is_open_origin(&self, key: &SymbolKey) -> bool {
+        self.open_origin.contains(key)
     }
 
     pub(crate) fn used_as_value(&self, key: &SymbolKey) -> bool {
@@ -200,5 +217,19 @@ impl<'a> Index<'a> {
             }
         }
         result
+    }
+}
+
+fn propagate_contained<'a>(interfaces: &BTreeMap<&'a SymbolKey, &'a Interface>, set: &mut BTreeSet<&'a SymbolKey>) {
+    let mut stack: Vec<&'a SymbolKey> = set.iter().copied().collect();
+    while let Some(cur) = stack.pop() {
+        let Some(iface) = interfaces.get(cur) else {
+            continue;
+        };
+        for child in &iface.contained_types {
+            if set.insert(child) {
+                stack.push(child);
+            }
+        }
     }
 }

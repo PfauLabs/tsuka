@@ -1,0 +1,22 @@
+Pure same-family literal unions (like HTTP methods) are left alone.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+export function formatId(input: "GET" | "POST" | "PUT"): string {
+  return input.toLowerCase();
+}
+--- src/main.ts
+export function render(first: string, second: string): string {
+  const a = formatId(first);
+  const b = formatId(second);
+  return `${a}:${b}`;
+}
++++
+export function render(): string {
+  const a = formatId("GET");
+  const b = formatId("POST");
+  return `${a}:${b}`;
+}

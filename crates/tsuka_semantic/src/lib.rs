@@ -176,6 +176,7 @@ fn analyze_here(
         ProgramFacts {
             files: files_facts,
             public: surface.public,
+            public_inputs: surface.public_inputs,
             fake_timers_everywhere,
             cli_only_packages: surface.cli_only_packages,
         },
@@ -257,6 +258,14 @@ fn keep_project_evidence(facts: &mut facts::FileFacts, project: &BTreeSet<String
         date_mocked: all.date_mocked,
         test_cases: all.test_cases,
         is_worker_thread: all.is_worker_thread,
+        supplied_props: all.supplied_props.into_iter().filter(|s| in_project(&s.prop)).collect(),
+        constructed_interfaces: all.constructed_interfaces.into_iter().filter(|c| in_project(&c.interface)).collect(),
+        open_origin: all.open_origin.into_iter().filter(in_project).collect(),
+        emitter_fires: all.emitter_fires.into_iter().filter(|f| in_project(&f.emitter_field)).collect(),
+        string_events: all.string_events.into_iter().filter(|op| in_project(&op.owner)).collect(),
+        enum_member_uses: all.enum_member_uses.into_iter().filter(|u| in_project(&u.enum_key)).collect(),
+        generic_open_origin: all.generic_open_origin.into_iter().filter(|(k, _)| in_project(k)).collect(),
+        type_arg_targets: all.type_arg_targets.into_iter().filter(|t| in_project(&t.target)).collect(),
         ..facts::FileFacts::default()
     };
 }

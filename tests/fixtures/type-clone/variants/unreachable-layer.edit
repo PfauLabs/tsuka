@@ -1,0 +1,8 @@
+Differently named types in separate directories with no import path between them stay silent.
+
+--- src/orders/checkout.ts
+import type { BillingRecord } from "../billing/record.js";
+
+export type CheckoutBilling = BillingRecord;
++++
+export const standalone = true;

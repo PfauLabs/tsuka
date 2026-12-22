@@ -1,0 +1,7 @@
+error[unread-data-field]: data field `JobRecord.traceTag` is populated in production but never read
+  --> src/types.ts:4:3
+   = evidence: populated in production at src/jobs.ts:7:5
+   = evidence: no production or test code reads `JobRecord.traceTag`, and `JobRecord` never escapes whole or through an entry point
+   = fix: remove `traceTag` from `JobRecord` and the sites that populate it
+   = legit if: `JobRecord` is serialized or read dynamically outside static TypeScript types
+

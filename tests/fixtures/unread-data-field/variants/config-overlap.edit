@@ -1,0 +1,12 @@
+Loading JobRecord through a strong config loader hands ownership to inert-config-field so unread-data-field does not double-report it.
+
+--- src/load.ts
++++
+import type { JobRecord } from "./types.js";
+
+declare function loadConfig<T>(raw: string): T;
+
+export function boot(raw: string): string {
+  const loaded = loadConfig<JobRecord>(raw);
+  return loaded.id;
+}

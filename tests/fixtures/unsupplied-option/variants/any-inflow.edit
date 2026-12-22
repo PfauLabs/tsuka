@@ -1,0 +1,10 @@
+Passing an `any`-typed value into a FetchOptions parameter marks FetchOptions as open_origin.
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+export function fetchOrders(url: string, raw: any): string {
+  return `${url}:${runFetch(url, raw)}`;
+}

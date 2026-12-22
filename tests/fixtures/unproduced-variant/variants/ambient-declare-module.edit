@@ -1,0 +1,28 @@
+An ambient declare module function returning a container with a project enum marks the enum open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+interface ExternalJobResult {
+  readonly state: JobState;
+}
+
+declare module nativeJobs {
+  export function inspect(id: string): Promise<ExternalJobResult>;
+}
+
+async function loadExternal(id: string): Promise<string> {
+  const res = await nativeJobs.inspect(id);
+  return describeJob(res.state);
+}
+
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  void loadExternal("1");
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

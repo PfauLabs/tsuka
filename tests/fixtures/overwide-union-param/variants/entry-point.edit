@@ -1,0 +1,6 @@
+A function reachable from the package entry point may be called with any arm externally.
+
+--- package.json
+{ "name": "app", "private": true }
++++
+{ "name": "app", "private": true, "main": "src/format.ts" }

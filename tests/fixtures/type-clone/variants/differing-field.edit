@@ -1,0 +1,9 @@
+Adding an extra field makes the shapes distinct.
+
+--- src/orders/invoice.ts
+  customerId: string;
+}
++++
+  customerId: string;
+  taxCents: number;
+}

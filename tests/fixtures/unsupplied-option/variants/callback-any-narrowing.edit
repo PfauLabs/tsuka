@@ -1,0 +1,20 @@
+A callback parameter that narrows an untyped `...args: any[]` dispatcher parameter marks FetchOptions as open_origin.
+
+--- src/caller.ts
+import { runFetch } from "./options.js";
++++
+import { type FetchOptions, runFetch } from "./options.js";
+
+function onEvent(_channel: string, _listener: (event: string, ...args: any[]) => void): void {}
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+export function fetchOrders(url: string, timeoutMs: number): string {
+  onEvent("fetch", (_ev, opts: FetchOptions) => {
+    runFetch(url, opts);
+  });
+  return runFetch(url, { timeoutMs });
+}

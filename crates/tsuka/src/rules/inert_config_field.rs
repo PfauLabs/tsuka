@@ -15,9 +15,18 @@ pub(super) const RULE: Rule = Rule {
     checks_tests: false,
 };
 
-/// Fields of configuration types (interfaces, object type aliases, classes, or Zod schemas) that production code
-/// loads/parses but never reads in production.
-fn check(index: &Index<'_>) -> Vec<Finding> {
+struct LoadedConfigs<'a> {
+    types_by_key: BTreeMap<&'a SymbolKey, &'a ConfigType>,
+    load_sites: BTreeMap<&'a SymbolKey, Vec<&'a Location>>,
+    loaded: BTreeSet<&'a SymbolKey>,
+}
+
+/// Every configuration type loaded in production, including nested configuration types reachable through its fields.
+pub(super) fn loaded_config_types<'a>(index: &'a Index<'a>) -> BTreeSet<&'a SymbolKey> {
+    collect_loaded_configs(index).loaded
+}
+
+fn collect_loaded_configs<'a>(index: &'a Index<'a>) -> LoadedConfigs<'a> {
     let mut types_by_key: BTreeMap<&SymbolKey, &ConfigType> = BTreeMap::new();
     for file in &index.facts.files {
         for cfg in &file.config_types {
@@ -38,7 +47,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
     if load_sites.is_empty() {
-        return Vec::new();
+        return LoadedConfigs { types_by_key, load_sites, loaded: BTreeSet::new() };
     }
 
     // Propagate loaded status to nested config types referenced by fields of a loaded config type.
@@ -55,6 +64,16 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 }
             }
         }
+    }
+    LoadedConfigs { types_by_key, load_sites, loaded }
+}
+
+/// Fields of configuration types (interfaces, object type aliases, classes, or Zod schemas) that production code
+/// loads/parses but never reads in production.
+fn check(index: &Index<'_>) -> Vec<Finding> {
+    let LoadedConfigs { types_by_key, load_sites, loaded } = collect_loaded_configs(index);
+    if loaded.is_empty() {
+        return Vec::new();
     }
 
     let mut findings = Vec::new();

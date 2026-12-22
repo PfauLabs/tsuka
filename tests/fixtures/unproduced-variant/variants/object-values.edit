@@ -1,0 +1,15 @@
+Reading enum values dynamically via Object.values marks the enum open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+export function run(startNow: boolean, urgent: boolean): string {
+  const all = Object.values(JobState);
+  const state = all.length > 0 ? createJob(startNow) : JobState.Pending;
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

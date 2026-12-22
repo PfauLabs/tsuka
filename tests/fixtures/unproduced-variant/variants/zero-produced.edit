@@ -1,0 +1,21 @@
+An enum with zero produced variants anywhere is treated as external/wire and stays silent.
+
+--- src/jobs.ts
+export function createJob(startNow: boolean): JobState {
+  return startNow ? JobState.Running : JobState.Pending;
+}
+
+export function describeJob(state: JobState): string {
++++
+export function describeJob(state: JobState): string {
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+export function run(state: JobState, urgent: boolean): string {
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

@@ -1,0 +1,53 @@
+Supplying children via JSX element body counts as supplying FetchOptions.children.
+
+--- tsconfig.json
+{ "compilerOptions": { "strict": true, "target": "es2022", "module": "nodenext", "noEmit": true }, "include": ["src"] }
++++
+{ "compilerOptions": { "strict": true, "target": "es2022", "module": "nodenext", "jsx": "preserve", "noEmit": true }, "include": ["src"] }
+--- src/options.ts
+export interface FetchOptions {
+  timeoutMs?: number;
+  dryRun?: boolean;
+  retries?: number;
+}
+
+export function runFetch(url: string, opts: FetchOptions): string {
+  const retries = opts.retries ?? 1;
+  const mode = opts.dryRun ? "dry" : "live";
+  const timeout = opts.timeoutMs ?? 5000;
+  return `${url}:${mode}:${retries}:${timeout}`;
+}
++++
+export interface FetchOptions {
+  timeoutMs?: number;
+  children?: string;
+  retries?: number;
+}
+
+export function runFetch(url: string, opts: FetchOptions): string {
+  const retries = opts.retries ?? 1;
+  const label = opts.children ?? "none";
+  const timeout = opts.timeoutMs ?? 5000;
+  return `${url}:${label}:${retries}:${timeout}`;
+}
+--- src/view.tsx
++++
+import type { FetchOptions } from "./options.js";
+import { runFetch } from "./options.js";
+
+declare namespace JSX {
+  interface Element {
+    tag: string;
+  }
+  interface ElementChildrenAttribute {
+    children: {};
+  }
+}
+
+function FetchView(props: FetchOptions): JSX.Element {
+  return { tag: runFetch("/view", props) };
+}
+
+export function renderView(label: string): JSX.Element {
+  return <FetchView>{label}</FetchView>;
+}

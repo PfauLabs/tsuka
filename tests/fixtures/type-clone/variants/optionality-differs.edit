@@ -1,0 +1,6 @@
+Differing optionality (`?`) distinguishes the two shapes.
+
+--- src/orders/invoice.ts
+  paid: boolean;
++++
+  paid?: boolean;

@@ -1,0 +1,1 @@
+- error[overwide-union-param]: `formatId`'s `input` accepts `number`, which no call passes

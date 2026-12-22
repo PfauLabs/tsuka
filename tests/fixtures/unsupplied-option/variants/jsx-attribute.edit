@@ -1,0 +1,24 @@
+Supplying dryRun as a JSX attribute on a component taking FetchOptions silences unsupplied-option.
+
+--- tsconfig.json
+{ "compilerOptions": { "strict": true, "target": "es2022", "module": "nodenext", "noEmit": true }, "include": ["src"] }
++++
+{ "compilerOptions": { "strict": true, "target": "es2022", "module": "nodenext", "jsx": "preserve", "noEmit": true }, "include": ["src"] }
+--- src/view.tsx
++++
+import type { FetchOptions } from "./options.js";
+import { runFetch } from "./options.js";
+
+declare namespace JSX {
+  interface Element {
+    tag: string;
+  }
+}
+
+function FetchView(props: FetchOptions): JSX.Element {
+  return { tag: runFetch("/view", props) };
+}
+
+export function renderView(dryRun: boolean): JSX.Element {
+  return <FetchView dryRun={dryRun} />;
+}

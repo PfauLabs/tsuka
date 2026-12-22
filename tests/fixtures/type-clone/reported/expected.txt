@@ -1,0 +1,6 @@
+error[type-clone]: `OrderInvoice` declares the same 5 fields as `BillingRecord` in src/billing/record.ts
+  --> src/orders/invoice.ts:1:18
+   = evidence: all 5 properties match `BillingRecord` at src/billing/record.ts:1:18 in name, optionality, readonly modifier, and resolved type
+   = fix: import `BillingRecord` from `src/billing/record.ts` instead, and remove `OrderInvoice`
+   = legit if: the two types represent separate domain models or boundary DTOs meant to evolve independently
+

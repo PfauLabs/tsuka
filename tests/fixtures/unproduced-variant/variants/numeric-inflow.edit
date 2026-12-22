@@ -1,0 +1,14 @@
+Flowing a plain number into a numeric enum slot marks the enum open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+export function run(startNow: boolean, urgent: boolean, code: number): string {
+  const state = createJob(startNow);
+  const tier: RetryTier = urgent ? selectTier(urgent) : code;
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

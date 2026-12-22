@@ -1,0 +1,6 @@
+An argument of type `any` may pass any arm of the union.
+
+--- src/main.ts
+export function render(first: string, second: string): string {
++++
+export function render(first: string, second: any): string {

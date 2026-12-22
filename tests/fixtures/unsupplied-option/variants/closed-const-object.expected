@@ -1,0 +1,1 @@
++ error[unsupplied-option]: optional property `GridOptions.minRowGap` is read in production but never supplied

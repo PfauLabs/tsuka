@@ -1,0 +1,14 @@
+A public declaration is chosen as the canonical home over a non-public duplicate.
+
+--- package.json
+{ "name": "app", "private": true }
++++
+{ "name": "app", "private": true, "main": "src/index.ts" }
+--- src/index.ts
++++
+export type { OrderInvoice } from "./orders/invoice.js";
+--- src/billing/link.ts
++++
+import type { OrderInvoice } from "../orders/invoice.js";
+
+export type LinkedOrder = OrderInvoice;

@@ -1,0 +1,8 @@
+error[overwide-union-param]: `formatId`'s `input` accepts `number`, which no call passes
+  --> src/format.ts:1:26
+   = evidence: 2 calls (tests included) pass `string`: src/main.ts:4:13, src/main.ts:5:13
+   = evidence: never passed: `number`
+   = evidence: `formatId` is not passed around as a value and is not reachable from an entry point
+   = fix: remove `number` from the type of `input` and simplify the handling in `formatId`
+   = legit if: callers outside the project pass `number`; then export `formatId` from an entry point
+

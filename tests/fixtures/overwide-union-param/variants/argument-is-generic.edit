@@ -1,0 +1,6 @@
+A generic type parameter argument may instantiate to any arm of the union.
+
+--- src/main.ts
+export function render(first: string, second: string): string {
++++
+export function render<T extends string | number>(first: string, second: T): string {

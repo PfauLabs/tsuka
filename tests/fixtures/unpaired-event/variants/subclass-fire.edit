@@ -1,0 +1,33 @@
+A subclass firing a protected backing emitter silences the never-fired finding.
+
+--- src/pool.ts
+  private readonly _onDidDrain = new Emitter<number>();
+  readonly onDidDrain: Event<number> = this._onDidDrain.event;
++++
+  protected readonly _onDidDrain = new Emitter<number>();
+  readonly onDidDrain: Event<number> = this._onDidDrain.event;
+--- src/pool.ts
+export function runPool(id: number, reason: string): void {
+  const pool = new WorkerPool();
+  pool.onDidStart((started) => console.log(started));
+  pool.onDidDrain((count) => console.log(count));
+  pool.start(id);
+  pool.stall(reason);
+  pool.dispose();
+}
++++
+export class ManagedPool extends WorkerPool {
+  drain(count: number): void {
+    this._onDidDrain.fire(count);
+  }
+}
+
+export function runPool(id: number, reason: string): void {
+  const pool = new ManagedPool();
+  pool.onDidStart((started) => console.log(started));
+  pool.onDidDrain((count) => console.log(count));
+  pool.start(id);
+  pool.stall(reason);
+  pool.drain(id);
+  pool.dispose();
+}

@@ -1,0 +1,10 @@
+Serializing an outer envelope with JSON.stringify transitively marks nested JobRecord as whole-read.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope): string {
+  return JSON.stringify(envelope);
+}

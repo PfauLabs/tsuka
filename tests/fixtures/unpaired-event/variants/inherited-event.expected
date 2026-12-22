@@ -1,0 +1,1 @@
+- error[unpaired-event]: event `WorkerPool.onDidStall` is fired but nothing subscribes to it

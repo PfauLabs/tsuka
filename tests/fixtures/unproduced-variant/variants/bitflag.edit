@@ -1,0 +1,14 @@
+Bitflag enum initializers silence unproduced-variant.
+
+--- src/jobs.ts
+export enum RetryTier {
+  Fast = 0,
+  Slow = 1,
+  Backoff = 2,
+}
++++
+export enum RetryTier {
+  Fast = 1 << 0,
+  Slow = 1 << 1,
+  Backoff = 1 << 2,
+}

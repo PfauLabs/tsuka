@@ -1,0 +1,1 @@
+- error[unpaired-event]: event `WorkerPool.onDidDrain` is subscribed to but never fired

@@ -1,0 +1,20 @@
+A type-predicate parameter (`param is T`) must accept the wider union to narrow it.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+export function formatId(input: string | number): input is number {
+  return typeof input === "number";
+}
+--- src/main.ts
+export function render(first: string, second: string): string {
+  const a = formatId(first);
+  const b = formatId(second);
+  return `${a}:${b}`;
+}
++++
+export function render(first: string, second: string): boolean {
+  return formatId(first) || formatId(second);
+}

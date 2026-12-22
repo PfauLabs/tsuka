@@ -1,0 +1,14 @@
+A type assertion to the enum marks it open-origin and silences the finding.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+export function run(startNow: boolean, urgent: boolean, raw: string): string {
+  const state = raw ? (raw as JobState) : createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

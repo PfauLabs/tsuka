@@ -1,0 +1,15 @@
+Wire/IPC `*Dto` and `*.protocol.ts` mirrors of domain types stay silent.
+
+--- src/orders/invoice.ts
+export interface OrderInvoice {
++++
+export interface OrderInvoiceDto {
+--- src/orders/order.protocol.ts
++++
+export interface WireOrder {
+  id: string;
+  customerId: string;
+  amountCents: number;
+  currency: string;
+  paid: boolean;
+}

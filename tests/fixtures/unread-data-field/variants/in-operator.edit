@@ -1,0 +1,11 @@
+Checking `"traceTag" in envelope.job` counts as a read of JobRecord.traceTag.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope): string {
+  const tagged = "traceTag" in envelope.job ? "tagged" : "plain";
+  return `${envelope.job.id}:${envelope.job.attempts}:${tagged}`;
+}

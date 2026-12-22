@@ -1,0 +1,28 @@
+error[unpaired-event]: event `orphan` on `JobBus` is emitted but nothing listens to it
+  --> src/bus.ts:6:5
+   = evidence: emitted at src/bus.ts:6:5
+   = evidence: no code, tests included, listens for `orphan` on `JobBus`; `JobBus` is internal and uses static event names
+   = fix: remove the `orphan` emit or add a listener for `orphan` on `JobBus`
+   = legit if: external consumers listen on `JobBus`, then export it from an entry point; or listeners register `orphan` dynamically
+
+error[unpaired-event]: event `ghost` on `JobBus` is listened to but never emitted
+  --> src/bus.ts:13:3
+   = evidence: listened to at src/bus.ts:13:3
+   = evidence: no code, tests included, emits `ghost` on `JobBus`; `JobBus` is internal and uses static event names
+   = fix: emit `ghost` on `JobBus` where the event occurs, or remove the dead listener
+   = legit if: `ghost` is emitted dynamically or by code outside this project
+
+error[unpaired-event]: event `WorkerPool.onDidStall` is fired but nothing subscribes to it
+  --> src/pool.ts:8:12
+   = evidence: fired at src/pool.ts:18:5
+   = evidence: no code, tests included, subscribes to `WorkerPool.onDidStall`; `WorkerPool` is not reachable from an entry point
+   = fix: remove `WorkerPool.onDidStall` and its backing emitter `_onDidStall`, or wire a subscriber to it
+   = legit if: external consumers subscribe to `WorkerPool.onDidStall`, then export `WorkerPool` from an entry point; or subscribers attach dynamically
+
+error[unpaired-event]: event `WorkerPool.onDidDrain` is subscribed to but never fired
+  --> src/pool.ts:11:12
+   = evidence: subscribed to at src/pool.ts:31:8
+   = evidence: backing emitter `WorkerPool._onDidDrain` is never fired anywhere (tests included) and does not escape `WorkerPool`
+   = fix: fire `WorkerPool._onDidDrain` where the event occurs, or remove `WorkerPool.onDidDrain` and its dead subscribers
+   = legit if: `_onDidDrain` is fired through reflection, a subclass hook, or a test double outside this project
+

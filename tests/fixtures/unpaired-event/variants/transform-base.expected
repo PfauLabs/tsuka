@@ -1,0 +1,2 @@
+- error[unpaired-event]: event `ghost` on `JobBus` is listened to but never emitted
+- error[unpaired-event]: event `orphan` on `JobBus` is emitted but nothing listens to it

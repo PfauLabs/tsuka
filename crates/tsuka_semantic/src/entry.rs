@@ -44,6 +44,9 @@ const SERVER_DEPS: &[&str] = &[
 
 pub(crate) struct PackageSurface {
     pub(crate) public: BTreeSet<SymbolKey>,
+    /// Project types appearing in input (contravariant) positions of public APIs (e.g. parameters of exported
+    /// functions), which external callers may construct or pass in.
+    pub(crate) public_inputs: BTreeSet<SymbolKey>,
     pub(crate) cli_only_packages: BTreeSet<String>,
 }
 
@@ -58,7 +61,11 @@ pub(crate) fn public_declarations(
 ) -> Result<PackageSurface, Error> {
     let packages = group_by_package(root, fs, files);
     if packages.is_empty() {
-        return Ok(PackageSurface { public: BTreeSet::new(), cli_only_packages: BTreeSet::new() });
+        return Ok(PackageSurface {
+            public: BTreeSet::new(),
+            public_inputs: BTreeSet::new(),
+            cli_only_packages: BTreeSet::new(),
+        });
     }
 
     let by_output = files_by_output_path(program, files);
@@ -91,11 +98,12 @@ pub(crate) fn public_declarations(
     }
 
     if entries.is_empty() {
-        return Ok(PackageSurface { public: BTreeSet::new(), cli_only_packages });
+        return Ok(PackageSurface { public: BTreeSet::new(), public_inputs: BTreeSet::new(), cli_only_packages });
     }
 
     let mut checker = program.get_type_checker(ctx);
     let mut public = BTreeSet::new();
+    let mut public_inputs = BTreeSet::new();
     let mut exported = Vec::new();
     let mut visited: BTreeSet<&'static str> = BTreeSet::new();
     for file in entries {
@@ -109,12 +117,13 @@ pub(crate) fn public_declarations(
         root,
         checker: &mut checker,
         public: &mut public,
+        public_inputs: &mut public_inputs,
         walked: BTreeSet::new(),
         members_walked: BTreeSet::new(),
         pending: Vec::new(),
     };
     exposure.run(exported);
-    Ok(PackageSurface { public, cli_only_packages })
+    Ok(PackageSurface { public, public_inputs, cli_only_packages })
 }
 
 fn is_cli_only_manifest(manifest: &Value) -> bool {
@@ -494,6 +503,7 @@ struct Exposure<'a> {
     root: &'a str,
     checker: &'a mut Checker,
     public: &'a mut BTreeSet<SymbolKey>,
+    public_inputs: &'a mut BTreeSet<SymbolKey>,
     /// Each type with whether outside code receives it (`true`) or passes it in.
     walked: BTreeSet<(P<Type>, bool)>,
     /// The project types whose members were walked, once each and for each direction: as an instance type, or as
@@ -525,6 +535,31 @@ impl Exposure<'_> {
         if !self.walked.insert((t, out)) {
             return;
         }
+        if let Some(alias) = t.alias().and_then(|alias| alias.symbol())
+            && let Some(key) = alias.declarations().first().and_then(|&d| key_of_declaration(self.root, d))
+        {
+            if out {
+                self.public.insert(key);
+            } else {
+                self.public_inputs.insert(key);
+            }
+        }
+        if t.flags().intersects(TypeFlags::EnumLike)
+            && let Some(symbol) = t.symbol()
+        {
+            let decl = symbol
+                .declarations()
+                .first()
+                .copied()
+                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
+            if let Some(key) = decl.and_then(|d| key_of_declaration(self.root, d)) {
+                if out {
+                    self.public.insert(key);
+                } else {
+                    self.public_inputs.insert(key);
+                }
+            }
+        }
         if t.flags().intersects(TypeFlags::UnionOrIntersection) {
             self.pending.extend(t.types().iter().map(|&part| (part, out)));
             return;
@@ -547,6 +582,8 @@ impl Exposure<'_> {
         };
         if out {
             self.public.insert(key);
+        } else {
+            self.public_inputs.insert(key);
         }
         if !self.members_walked.insert((symbol, t.object_flags().contains(ObjectFlags::Anonymous), out)) {
             return;

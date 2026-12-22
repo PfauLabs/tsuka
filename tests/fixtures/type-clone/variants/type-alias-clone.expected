@@ -1,0 +1,2 @@
+- error[type-clone]: `OrderInvoice` declares the same 5 fields as `BillingRecord` in src/billing/record.ts
++ error[type-clone]: `OrderInvoiceAlias` declares the same 5 fields as `BillingRecord` in src/billing/record.ts

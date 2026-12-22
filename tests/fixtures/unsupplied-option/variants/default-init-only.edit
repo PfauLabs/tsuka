@@ -1,0 +1,27 @@
+A parameter default `opts: FetchOptions = {}` alone does not count as a caller construction.
+
+--- src/options.ts
+export function runFetch(url: string, opts: FetchOptions): string {
++++
+export function runFetch(url: string, opts: FetchOptions = {}): string {
+--- src/caller.ts
+import { runFetch } from "./options.js";
+
+export function fetchUsers(url: string, timeoutMs: number, retries: number): string {
+  return runFetch(url, { timeoutMs, retries });
+}
+
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+import type { FetchOptions } from "./options.js";
+import { runFetch } from "./options.js";
+
+export function fetchUsers(url: string, opts: FetchOptions): string {
+  return `${url}:${runFetch(url, opts)}`;
+}
+
+export function fetchOrders(url: string): string {
+  return `${url}:${runFetch(url)}`;
+}
