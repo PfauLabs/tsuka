@@ -26,7 +26,7 @@
 **tsuka** type-checks your whole `tsconfig.json` project in Rust on [`tsrs`](https://github.com/oxc-project/tsrs) (TypeScript 7) and **proves cross-file defects and AI-generated bloat deterministically**:
 
 - **Sees the whole program** — traces calls, types, and `package.json` entry points across every file, including tests and callers outside `tsconfig.json`.
-- **Zero LLMs, byte-identical output** — **0.19s** on `valibot` (59K LOC), **0.44s** on `Roo-Code` (80K LOC, full `node_modules`), **0.73s** on `outline` (286K LOC).
+- **Zero LLMs, byte-identical output** — **0.19s** on `valibot` (59K LOC), **0.44s** on `Roo-Code` (80K LOC, full `node_modules`), **0.73s** on `outline` (286K LOC), **19.8s** on `vscode` (4.69M LOC).
 - **Prebuilt native binary** — runs directly via `npx @pfaulabs/tsuka` on macOS, Linux, and Windows with Node 18+ and no Rust toolchain.
 - **Verified `tsuka fix`** — narrows overwide types and dead null guards, deletes write-only state and unused contract members, and verifies every batch in memory with `tsrs`.
 
@@ -41,7 +41,7 @@ Prebuilt native binaries ship on npm for **macOS** (arm64, x64), **Linux** (x64,
 ```bash
 # Run directly (macOS / Linux / Windows)
 npx @pfaulabs/tsuka check --profile slop   # only the 4 highest-precision slop rules
-npx @pfaulabs/tsuka check                  # all 17 rules (slop errors + warnings)
+npx @pfaulabs/tsuka check                  # all 23 rules (slop errors + warnings)
 npx @pfaulabs/tsuka fix --dry-run          # preview mechanical fixes verified by tsrs
 npx @pfaulabs/tsuka fix                    # apply fixes
 ```
@@ -171,15 +171,15 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
 
 ## What it catches
 
-All **17 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Rules enter **`slop`** only after proving **~80%+ precision** on agent-written TypeScript; noisy rules were retired rather than shipped.
+All **23 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Rules enter **`slop`** only after proving **~80%+ precision** on agent-written TypeScript; noisy rules were retired rather than shipped.
 
-- **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
-- **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
-- **Errors, async &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or callbacks), [`time-in-test`](docs/rules/time-in-test.md).
+- **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`overwide-union-param`](docs/rules/overwide-union-param.md), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`unread-data-field`](docs/rules/unread-data-field.md), [`unsupplied-option`](docs/rules/unsupplied-option.md), [`unproduced-variant`](docs/rules/unproduced-variant.md), [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
+- **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
+- **Errors, async, events &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or event-loop callbacks), [`unpaired-event`](docs/rules/unpaired-event.md) (orphaned `Emitter<T>` and `EventEmitter` channels), [`time-in-test`](docs/rules/time-in-test.md).
 - **Module &amp; type architecture** — [`field-leak`](docs/rules/field-leak.md), [`module-cycle`](docs/rules/module-cycle.md), [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md).
 
 <details>
-<summary><b>Full rule catalog (4 <code>slop</code>, 3 <code>architecture</code> &amp; 10 <code>experimental</code> rules)</b></summary>
+<summary><b>Full rule catalog (4 <code>slop</code>, 3 <code>architecture</code> &amp; 16 <code>experimental</code> rules)</b></summary>
 
 | Rule (`slop`) | Precision | Autofix | Catches |
 |---|---:|:---:|---|
@@ -191,9 +191,9 @@ All **17 rules** run by default (`slop` as errors, `architecture` and `experimen
 | Group | Rules (`architecture` &amp; `experimental`) |
 |---|---|
 | **Architecture** | [`field-leak`](docs/rules/field-leak.md) · [`module-cycle`](docs/rules/module-cycle.md) · [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md) |
-| **Hollow layers** | [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
-| **Overwide contracts &amp; state** | [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)* · [`speculative-generic`](docs/rules/speculative-generic.md) · [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)* · [`write-only-state`](docs/rules/write-only-state.md) *(autofix)* · [`inert-config-field`](docs/rules/inert-config-field.md) |
-| **Errors, async &amp; tests** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`time-in-test`](docs/rules/time-in-test.md) |
+| **Hollow layers &amp; clones** | [`type-clone`](docs/rules/type-clone.md) · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
+| **Overwide contracts &amp; state** | [`overwide-union-param`](docs/rules/overwide-union-param.md) · [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)* · [`speculative-generic`](docs/rules/speculative-generic.md) · [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)* · [`write-only-state`](docs/rules/write-only-state.md) *(autofix)* · [`unread-data-field`](docs/rules/unread-data-field.md) · [`unsupplied-option`](docs/rules/unsupplied-option.md) · [`unproduced-variant`](docs/rules/unproduced-variant.md) · [`inert-config-field`](docs/rules/inert-config-field.md) |
+| **Errors, async, events &amp; tests** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`unpaired-event`](docs/rules/unpaired-event.md) · [`time-in-test`](docs/rules/time-in-test.md) |
 
 </details>
 
