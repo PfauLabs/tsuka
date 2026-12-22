@@ -236,6 +236,16 @@ fn intern_key<'a>(
 /// Form (a): Strict string-keyed internal `EventEmitter` (`.on`/`.emit`) components.
 fn check_string_emitters(index: &Index<'_>, findings: &mut Vec<Finding>) {
     let mut emitter_meta: BTreeMap<&SymbolKey, EmitterMeta> = BTreeMap::new();
+    for file in &index.facts.files {
+        for entry in &file.string_emitter_types {
+            let meta = emitter_meta.entry(&entry.key).or_default();
+            meta.is_emitter |= entry.is_emitter;
+            meta.has_non_emitter_external_base |= entry.has_non_emitter_external_base;
+        }
+    }
+    if !emitter_meta.values().any(|meta| meta.is_emitter) {
+        return;
+    }
     let mut node_ids: BTreeMap<&SymbolKey, usize> = BTreeMap::new();
     let mut keys: Vec<&SymbolKey> = Vec::new();
     for &k in index.classes.keys() {
@@ -244,19 +254,13 @@ fn check_string_emitters(index: &Index<'_>, findings: &mut Vec<Finding>) {
     for &k in index.interfaces.keys() {
         intern_key(k, &mut node_ids, &mut keys);
     }
+    for &k in emitter_meta.keys() {
+        intern_key(k, &mut node_ids, &mut keys);
+    }
     for file in &index.facts.files {
-        for entry in &file.string_emitter_types {
-            intern_key(&entry.key, &mut node_ids, &mut keys);
-            let meta = emitter_meta.entry(&entry.key).or_default();
-            meta.is_emitter |= entry.is_emitter;
-            meta.has_non_emitter_external_base |= entry.has_non_emitter_external_base;
-        }
         for op in &file.string_events {
             intern_key(&op.owner, &mut node_ids, &mut keys);
         }
-    }
-    if emitter_meta.is_empty() {
-        return;
     }
     let mut uf = UnionFind::new(keys.len());
     for class in index.classes.values() {

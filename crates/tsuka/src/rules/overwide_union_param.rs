@@ -17,29 +17,19 @@ pub(super) const RULE: Rule = Rule {
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for function in index.functions.values() {
-        if function.has_var_type_annotation || index.used_as_value(&function.key) {
-            continue;
-        }
-        let Some(scope) = invariant_argument::contract_scope(index, function) else {
-            continue;
-        };
-        if matches!(scope, ContractScope::InternalMethod(_)) && index.read_structurally(&function.key.name) {
-            continue;
-        }
-        if !function
-            .params
-            .iter()
-            .take_while(|param| !param.rest)
-            .any(|param| !param.union_arms.is_empty() && param.union_narrowed)
+        if function.has_var_type_annotation
+            || !function
+                .params
+                .iter()
+                .take_while(|param| !param.rest)
+                .any(|param| !param.union_arms.is_empty() && param.union_narrowed)
         {
             continue;
         }
-        let (in_tests, production): (Vec<&Call>, Vec<&Call>) =
-            index.calls_of(&function.key).iter().partition(|call| index.in_test(&call.at));
-        if production.len() < 2 {
+        let Some((scope, production, in_tests)) = invariant_argument::split_calls(index, function) else {
             continue;
-        }
-        let invariant = invariant_argument::invariant_positions(index, function);
+        };
+        let invariant = invariant_argument::invariant_positions_for(function, &production, &in_tests);
         let mut display: Option<String> = None;
         for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
             if param.union_arms.is_empty() || !param.union_narrowed || invariant.contains(&position) {
@@ -107,9 +97,9 @@ fn param_finding(
     for (i, arm) in param.union_arms.iter().enumerate() {
         let bit = 1u32.checked_shl(u32::try_from(i).unwrap_or(u32::MAX)).unwrap_or(0);
         if (used_mask & bit) != 0 {
-            used.push(arm.text.as_str());
+            used.push(arm.as_str());
         } else {
-            unused.push(arm.text.as_str());
+            unused.push(arm.as_str());
         }
     }
     let used_text = snippet(&used.join(" | "), 40);

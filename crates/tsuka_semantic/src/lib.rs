@@ -259,7 +259,6 @@ fn keep_project_evidence(facts: &mut facts::FileFacts, project: &BTreeSet<String
         test_cases: all.test_cases,
         is_worker_thread: all.is_worker_thread,
         supplied_props: all.supplied_props.into_iter().filter(|s| in_project(&s.prop)).collect(),
-        constructed_interfaces: all.constructed_interfaces.into_iter().filter(|c| in_project(&c.interface)).collect(),
         open_origin: all.open_origin.into_iter().filter(in_project).collect(),
         emitter_fires: all.emitter_fires.into_iter().filter(|f| in_project(&f.emitter_field)).collect(),
         string_events: all.string_events.into_iter().filter(|op| in_project(&op.owner)).collect(),

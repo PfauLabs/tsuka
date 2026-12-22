@@ -182,16 +182,9 @@ impl Extractor<'_> {
             out.push(key);
         }
         if t.flags().intersects(TypeFlags::EnumLike)
-            && let Some(sym) = t.symbol()
+            && let Some(key) = self.enum_type_key(t)
         {
-            let decl = sym
-                .declarations()
-                .first()
-                .copied()
-                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
-            if let Some(key) = decl.and_then(|d| self.decl_key(d)) {
-                out.push(key);
-            }
+            out.push(key);
         }
         if t.flags().intersects(TypeFlags::UnionOrIntersection) {
             for &part in t.types() {

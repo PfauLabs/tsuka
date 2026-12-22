@@ -132,17 +132,25 @@ pub(super) fn invariant_positions(index: &Index<'_>, function: &Function) -> BTr
     let Some((_, production, in_tests)) = split_calls(index, function) else {
         return BTreeSet::new();
     };
+    invariant_positions_for(function, &production, &in_tests)
+}
+
+pub(super) fn invariant_positions_for(
+    function: &Function,
+    production: &[&Call],
+    in_tests: &[&Call],
+) -> BTreeSet<usize> {
     function
         .params
         .iter()
         .enumerate()
         .take_while(|(_, param)| !param.rest)
-        .filter(|&(position, param)| classify_param(position, param, &production, &in_tests).is_some())
+        .filter(|&(position, param)| classify_param(position, param, production, in_tests).is_some())
         .map(|(position, _)| position)
         .collect()
 }
 
-fn split_calls<'a>(
+pub(super) fn split_calls<'a>(
     index: &Index<'a>,
     function: &Function,
 ) -> Option<(ContractScope<'a>, Vec<&'a Call>, Vec<&'a Call>)> {

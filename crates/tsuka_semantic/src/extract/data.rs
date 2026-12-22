@@ -6,21 +6,10 @@ use tsrs_checker::{Signature, Type};
 use tsrs_core::P;
 
 use super::{
-    Extractor, declared_in_libs, in_declaration_file, is_async_fn, member_or_ident, own_params, static_member_names,
-    string_literal,
+    Extractor, PRIMITIVE_TYPES, declared_in_libs, in_declaration_file, is_async_fn, is_const_type_reference,
+    member_or_ident, own_params, static_member_names, string_literal,
 };
-use crate::facts::{ConstructedInterface, Import, Location, Ref, RefKind, SuppliedProp, SymbolKey};
-
-const PRIMITIVE_OR_EMPTY: TypeFlags = TypeFlags::StringLike
-    .union(TypeFlags::NumberLike)
-    .union(TypeFlags::BooleanLike)
-    .union(TypeFlags::BigIntLike)
-    .union(TypeFlags::ESSymbolLike)
-    .union(TypeFlags::Void)
-    .union(TypeFlags::Undefined)
-    .union(TypeFlags::Null)
-    .union(TypeFlags::Never)
-    .union(TypeFlags::AnyOrUnknown);
+use crate::facts::{Import, Location, Ref, RefKind, SuppliedProp, SymbolKey};
 
 const TRANSPARENT_CONTAINERS: &[&str] = &[
     "Array",
@@ -55,6 +44,7 @@ impl InitContext {
 #[derive(Clone, Copy)]
 enum InterfaceWalk {
     Nominal,
+    NominalWithEnums,
     WithAnonymousProps,
 }
 
@@ -65,7 +55,7 @@ struct TargetInterface {
 
 impl Extractor<'_> {
     /// Tracks object literals contextually typed as a project interface (or `Partial`/`Readonly`/`Required` of one):
-    /// records `ConstructedInterface`, `SuppliedProp` for static properties, `open_origin` for spreads or computed
+    /// records `constructed_interfaces`, `SuppliedProp` for static properties, `open_origin` for spreads or computed
     /// property names, and checks nested property initializers for non-literal inflows.
     pub(super) fn data_object_literal(&mut self, literal: P<Node>) {
         let Some(contextual) = self.checker.get_contextual_type_exported(literal, ContextFlags::None) else {
@@ -76,13 +66,8 @@ impl Extractor<'_> {
             return;
         }
         let init_ctx = if is_parameter_default_init(literal) { InitContext::ParamDefault } else { InitContext::Normal };
-        let at = self.loc(literal);
-        for target in &targets {
-            self.facts.constructed_interfaces.push(ConstructedInterface {
-                interface: target.key.clone(),
-                at: at.clone(),
-                in_default_init: init_ctx.is_default(),
-            });
+        if self.is_production() && !init_ctx.is_default() {
+            self.facts.constructed_interfaces.extend(targets.iter().map(|target| target.key.clone()));
         }
         for &prop in literal.as_object_literal_expression().properties.nodes() {
             match prop.kind() {
@@ -121,7 +106,7 @@ impl Extractor<'_> {
     }
 
     /// Tracks JSX elements (`<Comp ...>` / `<Comp ... />`) whose component props type is a project interface:
-    /// records `ConstructedInterface`, `SuppliedProp` for each attribute and non-whitespace children, `open_origin`
+    /// records `constructed_interfaces`, `SuppliedProp` for each attribute and non-whitespace children, `open_origin`
     /// for spread attributes, and checks attribute expression inflows.
     pub(super) fn data_jsx_element(&mut self, node: P<Node>) {
         let (tag_name, attributes) = match node.kind() {
@@ -146,12 +131,8 @@ impl Extractor<'_> {
             return;
         }
         let at = self.loc(node);
-        for target in &targets {
-            self.facts.constructed_interfaces.push(ConstructedInterface {
-                interface: target.key.clone(),
-                at: at.clone(),
-                in_default_init: false,
-            });
+        if self.is_production() {
+            self.facts.constructed_interfaces.extend(targets.iter().map(|target| target.key.clone()));
         }
         for &attr in attributes.as_jsx_attributes().properties().nodes() {
             match attr.kind() {
@@ -185,10 +166,11 @@ impl Extractor<'_> {
     }
 
     /// Marks project interfaces and enums targeted by `x as T` / `<T>x` assertions as `open_origin` (skipping
-    /// `as const` and pure non-null narrowings where the non-nullable operand type is already identical to the target),
-    /// and marks source return interfaces open on function-type assertions that change the return interface.
+    /// `as const`, pure non-null narrowings where the non-nullable operand type is already identical to the target,
+    /// and widening an enum member `E.A as E` to its own enum), and marks source return interfaces open on
+    /// function-type assertions that change the return interface.
     pub(super) fn data_assertion(&mut self, node: P<Node>) {
-        if is_const_assertion(node) {
+        if node.type_node().is_some_and(is_const_type_reference) {
             return;
         }
         let target_ty = self.checker.get_type_at_location(node);
@@ -198,19 +180,20 @@ impl Extractor<'_> {
             self.checker.get_non_nullable_type(src)
         });
         if let Some(src_nn) = src_nn {
+            if src_nn.symbol() == dst_nn.symbol() && self.checker.is_type_identical_to(src_nn, dst_nn) {
+                return;
+            }
+            if src_nn.flags().intersects(TypeFlags::EnumLike)
+                && dst_nn.flags().intersects(TypeFlags::EnumLike)
+                && let Some(src_enum) = self.enum_type_key(src_nn)
+                && self.enum_type_key(dst_nn).as_ref() == Some(&src_enum)
+            {
+                return;
+            }
             self.check_fn_assertion(src_nn, dst_nn);
         }
-        let mut keys = Vec::new();
-        self.collect_assertion_targets(target_ty, 0, &mut keys);
-        if keys.is_empty() {
-            return;
-        }
-        if let Some(src_nn) = src_nn
-            && src_nn.symbol() == dst_nn.symbol()
-            && self.checker.is_type_identical_to(src_nn, dst_nn)
-        {
-            return;
-        }
+        let mut keys = BTreeSet::new();
+        self.collect_reachable_interfaces(target_ty, 0, InterfaceWalk::NominalWithEnums, &mut keys);
         self.facts.open_origin.extend(keys);
     }
 
@@ -295,24 +278,31 @@ impl Extractor<'_> {
         if !has_non_primitive_param_annotation(params) {
             return;
         }
-        if let Some(ctx) = self.checker.get_contextual_type_exported(func, ContextFlags::None) {
-            let ctx_nn = self.checker.get_non_nullable_type(ctx);
-            if ctx.flags().intersects(TypeFlags::AnyOrUnknown)
-                || ctx_nn.flags().intersects(TypeFlags::AnyOrUnknown)
-                || is_lib_function_type(ctx_nn)
-            {
-                self.mark_annotated_params_open(params);
-                return;
-            }
-            let sigs = self.call_signatures_of(ctx_nn);
-            if !sigs.is_empty() {
-                self.mark_narrowed_params_open(params, &sigs);
-                return;
-            }
+        if let Some(ctx) = self.checker.get_contextual_type_exported(func, ContextFlags::None)
+            && self.check_callback_against_contextual_type(ctx, params)
+        {
+            return;
         }
         if self.is_in_external_or_untyped_dispatch(func) {
             self.mark_annotated_params_open(params);
         }
+    }
+
+    fn check_callback_against_contextual_type(&mut self, ctx: P<Type>, params: &[P<Node>]) -> bool {
+        let ctx_nn = self.checker.get_non_nullable_type(ctx);
+        if ctx.flags().intersects(TypeFlags::AnyOrUnknown)
+            || ctx_nn.flags().intersects(TypeFlags::AnyOrUnknown)
+            || is_lib_function_type(ctx_nn)
+        {
+            self.mark_annotated_params_open(params);
+            return true;
+        }
+        let sigs = self.call_signatures_of(ctx_nn);
+        if !sigs.is_empty() {
+            self.mark_narrowed_params_open(params, &sigs);
+            return true;
+        }
+        false
     }
 
     /// Marks project interfaces reachable from overriding method parameters as `open_origin` when a base class or
@@ -379,17 +369,7 @@ impl Extractor<'_> {
             let prop_name = ast::get_property_name_for_property_name_node(name);
             if let Some(prop_sym) = self.checker.get_property_of_type_exported(ctx_nn, &prop_name) {
                 let prop_ty = self.checker.get_type_of_symbol_exported(prop_sym);
-                let prop_nn = self.checker.get_non_nullable_type(prop_ty);
-                if prop_ty.flags().intersects(TypeFlags::AnyOrUnknown)
-                    || prop_nn.flags().intersects(TypeFlags::AnyOrUnknown)
-                    || is_lib_function_type(prop_nn)
-                {
-                    self.mark_annotated_params_open(params);
-                    return;
-                }
-                let sigs = self.call_signatures_of(prop_nn);
-                if !sigs.is_empty() {
-                    self.mark_narrowed_params_open(params, &sigs);
+                if self.check_callback_against_contextual_type(prop_ty, params) {
                     return;
                 }
             }
@@ -746,32 +726,43 @@ impl Extractor<'_> {
                     return;
                 };
                 let src_ty = self.checker.get_type_of_symbol_exported(val_sym);
-                let src_nn = self.checker.get_non_nullable_type(src_ty);
                 let target_nn = self.checker.get_non_nullable_type(prop_ty);
-                if src_ty.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
-                    || src_nn.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
-                    || val_sym.declarations().iter().any(|&d| is_external_decl(d))
-                {
+                if val_sym.declarations().iter().any(|&d| is_external_decl(d)) {
                     self.mark_targets_open(&nested_targets);
                     return;
                 }
-                if !self.is_same_interface_flow(src_nn, &nested_targets) {
-                    let at = self.loc(prop);
-                    if let Some(lit) = val_sym
-                        .declarations()
-                        .first()
-                        .copied()
-                        .and_then(|decl| self.closed_const_object_literal(decl, prop, src_nn))
-                    {
-                        self.record_closed_const_object(lit, target_nn, src_nn, &nested_targets, &at);
-                    } else {
-                        self.record_anonymous_props(src_nn, &nested_targets, &at);
-                        self.mark_targets_open(&nested_targets);
-                    }
-                }
+                let decl = val_sym.declarations().first().copied();
+                self.check_interface_inflow_value(prop, decl, src_ty, target_nn, &nested_targets);
             }
             _ => {}
         }
+    }
+
+    fn check_interface_inflow_value(
+        &mut self,
+        site: P<Node>,
+        decl: Option<P<Node>>,
+        src_ty: P<Type>,
+        target_nn: P<Type>,
+        targets: &[TargetInterface],
+    ) {
+        let src_nn = self.checker.get_non_nullable_type(src_ty);
+        if src_ty.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
+            || src_nn.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
+        {
+            self.mark_targets_open(targets);
+            return;
+        }
+        if self.is_same_interface_flow(src_nn, targets) {
+            return;
+        }
+        let at = self.loc(site);
+        if let Some(lit) = decl.and_then(|d| self.closed_const_object_literal(d, site, src_nn)) {
+            self.record_closed_const_object(lit, target_nn, src_nn, targets, &at);
+            return;
+        }
+        self.record_anonymous_props(src_nn, targets, &at);
+        self.mark_targets_open(targets);
     }
 
     fn check_inflow(&mut self, value_expr: P<Node>, target_ty: P<Type>, depth: u32) {
@@ -810,31 +801,13 @@ impl Extractor<'_> {
         if targets.is_empty() {
             return;
         }
-        let src_ty = self.checker.get_type_at_location(expr);
-        let src_nn = self.checker.get_non_nullable_type(src_ty);
-        if src_ty.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
-            || src_nn.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable)
-        {
-            self.mark_targets_open(&targets);
-            return;
-        }
         if self.is_external_value_source(expr) {
             self.mark_targets_open(&targets);
             return;
         }
-        if self.is_same_interface_flow(src_nn, &targets) {
-            return;
-        }
-        let at = self.loc(expr);
-        if expr.kind() == Kind::Identifier
-            && let Some(decl) = self.resolve_decl(expr)
-            && let Some(lit) = self.closed_const_object_literal(decl, expr, src_nn)
-        {
-            self.record_closed_const_object(lit, target_nn, src_nn, &targets, &at);
-            return;
-        }
-        self.record_anonymous_props(src_nn, &targets, &at);
-        self.mark_targets_open(&targets);
+        let src_ty = self.checker.get_type_at_location(expr);
+        let decl = (expr.kind() == Kind::Identifier).then(|| self.resolve_decl(expr)).flatten();
+        self.check_interface_inflow_value(expr, decl, src_ty, target_nn, &targets);
     }
 
     fn check_container_inflow(&mut self, expr: P<Node>, target_nn: P<Type>, depth: u32) {
@@ -994,12 +967,8 @@ impl Extractor<'_> {
         targets: &[TargetInterface],
         at: &Location,
     ) {
-        for target in targets {
-            self.facts.constructed_interfaces.push(ConstructedInterface {
-                interface: target.key.clone(),
-                at: at.clone(),
-                in_default_init: false,
-            });
+        if self.is_production() {
+            self.facts.constructed_interfaces.extend(targets.iter().map(|target| target.key.clone()));
         }
         self.record_anonymous_props(src_nn, targets, at);
         for &prop in literal.as_object_literal_expression().properties.nodes() {
@@ -1022,6 +991,10 @@ impl Extractor<'_> {
 
     fn interface_decl_key(&mut self, t: P<Type>) -> Option<SymbolKey> {
         let sym = t.symbol().filter(|s| s.flags().contains(SymbolFlags::Interface))?;
+        self.interface_symbol_key(sym)
+    }
+
+    fn interface_symbol_key(&mut self, sym: P<Symbol>) -> Option<SymbolKey> {
         let [decl] = sym.declarations() else {
             return None;
         };
@@ -1197,8 +1170,7 @@ impl Extractor<'_> {
             return;
         }
         let flags = t.flags();
-        if flags.intersects(PRIMITIVE_OR_EMPTY) && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object)
-        {
+        if flags.intersects(PRIMITIVE_TYPES) && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object) {
             return;
         }
         if flags.intersects(TypeFlags::UnionOrIntersection) {
@@ -1260,66 +1232,10 @@ impl Extractor<'_> {
         seen: &mut BTreeSet<SymbolKey>,
         out: &mut Vec<TargetInterface>,
     ) {
-        let [decl] = symbol.declarations() else {
-            return;
-        };
-        if decl.kind() != Kind::InterfaceDeclaration || decl.flags().contains(NodeFlags::Ambient) {
-            return;
-        }
-        let Some(key) = self.decl_key(*decl) else {
-            return;
-        };
-        if seen.insert(key.clone()) {
-            out.push(TargetInterface { key, declared_type: ty });
-        }
-    }
-
-    fn collect_assertion_targets(&mut self, t: P<Type>, depth: u32, out: &mut Vec<SymbolKey>) {
-        if depth > 4 {
-            return;
-        }
-        let flags = t.flags();
-        if flags.intersects(TypeFlags::EnumLike)
-            && let Some(sym) = t.symbol()
+        if let Some(key) = self.interface_symbol_key(symbol)
+            && seen.insert(key.clone())
         {
-            let decl = sym
-                .declarations()
-                .first()
-                .copied()
-                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
-            if let Some(key) = decl.and_then(|d| self.decl_key(d)) {
-                out.push(key);
-            }
-        }
-        if flags.intersects(TypeFlags::UnionOrIntersection) {
-            for &part in t.types() {
-                self.collect_assertion_targets(part, depth + 1, out);
-            }
-            return;
-        }
-        if !flags.contains(TypeFlags::Object) {
-            return;
-        }
-        if let Some(inner) = unwrap_safe_utility_alias(t) {
-            self.collect_assertion_targets(inner, depth + 1, out);
-            return;
-        }
-        if let Some(sym) = t.symbol().filter(|s| s.flags().contains(SymbolFlags::Interface)) {
-            if let [decl] = sym.declarations()
-                && decl.kind() == Kind::InterfaceDeclaration
-                && !decl.flags().contains(NodeFlags::Ambient)
-                && let Some(key) = self.decl_key(*decl)
-            {
-                out.push(key);
-            }
-        } else if t.object_flags().contains(ObjectFlags::Mapped) {
-            let mut seen = BTreeSet::new();
-            let mut targets = Vec::new();
-            self.collect_mapped_target_interfaces(t, depth + 1, &mut seen, &mut targets);
-            out.extend(targets.into_iter().map(|target| target.key));
-        }
-        for &arg in self.reference_arguments(t) {
-            self.collect_assertion_targets(arg, depth + 1, out);
+            out.push(TargetInterface { key, declared_type: ty });
         }
     }
 
@@ -1414,8 +1330,13 @@ impl Extractor<'_> {
             return;
         }
         let flags = t.flags();
-        if flags.intersects(PRIMITIVE_OR_EMPTY) && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object)
+        if matches!(walk, InterfaceWalk::NominalWithEnums)
+            && flags.intersects(TypeFlags::EnumLike)
+            && let Some(key) = self.enum_type_key(t)
         {
+            out.insert(key);
+        }
+        if flags.intersects(PRIMITIVE_TYPES) && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object) {
             return;
         }
         if flags.intersects(TypeFlags::UnionOrIntersection) {
@@ -1558,16 +1479,6 @@ fn has_meaningful_jsx_children(jsx_element: P<Node>) -> bool {
         Kind::JsxExpression => child.expression().is_some(),
         _ => true,
     })
-}
-
-fn is_const_assertion(node: P<Node>) -> bool {
-    let Some(type_node) = node.type_node() else {
-        return false;
-    };
-    type_node.kind() == Kind::TypeReference && {
-        let name = type_node.as_type_reference_node().type_name;
-        name.kind() == Kind::Identifier && name.text() == "const"
-    }
 }
 
 fn peel_inflow_wrappers(mut node: P<Node>) -> P<Node> {

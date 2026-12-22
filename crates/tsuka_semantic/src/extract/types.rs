@@ -680,8 +680,7 @@ impl Extractor<'_> {
 
     /// Structural fingerprint of a module-level, non-ambient, non-generic, unmerged `interface` without `extends`.
     pub(super) fn type_shape_interface(&mut self, interface: P<Node>) {
-        if ast::get_containing_function(interface).is_some()
-            || !interface.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
+        if !interface.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
             || interface.flags().contains(NodeFlags::Ambient)
             || !interface.type_parameters().is_empty()
             || ast::get_heritage_clause(interface, Kind::ExtendsKeyword).is_some()
@@ -699,8 +698,7 @@ impl Extractor<'_> {
 
     /// Structural fingerprint of a module-level, non-ambient, non-generic `type X = { ... }` object literal alias.
     pub(super) fn type_shape_alias(&mut self, alias: P<Node>) {
-        if ast::get_containing_function(alias).is_some()
-            || !alias.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
+        if !alias.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
             || alias.flags().contains(NodeFlags::Ambient)
             || !alias.type_parameters().is_empty()
         {
@@ -744,7 +742,7 @@ impl Extractor<'_> {
             }
             let optional = member.question_token().is_some();
             let readonly = ast::has_syntactic_modifier(member, ModifierFlags::Readonly);
-            fields.push((prop_name_text(name_node), optional, readonly, type_bytes));
+            fields.push((super::key_name(name_node), optional, readonly, type_bytes));
         }
         fields.sort_by(|a, b| a.0.cmp(b.0));
         if fields.windows(2).any(|pair| pair[0].0 == pair[1].0) {
@@ -1281,13 +1279,6 @@ fn all_same_literal_family(arms: &[P<Type>]) -> bool {
     const FAMILIES: [TypeFlags; 4] =
         [TypeFlags::StringLiteral, TypeFlags::NumberLiteral, TypeFlags::BooleanLiteral, TypeFlags::BigIntLiteral];
     FAMILIES.iter().any(|&family| arms.iter().all(|arm| arm.flags().contains(family)))
-}
-
-fn prop_name_text(name: P<Node>) -> &'static str {
-    match name.kind() {
-        Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral | Kind::NumericLiteral => name.text(),
-        _ => source_text(name),
-    }
 }
 
 fn push_u32(out: &mut Vec<u8>, value: u32) {

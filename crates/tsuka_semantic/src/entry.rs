@@ -12,7 +12,7 @@ use tsrs_tsoptions::outputpaths::{ForceEmitPaths, get_output_paths_for};
 use tsrs_vfs::FS;
 
 use crate::Error;
-use crate::extract::{key_of_declaration, resolve_alias};
+use crate::extract::{enum_decl_of_type, key_of_declaration, resolve_alias};
 use crate::facts::SymbolKey;
 
 const ASSET_EXTENSIONS: &[&str] = &[
@@ -545,19 +545,12 @@ impl Exposure<'_> {
             }
         }
         if t.flags().intersects(TypeFlags::EnumLike)
-            && let Some(symbol) = t.symbol()
+            && let Some(key) = enum_decl_of_type(t).and_then(|d| key_of_declaration(self.root, d))
         {
-            let decl = symbol
-                .declarations()
-                .first()
-                .copied()
-                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
-            if let Some(key) = decl.and_then(|d| key_of_declaration(self.root, d)) {
-                if out {
-                    self.public.insert(key);
-                } else {
-                    self.public_inputs.insert(key);
-                }
+            if out {
+                self.public.insert(key);
+            } else {
+                self.public_inputs.insert(key);
             }
         }
         if t.flags().intersects(TypeFlags::UnionOrIntersection) {

@@ -4,12 +4,11 @@ use tsrs_checker::types::{ObjectFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 
 use super::{
-    Extractor, callee_function, callee_function_or_method, implementation, is_async_fn, is_equality, literal,
-    own_params, single_var_statement, source_text, static_member_names, string_literal, stubs, types,
+    Extractor, ascend_parens, callee_function, callee_function_or_method, implementation, is_async_fn, is_equality,
+    literal, own_params, single_var_statement, source_text, static_member_names, string_literal, stubs, types,
 };
 use crate::facts::{
-    Arg, ArgValue, Call, CallEdge, Forward, Function, Location, Param, ParamDefault, SymbolKey, Target,
-    TypeReplacement, UnionArm,
+    Arg, ArgValue, Call, CallEdge, Forward, Function, Location, Param, ParamDefault, SymbolKey, Target, TypeReplacement,
 };
 
 impl Extractor<'_> {
@@ -78,16 +77,16 @@ impl Extractor<'_> {
         let non_nullish_type = type_node.and_then(|node| {
             types::strip_nullish_type_text(node).map(|text| TypeReplacement { at: self.loc(node), text })
         });
-        let (union_arms, union_type_at, default_arm_mask) = if let Some(arm_types) = self.union_param_arms(param)
+        let (union_arms, default_arm_mask) = if let Some(arm_types) = self.union_param_arms(param)
             && let Some(type_node) = type_node
             && let Some(arm_nodes) = types::collect_union_arm_nodes(type_node)
         {
-            let arms = arm_nodes.into_iter().map(|arm| UnionArm { text: source_text(arm).trim().to_owned() }).collect();
+            let arms = arm_nodes.into_iter().map(|arm| source_text(arm).trim().to_owned()).collect();
             let default_mask =
                 initializer.map_or(0, |init| self.match_union_arms(init, &arm_types).unwrap_or(u32::MAX));
-            (arms, Some(self.loc(type_node)), default_mask)
+            (arms, default_mask)
         } else {
-            (Vec::new(), None, 0)
+            (Vec::new(), 0)
         };
         let union_narrowed = !union_arms.is_empty()
             && param.symbol().is_some_and(|param_sym| {
@@ -106,7 +105,6 @@ impl Extractor<'_> {
             question: question_token.map(|token| self.loc(token)),
             non_nullish_type,
             union_arms,
-            union_type_at,
             default_arm_mask,
             union_narrowed,
         }
@@ -688,11 +686,7 @@ impl Extractor<'_> {
 }
 
 fn is_typeof_undefined(typeof_node: P<Node>) -> bool {
-    let mut current = typeof_node;
-    while let Some(parent) = current.parent().filter(|p| p.kind() == Kind::ParenthesizedExpression) {
-        current = parent;
-    }
-    let Some(parent) = current.parent().filter(|p| p.kind() == Kind::BinaryExpression) else {
+    let Some((parent, current)) = ascend_parens(typeof_node).filter(|(p, _)| p.kind() == Kind::BinaryExpression) else {
         return false;
     };
     let data = parent.as_binary_expression();

@@ -4,8 +4,8 @@ use tsrs_checker::{Signature, Type};
 use tsrs_core::P;
 
 use super::{
-    Extractor, ascend_parens, callee_function, declared_in_libs, in_declaration_file, is_async_fn, is_equality,
-    member_or_ident, peel_type_wrappers, static_member_names, string_literal,
+    Extractor, ascend_parens, callee_function, declared_in_libs, enum_decl_of_type, in_declaration_file, is_async_fn,
+    is_equality, member_or_ident, peel_type_wrappers, static_member_names, string_literal,
 };
 use crate::facts::{EnumDecl, EnumMember, EnumMemberUse, EnumUseKind, SymbolKey, TypeArgTarget};
 
@@ -47,24 +47,14 @@ impl Extractor<'_> {
         if raw_members.len() < 2 {
             return;
         }
-        let is_const = ast::has_syntactic_modifier(node, ModifierFlags::Const);
-        let mut is_numeric = false;
         let mut is_bitflag = false;
         let mut members = Vec::with_capacity(raw_members.len());
         for &member in raw_members {
             let Some(member_key) = self.decl_key(member) else {
                 continue;
             };
-            match member.initializer() {
-                None => is_numeric = true,
-                Some(init) => {
-                    if string_literal(init).is_none() {
-                        is_numeric = true;
-                    }
-                    if contains_bitwise_op(init) {
-                        is_bitflag = true;
-                    }
-                }
+            if member.initializer().is_some_and(contains_bitwise_op) {
+                is_bitflag = true;
             }
             members.push(EnumMember {
                 key: member_key,
@@ -75,7 +65,7 @@ impl Extractor<'_> {
         if members.len() < 2 {
             return;
         }
-        self.facts.enums.push(EnumDecl { key, at: self.name_loc(node), is_const, is_numeric, is_bitflag, members });
+        self.facts.enums.push(EnumDecl { key, is_bitflag, members });
     }
 
     /// Classifies `E.Member` property accesses as `Branch` (typed `switch` `case` or equality comparison against
@@ -254,23 +244,17 @@ impl Extractor<'_> {
         }
         let call_ret = self.checker.get_type_at_location(call);
         self.record_generic_object_type_args(call_ret, 0);
-        for &arg in call.arguments() {
-            if arg.kind() == Kind::SpreadElement {
-                break;
-            }
-            if is_trivial_inflow_literal(arg) {
-                continue;
-            }
-            if let Some(target) = self.checker.get_contextual_type_exported(arg, ContextFlags::None) {
-                self.check_enum_inflow(arg, target);
-            }
-        }
+        self.check_arg_enum_inflows(call.arguments());
     }
 
     fn enum_open_origin_new(&mut self, new_expr: P<Node>) {
         let instance_ty = self.checker.get_type_at_location(new_expr);
         self.record_generic_object_type_args(instance_ty, 0);
-        for &arg in new_expr.arguments() {
+        self.check_arg_enum_inflows(new_expr.arguments());
+    }
+
+    fn check_arg_enum_inflows(&mut self, args: &[P<Node>]) {
+        for &arg in args {
             if arg.kind() == Kind::SpreadElement {
                 break;
             }
@@ -290,11 +274,6 @@ impl Extractor<'_> {
             if let Some(init) = decl.initializer() {
                 self.check_enum_inflow(init, target);
             }
-        } else if let Some(init) = decl.initializer()
-            && ast::skip_parentheses(init).kind() == Kind::NewExpression
-        {
-            let init_ty = self.checker.get_type_at_location(init);
-            self.record_generic_object_type_args(init_ty, 0);
         }
     }
 
@@ -620,7 +599,6 @@ impl Extractor<'_> {
                     .then(|| self.decl_key(parent))
                     .flatten()
             }
-            Kind::VariableDeclaration => self.decl_key(owner),
             _ => None,
         }
     }
@@ -759,17 +737,6 @@ fn is_trivial_inflow_literal(expr: P<Node>) -> bool {
             | Kind::ObjectLiteralExpression
             | Kind::ArrayLiteralExpression
     )
-}
-
-fn enum_decl_of_type(t: P<Type>) -> Option<P<Node>> {
-    let sym = t.symbol()?;
-    let decl = sym
-        .declarations()
-        .first()
-        .copied()
-        .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) })
-        .filter(|d| d.kind() == Kind::EnumDeclaration)?;
-    Some(decl.symbol().and_then(|s| s.declarations().first().copied()).unwrap_or(decl))
 }
 
 fn is_promise_like_type(t: P<Type>) -> bool {

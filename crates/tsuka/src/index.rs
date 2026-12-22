@@ -156,6 +156,10 @@ impl<'a> Index<'a> {
         self.open_origin.contains(key)
     }
 
+    pub(crate) fn propagate_contained(&self, set: &mut BTreeSet<&'a SymbolKey>) {
+        propagate_contained(&self.interfaces, set);
+    }
+
     pub(crate) fn used_as_value(&self, key: &SymbolKey) -> bool {
         self.refs_of(key).iter().any(|reference| matches!(reference.kind, RefKind::Read | RefKind::Escape))
     }

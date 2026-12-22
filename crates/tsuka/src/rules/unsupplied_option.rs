@@ -26,10 +26,8 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
         if file.is_production() {
             prod_files.insert(&file.path);
-            for constructed in &file.constructed_interfaces {
-                if !constructed.in_default_init {
-                    *prod_constructions.entry(&constructed.interface).or_default() += 1;
-                }
+            for interface in &file.constructed_interfaces {
+                *prod_constructions.entry(interface).or_default() += 1;
             }
         }
     }
@@ -41,7 +39,6 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     for interface in index.interfaces.values() {
         if interface.callable
             || index.is_public(&interface.key)
-            || index.is_public_input(&interface.key)
             || index.is_open_origin(&interface.key)
             || index.implementers.contains_key(&interface.key)
             || !interface.extends.is_empty()

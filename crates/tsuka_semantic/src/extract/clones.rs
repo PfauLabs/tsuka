@@ -3,7 +3,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_core::P;
 
-use super::{Extractor, literal, source_text};
+use super::{Extractor, is_const_type_reference, literal, source_text};
 use crate::facts::BodyShape;
 
 /// Symbols that a function body declares and that renaming leaves the same.
@@ -233,14 +233,6 @@ fn primitive_const_hash(declaration: P<Node>) -> Option<u64> {
     let init = declaration.initializer()?;
     let mut hasher = DefaultHasher::new();
     try_hash_primitive_const(&mut hasher, init, 0).then(|| hasher.finish())
-}
-
-fn is_const_type_reference(node: P<Node>) -> bool {
-    if node.kind() != Kind::TypeReference || !node.type_arguments().is_empty() {
-        return false;
-    }
-    let name = node.as_type_reference_node().type_name;
-    name.kind() == Kind::Identifier && name.text() == "const"
 }
 
 fn try_hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>, depth: u32) -> bool {

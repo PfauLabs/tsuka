@@ -6,8 +6,8 @@ use tsrs_checker::types::{ContextFlags, ObjectFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 
 use super::{
-    ClassField, Extractor, KEYED_COLLECTIONS, declared_in_libs, in_declaration_file, is_statement_list,
-    is_top_level_var, member_or_ident, peel_type_wrappers, resolve_alias, string_literal,
+    ClassField, Extractor, KEYED_COLLECTIONS, PRIMITIVE_TYPES, declared_in_libs, in_declaration_file,
+    is_statement_list, is_top_level_var, member_or_ident, peel_type_wrappers, resolve_alias, string_literal,
 };
 use crate::facts::{Import, Location, Ref, RefKind, SymbolKey, WriteMeta};
 
@@ -38,17 +38,6 @@ enum ImportAccess {
 /// `write-only-state`. `WeakMap` and `WeakSet` are excluded because write-only weak collections are used to pin GC
 /// lifetimes.
 const WRITE_ONLY_COLLECTIONS: &[&str] = &["Array", "Map", "Set"];
-
-const PRIMITIVE_HANDED_OUT: TypeFlags = TypeFlags::StringLike
-    .union(TypeFlags::NumberLike)
-    .union(TypeFlags::BooleanLike)
-    .union(TypeFlags::BigIntLike)
-    .union(TypeFlags::ESSymbolLike)
-    .union(TypeFlags::Void)
-    .union(TypeFlags::Undefined)
-    .union(TypeFlags::Null)
-    .union(TypeFlags::Never)
-    .union(TypeFlags::AnyOrUnknown);
 
 #[derive(Clone, Default)]
 struct RefMeta {
@@ -1070,9 +1059,7 @@ impl Extractor<'_> {
             return;
         }
         let flags = t.flags();
-        if flags.intersects(PRIMITIVE_HANDED_OUT)
-            && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object)
-        {
+        if flags.intersects(PRIMITIVE_TYPES) && !flags.intersects(TypeFlags::UnionOrIntersection | TypeFlags::Object) {
             return;
         }
         let parts = if flags.intersects(TypeFlags::UnionOrIntersection) {
@@ -1134,15 +1121,8 @@ impl Extractor<'_> {
             }
             return;
         }
-        if flags.intersects(TypeFlags::EnumLike)
-            && let Some(sym) = t.symbol()
-        {
-            let decl = sym
-                .declarations()
-                .first()
-                .copied()
-                .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) });
-            if let Some(key) = decl.and_then(|d| self.decl_key(d)) {
+        if flags.intersects(TypeFlags::EnumLike) {
+            if let Some(key) = self.enum_type_key(t) {
                 out.push(key);
             }
             return;

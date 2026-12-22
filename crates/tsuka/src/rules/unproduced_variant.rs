@@ -29,7 +29,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             let entry = by_enum.entry(&use_site.enum_key).or_default().entry(&use_site.member_key).or_default();
             match use_site.kind {
                 EnumUseKind::Branch => {
-                    if is_prod && !index.in_test(&use_site.at) {
+                    if is_prod {
                         entry.prod_branches.push(&use_site.at);
                     }
                 }
@@ -52,24 +52,13 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 }
             }
         }
-        let mut stack: Vec<&SymbolKey> = extra_open.iter().copied().collect();
-        while let Some(cur) = stack.pop() {
-            let Some(iface) = index.interfaces.get(cur) else {
-                continue;
-            };
-            for child in &iface.contained_types {
-                if extra_open.insert(child) {
-                    stack.push(child);
-                }
-            }
-        }
+        index.propagate_contained(&mut extra_open);
     }
     let mut findings = Vec::new();
     for file in index.production_files() {
         for enum_decl in &file.enums {
             if enum_decl.is_bitflag
                 || index.is_public(&enum_decl.key)
-                || index.is_public_input(&enum_decl.key)
                 || index.is_open_origin(&enum_decl.key)
                 || extra_open.contains(&enum_decl.key)
                 || index.refs_of(&enum_decl.key).iter().any(|r| r.kind == RefKind::Keys { safe: false })

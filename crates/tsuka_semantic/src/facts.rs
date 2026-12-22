@@ -137,8 +137,8 @@ pub struct FileFacts {
     pub type_shapes: Vec<TypeShape>,
     /// Sites where a property of a project interface is supplied via an object literal or JSX attribute/children.
     pub supplied_props: Vec<SuppliedProp>,
-    /// Sites where a project interface is constructed via an object literal or JSX element.
-    pub constructed_interfaces: Vec<ConstructedInterface>,
+    /// Project interfaces constructed via non-default production object literals or JSX elements (`unsupplied-option`).
+    pub constructed_interfaces: Vec<SymbolKey>,
     /// Project interfaces or enums populated from dynamic/untracked sources (spread, computed keys, `as`, `any`,
     /// `Object.assign`, external returns, reverse-mapping, etc.).
     pub open_origin: BTreeSet<SymbolKey>,
@@ -719,20 +719,13 @@ pub struct Param {
     /// When the explicit type annotation contains `null`/`undefined` in a union and has remaining non-nullish
     /// members, the annotation span and the replacement type text with `null` and `undefined` stripped.
     pub non_nullish_type: Option<TypeReplacement>,
-    /// Non-nullish arms of an explicit `UnionType` parameter annotation eligible for `overwide-union-param`.
-    pub union_arms: Vec<UnionArm>,
-    /// Exact span of the parameter's explicit union type annotation (for `overwide-union-param` autofix).
-    pub union_type_at: Option<Location>,
+    /// Non-nullish arm texts of an explicit `UnionType` parameter annotation eligible for `overwide-union-param`.
+    pub union_arms: Vec<String>,
     /// Bitmask of `union_arms` matched by the parameter's default initializer, or `u32::MAX` if opaque.
     pub default_arm_mask: u32,
     /// True when the callable body narrows or discriminates on this union parameter (`typeof`, `instanceof`,
     /// `Array.isArray`, `'prop' in param`, equality check, or type-guard call).
     pub union_narrowed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct UnionArm {
-    pub text: String,
 }
 
 #[derive(Debug)]
@@ -749,13 +742,6 @@ pub struct TypeShape {
 #[derive(Debug)]
 pub struct SuppliedProp {
     pub prop: SymbolKey,
-    pub at: Location,
-    pub in_default_init: bool,
-}
-
-#[derive(Debug)]
-pub struct ConstructedInterface {
-    pub interface: SymbolKey,
     pub at: Location,
     pub in_default_init: bool,
 }
@@ -806,9 +792,6 @@ pub struct StringEventOp {
 #[derive(Debug)]
 pub struct EnumDecl {
     pub key: SymbolKey,
-    pub at: Location,
-    pub is_const: bool,
-    pub is_numeric: bool,
     pub is_bitflag: bool,
     pub members: Vec<EnumMember>,
 }

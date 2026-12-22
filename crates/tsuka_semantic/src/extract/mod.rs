@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, Node, NodeFlags, SourceFile, Symbol, SymbolFlags};
+use tsrs_checker::types::TypeFlags;
 use tsrs_checker::{Checker, Type};
 use tsrs_core::P;
 
@@ -28,6 +29,18 @@ use crate::{is_own_source, line_and_column, relative};
 
 /// Lib keyed-collection constructors whose empty `new C()` is pure and constant.
 pub(super) const KEYED_COLLECTIONS: &[&str] = &["Map", "Set", "WeakMap", "WeakSet"];
+
+/// Primitive, empty, and unknown type flags that contain no nested object or interface references.
+pub(super) const PRIMITIVE_TYPES: TypeFlags = TypeFlags::StringLike
+    .union(TypeFlags::NumberLike)
+    .union(TypeFlags::BooleanLike)
+    .union(TypeFlags::BigIntLike)
+    .union(TypeFlags::ESSymbolLike)
+    .union(TypeFlags::Void)
+    .union(TypeFlags::Undefined)
+    .union(TypeFlags::Null)
+    .union(TypeFlags::Never)
+    .union(TypeFlags::AnyOrUnknown);
 
 #[derive(Default)]
 pub(crate) struct CheckerCache {
@@ -750,6 +763,11 @@ impl Extractor<'_> {
         Some(resolve_alias(self.checker, prop_sym))
     }
 
+    /// Resolves a `TypeFlags::EnumLike` type to the project `SymbolKey` of its enclosing `EnumDeclaration`.
+    pub(super) fn enum_type_key(&mut self, t: P<Type>) -> Option<SymbolKey> {
+        enum_decl_of_type(t).and_then(|decl| self.decl_key(decl))
+    }
+
     /// The key of an enum member or of a module-level `const` that holds a literal. A `const` that holds an
     /// object is a dependency passed in, not a value.
     pub(super) fn constant_key(&mut self, symbol: P<Symbol>) -> Option<SymbolKey> {
@@ -1037,11 +1055,32 @@ pub(crate) fn intern(text: &str) -> Arc<str> {
 
 /// The property name a literal name declares, without quotes (`'foo': string` declares `foo`), so that it matches
 /// reads of the property. Other names, such as binding patterns and computed names, keep their source text.
-fn key_name(name: P<Node>) -> &'static str {
+pub(super) fn key_name(name: P<Node>) -> &'static str {
     match name.kind() {
         Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral | Kind::NumericLiteral => name.text(),
         _ => source_text(name),
     }
+}
+
+/// Whether `node` is the `const` type reference of an `as const` / `<const>x` assertion.
+pub(super) fn is_const_type_reference(node: P<Node>) -> bool {
+    if node.kind() != Kind::TypeReference || !node.type_arguments().is_empty() {
+        return false;
+    }
+    let name = node.as_type_reference_node().type_name;
+    name.kind() == Kind::Identifier && name.text() == "const"
+}
+
+/// The enclosing `EnumDeclaration` of an `EnumLike` type (canonicalized to the first merged declaration).
+pub(crate) fn enum_decl_of_type(t: P<Type>) -> Option<P<Node>> {
+    let sym = t.symbol()?;
+    let decl = sym
+        .declarations()
+        .first()
+        .copied()
+        .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) })
+        .filter(|d| d.kind() == Kind::EnumDeclaration)?;
+    Some(decl.symbol().and_then(|s| s.declarations().first().copied()).unwrap_or(decl))
 }
 
 pub(super) fn node_pos(node: P<Node>) -> u32 {
