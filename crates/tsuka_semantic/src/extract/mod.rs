@@ -4,8 +4,11 @@ mod classes;
 mod clock;
 mod clones;
 mod config;
+mod data;
 mod directives;
+mod enums;
 mod errors;
+mod events;
 mod refs;
 mod stubs;
 mod types;
@@ -15,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, Node, NodeFlags, SourceFile, Symbol, SymbolFlags};
+use tsrs_checker::types::TypeFlags;
 use tsrs_checker::{Checker, Type};
 use tsrs_core::P;
 
@@ -26,12 +30,25 @@ use crate::{is_own_source, line_and_column, relative};
 /// Lib keyed-collection constructors whose empty `new C()` is pure and constant.
 pub(super) const KEYED_COLLECTIONS: &[&str] = &["Map", "Set", "WeakMap", "WeakSet"];
 
+/// Primitive, empty, and unknown type flags that contain no nested object or interface references.
+pub(super) const PRIMITIVE_TYPES: TypeFlags = TypeFlags::StringLike
+    .union(TypeFlags::NumberLike)
+    .union(TypeFlags::BooleanLike)
+    .union(TypeFlags::BigIntLike)
+    .union(TypeFlags::ESSymbolLike)
+    .union(TypeFlags::Void)
+    .union(TypeFlags::Undefined)
+    .union(TypeFlags::Null)
+    .union(TypeFlags::Never)
+    .union(TypeFlags::AnyOrUnknown);
+
 #[derive(Default)]
 pub(crate) struct CheckerCache {
     decl_keys: BTreeMap<P<Node>, Option<SymbolKey>>,
     nullable_param: BTreeMap<P<Node>, bool>,
+    union_param_arms: BTreeMap<P<Node>, Option<Vec<P<Type>>>>,
     type_names: BTreeMap<P<Type>, Option<TypeName>>,
-    handed_out: BTreeMap<P<Type>, Vec<SymbolKey>>,
+    handed_out: BTreeMap<P<Type>, (Vec<SymbolKey>, Vec<SymbolKey>)>,
     /// The instance fields of every class in the program, by name, built on the first structural read.
     class_fields: Option<BTreeMap<String, Vec<ClassField>>>,
 }
@@ -300,12 +317,13 @@ impl Extractor<'_> {
 
     fn visit(&mut self, node: P<Node>) {
         let prod = self.is_production();
+        let non_gen = self.facts.kind != FileKind::Generated;
         let mut entered: Option<(SymbolKey, Location)> = None;
         let mut entered_async: Option<bool> = None;
         let mut entered_anon_async: Option<Option<(SymbolKey, Location)>> = None;
         match node.kind() {
             Kind::FunctionDeclaration if node.body().is_some() => {
-                if self.facts.kind != FileKind::Generated {
+                if non_gen {
                     self.wait_helper(node, node);
                 }
                 if prod {
@@ -318,7 +336,11 @@ impl Extractor<'_> {
                 }
             }
             Kind::VariableDeclaration => {
-                let callee_fn = (self.facts.kind != FileKind::Generated).then(|| callee_function(node)).flatten();
+                self.data_var_decl(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
+                let callee_fn = non_gen.then(|| callee_function(node)).flatten();
                 if let Some(function) = callee_fn {
                     self.wait_helper(node, function);
                 }
@@ -334,30 +356,33 @@ impl Extractor<'_> {
                     }
                 }
             }
-            Kind::ArrowFunction | Kind::FunctionExpression if prod => {
-                // Only update async state for anonymous callbacks/closures not already entered via VariableDeclaration.
-                let is_var_init = is_var_initializer(node);
-                if !is_var_init {
-                    if is_async_fn(node) {
-                        if !self.in_async && !(self.enclosing.is_none() && is_iife(node)) {
+            Kind::ArrowFunction | Kind::FunctionExpression => {
+                self.data_callback(node);
+                if prod {
+                    // Only update async state for anonymous callbacks/closures not already entered via VariableDeclaration.
+                    let is_var_init = is_var_initializer(node);
+                    if !is_var_init {
+                        if is_async_fn(node) {
+                            if !self.in_async && !(self.enclosing.is_none() && is_iife(node)) {
+                                let (key, at) = self.anon_async_key(node);
+                                self.record_async_callable(&key, &at);
+                                entered_anon_async = Some(Some((key, at)));
+                                entered_async = Some(true);
+                            }
+                        } else if self.is_event_loop_callback_arg(node) {
                             let (key, at) = self.anon_async_key(node);
-                            self.record_async_callable(&key, &at);
+                            self.facts.async_callables.push(AsyncCallable {
+                                key: key.clone(),
+                                at: at.clone(),
+                                kind: AsyncCallableKind::EventLoopCallback,
+                                is_startup_name: false,
+                            });
                             entered_anon_async = Some(Some((key, at)));
                             entered_async = Some(true);
+                        } else if self.in_async && !preserves_async_context(node) {
+                            entered_async = Some(false);
+                            entered_anon_async = Some(None);
                         }
-                    } else if self.is_event_loop_callback_arg(node) {
-                        let (key, at) = self.anon_async_key(node);
-                        self.facts.async_callables.push(AsyncCallable {
-                            key: key.clone(),
-                            at: at.clone(),
-                            kind: AsyncCallableKind::EventLoopCallback,
-                            is_startup_name: false,
-                        });
-                        entered_anon_async = Some(Some((key, at)));
-                        entered_async = Some(true);
-                    } else if self.in_async && !preserves_async_context(node) {
-                        entered_async = Some(false);
-                        entered_anon_async = Some(None);
                     }
                 }
             }
@@ -366,13 +391,24 @@ impl Extractor<'_> {
                 entered_anon_async = Some(None);
             }
             // Instance initializers run as part of the constructor; static ones run where the class is evaluated.
-            Kind::PropertyDeclaration if prod && !ast::is_static(node) => {
-                entered_async = Some(false);
-                entered_anon_async = Some(None);
+            Kind::PropertyDeclaration => {
+                self.data_var_decl(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
+                if prod && !ast::is_static(node) {
+                    entered_async = Some(false);
+                    entered_anon_async = Some(None);
+                }
             }
             Kind::CallExpression => {
                 self.call(node);
+                self.data_call(node);
                 self.untyped_require(node);
+                if non_gen {
+                    self.event_call(node);
+                    self.enum_open_origin_expr(node);
+                }
                 if prod {
                     self.blocking_call(node);
                     self.event_loop_registration(node);
@@ -387,27 +423,42 @@ impl Extractor<'_> {
             }
             Kind::NewExpression => {
                 self.new_expression(node);
+                self.data_call(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
                 if prod {
                     self.promise_executor(node);
                 }
             }
-            Kind::MethodDeclaration if prod => {
-                self.body_shape(node, node);
-                if node.body().is_some() {
-                    let is_async = is_async_fn(node);
-                    entered_async = Some(is_async);
-                    entered_anon_async = Some(None);
-                    if let Some(key) = self.decl_key(node) {
-                        let at = self.name_loc(node);
-                        if is_async {
-                            self.record_async_callable(&key, &at);
+            Kind::MethodDeclaration => {
+                self.data_method_override(node);
+                if prod {
+                    self.body_shape(node, node);
+                    if node.body().is_some() {
+                        let is_async = is_async_fn(node);
+                        entered_async = Some(is_async);
+                        entered_anon_async = Some(None);
+                        if let Some(key) = self.decl_key(node) {
+                            let at = self.name_loc(node);
+                            if is_async {
+                                self.record_async_callable(&key, &at);
+                            }
+                            self.scan_param_error_checks(node, &key);
+                            entered = Some((key, at));
                         }
-                        self.scan_param_error_checks(node, &key);
-                        entered = Some((key, at));
                     }
                 }
             }
-            Kind::PropertyAccessExpression if prod => self.null_check(node),
+            Kind::PropertyAccessExpression => {
+                if prod {
+                    self.null_check(node);
+                }
+                if non_gen {
+                    self.event_emitter_fire(node);
+                    self.enum_member_ref(node);
+                }
+            }
             Kind::Identifier | Kind::PrivateIdentifier => {
                 self.reference(node);
                 if prod && node.kind() == Kind::Identifier {
@@ -418,22 +469,36 @@ impl Extractor<'_> {
                 self.class(node);
                 if prod {
                     self.config_class(node);
+                    self.event_class(node);
                 }
             }
             Kind::InterfaceDeclaration => {
                 self.interface(node);
                 if prod {
                     self.config_interface(node);
+                    self.type_shape_interface(node);
                 }
             }
-            Kind::TypeAliasDeclaration if prod => self.config_type_alias(node),
+            Kind::TypeAliasDeclaration if prod => {
+                self.config_type_alias(node);
+                self.type_shape_alias(node);
+            }
+            Kind::EnumDeclaration if prod => self.enum_decl(node),
             Kind::AsExpression | Kind::TypeAssertionExpression => {
                 self.asserted(node);
+                self.data_assertion(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
                 if prod {
                     self.config_load_assertion(node);
                 }
             }
-            Kind::ObjectLiteralExpression => self.contextually_typed(node),
+            Kind::ObjectLiteralExpression => {
+                self.contextually_typed(node);
+                self.data_object_literal(node);
+            }
+            Kind::JsxOpeningElement | Kind::JsxSelfClosingElement => self.data_jsx_element(node),
             Kind::VariableStatement if prod => self.exported_variables(node),
             Kind::SpreadAssignment | Kind::SpreadElement | Kind::ForInStatement => {
                 if let Some(expression) = node.expression() {
@@ -442,6 +507,9 @@ impl Extractor<'_> {
             }
             Kind::ElementAccessExpression => {
                 self.element_access(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
                 if prod {
                     self.null_check(node);
                 }
@@ -449,6 +517,11 @@ impl Extractor<'_> {
             Kind::BindingElement => self.destructured(node),
             Kind::BinaryExpression => {
                 self.name_compare(node);
+                self.in_expression(node);
+                self.data_assignment(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
                 if prod {
                     self.null_check(node);
                 }
@@ -457,13 +530,32 @@ impl Extractor<'_> {
                 }
                 self.assigned_out(node);
             }
+            Kind::ReturnStatement => {
+                self.data_return(node);
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
+            }
+            Kind::JsxAttribute => self.jsx_attribute_pass_out(node),
+            Kind::JsxSpreadAttribute => {
+                if let Some(expr) = node.expression() {
+                    self.whole_read(expr);
+                }
+            }
             Kind::IfStatement if prod => self.null_guard(node),
             Kind::NonNullExpression if prod => self.non_null_assertion(node),
             Kind::ImportDeclaration => self.import_declaration(node),
             Kind::ThrowStatement if prod => self.throw_statement(node),
             Kind::TryStatement if prod => self.try_statement(node),
             Kind::CaseClause => self.name_compare(node),
-            Kind::PropertyAssignment if self.facts.kind == FileKind::Test => self.test_name_property(node),
+            Kind::PropertyAssignment => {
+                if self.facts.kind == FileKind::Test {
+                    self.test_name_property(node);
+                }
+                if non_gen {
+                    self.enum_open_origin_expr(node);
+                }
+            }
             _ => {}
         }
         let outer = entered.map(|entry| self.enclosing.replace(entry));
@@ -669,6 +761,11 @@ impl Extractor<'_> {
         let pattern_type = self.checker.get_type_at_location(pattern);
         let prop_sym = self.checker.get_property_of_type_exported(pattern_type, prop_name.text())?;
         Some(resolve_alias(self.checker, prop_sym))
+    }
+
+    /// Resolves a `TypeFlags::EnumLike` type to the project `SymbolKey` of its enclosing `EnumDeclaration`.
+    pub(super) fn enum_type_key(&mut self, t: P<Type>) -> Option<SymbolKey> {
+        enum_decl_of_type(t).and_then(|decl| self.decl_key(decl))
     }
 
     /// The key of an enum member or of a module-level `const` that holds a literal. A `const` that holds an
@@ -958,11 +1055,32 @@ pub(crate) fn intern(text: &str) -> Arc<str> {
 
 /// The property name a literal name declares, without quotes (`'foo': string` declares `foo`), so that it matches
 /// reads of the property. Other names, such as binding patterns and computed names, keep their source text.
-fn key_name(name: P<Node>) -> &'static str {
+pub(super) fn key_name(name: P<Node>) -> &'static str {
     match name.kind() {
         Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral | Kind::NumericLiteral => name.text(),
         _ => source_text(name),
     }
+}
+
+/// Whether `node` is the `const` type reference of an `as const` / `<const>x` assertion.
+pub(super) fn is_const_type_reference(node: P<Node>) -> bool {
+    if node.kind() != Kind::TypeReference || !node.type_arguments().is_empty() {
+        return false;
+    }
+    let name = node.as_type_reference_node().type_name;
+    name.kind() == Kind::Identifier && name.text() == "const"
+}
+
+/// The enclosing `EnumDeclaration` of an `EnumLike` type (canonicalized to the first merged declaration).
+pub(crate) fn enum_decl_of_type(t: P<Type>) -> Option<P<Node>> {
+    let sym = t.symbol()?;
+    let decl = sym
+        .declarations()
+        .first()
+        .copied()
+        .and_then(|d| if d.kind() == Kind::EnumMember { d.parent() } else { Some(d) })
+        .filter(|d| d.kind() == Kind::EnumDeclaration)?;
+    Some(decl.symbol().and_then(|s| s.declarations().first().copied()).unwrap_or(decl))
 }
 
 pub(super) fn node_pos(node: P<Node>) -> u32 {

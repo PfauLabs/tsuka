@@ -1,0 +1,1 @@
+- error[unpaired-event]: event `ghost` on `JobBus` is listened to but never emitted

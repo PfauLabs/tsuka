@@ -1,0 +1,54 @@
+A type-erased generic container using `as T` instantiated with an object type alias containing a project enum marks the enum open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+interface IExtensionPoint<T> {
+  setHandler(handler: (values: readonly T[]) => void): void;
+}
+
+class ExtensionPoint<T> implements IExtensionPoint<T> {
+  private handler?: (values: readonly T[]) => void;
+
+  accept(raw: unknown): void {
+    const value = raw as T;
+    this.handler?.([value]);
+  }
+
+  setHandler(handler: (values: readonly T[]) => void): void {
+    this.handler = handler;
+  }
+}
+
+class NoopExtensionPoint<T> implements IExtensionPoint<T> {
+  setHandler(_handler: (values: readonly T[]) => void): void {}
+}
+
+function registerExtensionPoint<T>(enabled: boolean): IExtensionPoint<T> {
+  return enabled ? new ExtensionPoint<T>() : new NoopExtensionPoint<T>();
+}
+
+type JobContribution = {
+  readonly id: string;
+  readonly state?: JobState;
+};
+
+export function run(startNow: boolean, urgent: boolean): string {
+  const ep = registerExtensionPoint<JobContribution[]>(startNow);
+  ep.setHandler((contribs) => {
+    for (const batch of contribs) {
+      for (const item of batch) {
+        if (item.state) {
+          describeJob(item.state);
+        }
+      }
+    }
+  });
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

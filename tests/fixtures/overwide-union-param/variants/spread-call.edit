@@ -1,0 +1,7 @@
+A spread call hides which union arms are passed at that position.
+
+--- src/main.ts
+  const b = formatId(second);
++++
+  const args: [string] = [second];
+  const b = formatId(...args);

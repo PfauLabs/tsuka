@@ -1,0 +1,11 @@
+An options interface accepted by a public entry-point function is a public input and stays silent.
+
+--- package.json
++++
+{
+  "name": "fetch-pkg",
+  "exports": "./src/index.ts"
+}
+--- src/index.ts
++++
+export { runFetch } from "./options.js";

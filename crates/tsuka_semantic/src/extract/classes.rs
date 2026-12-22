@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
 use tsrs_checker::types::TypeFlags;
 use tsrs_core::P;
@@ -144,6 +144,7 @@ impl Extractor<'_> {
             }
         }
         let extends = self.extends(interface);
+        let contained_types = self.interface_contained_types(interface);
         self.facts.interfaces.push(Interface {
             at: self.name_loc(interface),
             decl_extent: self.loc(interface),
@@ -152,7 +153,56 @@ impl Extractor<'_> {
             callable,
             type_params: types::type_params(interface),
             members: members.into_values().collect(),
+            contained_types,
         });
+    }
+
+    fn interface_contained_types(&mut self, interface: P<Node>) -> Vec<SymbolKey> {
+        let mut out = Vec::new();
+        for &member in interface.members() {
+            if member.kind() == Kind::PropertySignature
+                && let Some(type_node) = member.type_node()
+            {
+                let t = self.checker.get_type_from_type_node_exported(type_node);
+                self.collect_contained_types(t, 0, &mut out);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn collect_contained_types(&mut self, t: P<Type>, depth: u32, out: &mut Vec<SymbolKey>) {
+        if depth > 4 {
+            return;
+        }
+        if let Some(alias) = t.alias().and_then(|alias| alias.symbol())
+            && let Some(key) = self.symbol_decl_key(alias)
+        {
+            out.push(key);
+        }
+        if t.flags().intersects(TypeFlags::EnumLike)
+            && let Some(key) = self.enum_type_key(t)
+        {
+            out.push(key);
+        }
+        if t.flags().intersects(TypeFlags::UnionOrIntersection) {
+            for &part in t.types() {
+                self.collect_contained_types(part, depth + 1, out);
+            }
+            return;
+        }
+        if !t.flags().contains(TypeFlags::Object) {
+            return;
+        }
+        if let Some(sym) = t.symbol().filter(|s| s.flags().intersects(SymbolFlags::Interface | SymbolFlags::Class))
+            && let Some(key) = self.symbol_decl_key(sym)
+        {
+            out.push(key);
+        }
+        for &arg in self.reference_arguments(t) {
+            self.collect_contained_types(arg, depth + 1, out);
+        }
     }
 
     /// The project declarations a class or an interface names in its `extends` clause.
@@ -251,6 +301,8 @@ impl Extractor<'_> {
             && member.initializer().is_none_or(|init| self.is_fresh_collection_or_nullish(init));
         let is_phantom =
             matches!(owner, MemberOwner::Interface) && kind == MemberKind::Field && self.is_phantom_brand(member);
+        let is_optional = member.question_token().is_some();
+        let deprecated = ast::is_deprecated_declaration(member);
         Some(Member {
             key,
             at,
@@ -266,6 +318,8 @@ impl Extractor<'_> {
             fresh_collection_init,
             is_override,
             is_phantom,
+            is_optional,
+            deprecated,
             type_params: if kind == MemberKind::Method { types::type_params(member) } else { Vec::new() },
         })
     }
@@ -309,6 +363,7 @@ impl Extractor<'_> {
             decl_extent: None,
             deprecated: ast::is_deprecated_declaration(member),
             exported: false,
+            has_var_type_annotation: false,
             type_params: Vec::new(),
             params,
             forward: None,

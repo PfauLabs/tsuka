@@ -30,8 +30,10 @@ impl fmt::Display for Location {
 #[derive(Debug)]
 pub struct ProgramFacts {
     pub files: Vec<FileFacts>,
-    /// Declarations reachable from the package's entry points.
+    /// Declarations reachable from the package's entry points (covariant / output positions).
     pub public: BTreeSet<SymbolKey>,
+    /// Project types appearing in input (contravariant) positions of public entry-point APIs.
+    pub public_inputs: BTreeSet<SymbolKey>,
     /// The Jest configuration turns fake timers on for every test.
     pub fake_timers_everywhere: bool,
     /// Relative directory paths of packages whose `package.json` declares `"bin"` and has no server/HTTP/realtime
@@ -131,6 +133,31 @@ pub struct FileFacts {
     pub error_text_checks: Vec<ErrorTextCheck>,
     /// Calls from `catch` / `.catch` blocks that pass the caught error object directly to a project helper.
     pub catch_helper_calls: Vec<CatchHelperCall>,
+    /// Normalized structural fingerprints of module-level interfaces and object-literal type aliases (`type-clone`).
+    pub type_shapes: Vec<TypeShape>,
+    /// Sites where a property of a project interface is supplied via an object literal or JSX attribute/children.
+    pub supplied_props: Vec<SuppliedProp>,
+    /// Project interfaces constructed via non-default production object literals or JSX elements (`unsupplied-option`).
+    pub constructed_interfaces: Vec<SymbolKey>,
+    /// Project interfaces or enums populated from dynamic/untracked sources (spread, computed keys, `as`, `any`,
+    /// `Object.assign`, external returns, reverse-mapping, etc.).
+    pub open_origin: BTreeSet<SymbolKey>,
+    /// Class `Emitter<T>` backing field + exposed `onDid*` event property pairs (`unpaired-event`).
+    pub event_emitters: Vec<EventEmitterField>,
+    /// Calls/reads of `.fire` / `.fireAsync` on a project `Emitter<T>` field (`unpaired-event`).
+    pub emitter_fires: Vec<EmitterFire>,
+    /// Project classes/interfaces participating in string-keyed `EventEmitter` `.on`/`.emit` checks.
+    pub string_emitter_types: Vec<StringEmitterType>,
+    /// String-keyed `.on`/`.once`/`.addListener`/`.emit` or dynamic event operations on project emitters.
+    pub string_events: Vec<StringEventOp>,
+    /// Project `enum` declarations (`unproduced-variant`).
+    pub enums: Vec<EnumDecl>,
+    /// Value and branch/comparison uses of project `enum` members (`unproduced-variant`).
+    pub enum_member_uses: Vec<EnumMemberUse>,
+    /// Generic declarations whose type parameter `param_index` receives an open-origin cast (`as T` / `any -> T`).
+    pub generic_open_origin: BTreeSet<(SymbolKey, usize)>,
+    /// Project enums/interfaces reachable from concrete type arguments passed to generic declarations.
+    pub type_arg_targets: Vec<TypeArgTarget>,
 }
 
 impl FileFacts {
@@ -569,6 +596,10 @@ pub struct Member {
     pub is_override: bool,
     /// True for `readonly` interface properties typed strictly as `undefined`, `never`, or `unique symbol`.
     pub is_phantom: bool,
+    /// True when the member carries a `?` optional modifier (`PropertySignature` / `PropertyDeclaration`).
+    pub is_optional: bool,
+    /// Marked `@deprecated` in JSDoc.
+    pub deprecated: bool,
     /// The type parameters of a method.
     pub type_params: Vec<TypeParam>,
 }
@@ -600,6 +631,9 @@ pub struct Interface {
     pub callable: bool,
     pub type_params: Vec<TypeParam>,
     pub members: Vec<Member>,
+    /// Project interfaces, enums, or type aliases referenced in this interface's property types (for transitive
+    /// `whole_reads` and `open_origin` propagation).
+    pub contained_types: Vec<SymbolKey>,
 }
 
 #[derive(Debug)]
@@ -633,6 +667,9 @@ pub struct Function {
     pub deprecated: bool,
     /// Carries an `export` modifier on its declaration or enclosing variable statement.
     pub exported: bool,
+    /// True for a `VariableDeclaration` arrow/function expression whose variable has an explicit type annotation
+    /// (e.g. `const f: Handler = (x: A | B) => ...`), which constrains parameter types externally.
+    pub has_var_type_annotation: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub forward: Option<Forward>,
@@ -682,6 +719,109 @@ pub struct Param {
     /// When the explicit type annotation contains `null`/`undefined` in a union and has remaining non-nullish
     /// members, the annotation span and the replacement type text with `null` and `undefined` stripped.
     pub non_nullish_type: Option<TypeReplacement>,
+    /// Non-nullish arm texts of an explicit `UnionType` parameter annotation eligible for `overwide-union-param`.
+    pub union_arms: Vec<String>,
+    /// Bitmask of `union_arms` matched by the parameter's default initializer, or `u32::MAX` if opaque.
+    pub default_arm_mask: u32,
+    /// True when the callable body narrows or discriminates on this union parameter (`typeof`, `instanceof`,
+    /// `Array.isArray`, `'prop' in param`, equality check, or type-guard call).
+    pub union_narrowed: bool,
+}
+
+#[derive(Debug)]
+pub struct TypeShape {
+    pub key: SymbolKey,
+    pub at: Location,
+    /// Deterministic hash of sorted `(prop_name, optional, readonly, canonical_type)`.
+    pub hash: u64,
+    pub field_count: usize,
+    pub exported: bool,
+    pub deprecated: bool,
+}
+
+#[derive(Debug)]
+pub struct SuppliedProp {
+    pub prop: SymbolKey,
+    pub at: Location,
+    pub in_default_init: bool,
+}
+
+#[derive(Debug)]
+pub struct EventEmitterField {
+    pub class: SymbolKey,
+    pub emitter_field: SymbolKey,
+    pub event_field: SymbolKey,
+    pub at: Location,
+    pub emitter_escaped: bool,
+    pub direct_event_reads: u32,
+}
+
+#[derive(Debug)]
+pub struct EmitterFire {
+    pub emitter_field: SymbolKey,
+    pub at: Location,
+}
+
+#[derive(Debug)]
+pub struct StringEmitterType {
+    pub key: SymbolKey,
+    /// True when the class extends an external class other than plain `EventEmitter` (e.g. `Transform`, `WebSocket`,
+    /// `http.Server`, `EventTarget`) whose runtime emits events outside project code.
+    pub has_non_emitter_external_base: bool,
+    /// True when the class inherits from a known in-process `EventEmitter` or declares both `on` and `emit`.
+    pub is_emitter: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventOpKind {
+    Emit,
+    Listen,
+    DynamicEmit,
+    DynamicListen,
+    DynamicBoth,
+}
+
+#[derive(Debug)]
+pub struct StringEventOp {
+    pub owner: SymbolKey,
+    pub kind: EventOpKind,
+    pub event: Option<String>,
+    pub at: Location,
+}
+
+#[derive(Debug)]
+pub struct EnumDecl {
+    pub key: SymbolKey,
+    pub is_bitflag: bool,
+    pub members: Vec<EnumMember>,
+}
+
+#[derive(Debug)]
+pub struct EnumMember {
+    pub key: SymbolKey,
+    pub at: Location,
+    pub deprecated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumUseKind {
+    Branch,
+    Produce,
+}
+
+#[derive(Debug)]
+pub struct EnumMemberUse {
+    pub enum_key: SymbolKey,
+    pub member_key: SymbolKey,
+    pub kind: EnumUseKind,
+    pub at: Location,
+}
+
+#[derive(Debug)]
+pub struct TypeArgTarget {
+    pub target: SymbolKey,
+    pub param_index: usize,
+    pub reached: Vec<SymbolKey>,
 }
 
 /// A return type that the function declares and that admits `null` or `undefined`.
@@ -771,6 +911,9 @@ pub struct Arg {
     pub maybe_nullish: bool,
     /// The parameter has a default value, and the argument may be `undefined` at run time.
     pub maybe_undefined: bool,
+    /// Bitmask of the parameter's `union_arms` matched by this argument's non-nullish type, or `None` if the
+    /// parameter has no eligible union arms or this argument is opaque/bails out.
+    pub union_arms_mask: Option<u32>,
 }
 
 #[derive(Debug)]

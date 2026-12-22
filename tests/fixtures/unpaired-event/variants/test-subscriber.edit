@@ -1,0 +1,11 @@
+A test subscribing to the event silences the no-subscriber finding.
+
+--- test/pool.test.ts
++++
+import { WorkerPool } from "../src/pool.js";
+
+const pool = new WorkerPool();
+pool.onDidStall((reason) => {
+  if (!reason) throw new Error("empty");
+});
+pool.stall("timeout");

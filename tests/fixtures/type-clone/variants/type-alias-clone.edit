@@ -1,0 +1,18 @@
+An object-literal `type` alias matches an `interface` with the same fields in another file.
+
+--- src/orders/invoice.ts
+export interface OrderInvoice {
+  currency: string;
+  id: string;
+  paid: boolean;
+  amountCents: number;
+  customerId: string;
+}
++++
+export type OrderInvoiceAlias = {
+  currency: string;
+  id: string;
+  paid: boolean;
+  amountCents: number;
+  customerId: string;
+};

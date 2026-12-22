@@ -1,0 +1,13 @@
+Interfaces with an `extends` clause are excluded.
+
+--- src/orders/invoice.ts
+export interface OrderInvoice {
+  currency: string;
+  id: string;
++++
+interface WithId {
+  id: string;
+}
+
+export interface OrderInvoice extends WithId {
+  currency: string;

@@ -1,0 +1,16 @@
+Shapes with fewer than 5 fields stay silent.
+
+--- src/billing/record.ts
+  currency: string;
+  paid: boolean;
+}
++++
+  currency: string;
+}
+--- src/orders/invoice.ts
+  id: string;
+  paid: boolean;
+  amountCents: number;
++++
+  id: string;
+  amountCents: number;

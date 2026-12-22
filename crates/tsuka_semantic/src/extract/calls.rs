@@ -1,10 +1,11 @@
 use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
-use tsrs_checker::types::SignatureKind;
+use tsrs_checker::Type;
+use tsrs_checker::types::{ObjectFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 
 use super::{
-    Extractor, callee_function, callee_function_or_method, implementation, is_async_fn, literal, own_params,
-    single_var_statement, source_text, stubs, types,
+    Extractor, ascend_parens, callee_function, callee_function_or_method, implementation, is_async_fn, is_equality,
+    literal, own_params, single_var_statement, source_text, static_member_names, string_literal, stubs, types,
 };
 use crate::facts::{
     Arg, ArgValue, Call, CallEdge, Forward, Function, Location, Param, ParamDefault, SymbolKey, Target, TypeReplacement,
@@ -48,9 +49,11 @@ impl Extractor<'_> {
                 single_var_statement(declaration).unwrap_or(declaration),
                 ModifierFlags::Export,
             ),
+            has_var_type_annotation: declaration.kind() == Kind::VariableDeclaration
+                && declaration.type_node().is_some(),
             type_params,
-            params,
             forward,
+            params,
             returns,
         });
         Some((key, at))
@@ -74,6 +77,24 @@ impl Extractor<'_> {
         let non_nullish_type = type_node.and_then(|node| {
             types::strip_nullish_type_text(node).map(|text| TypeReplacement { at: self.loc(node), text })
         });
+        let (union_arms, default_arm_mask) = if let Some(arm_types) = self.union_param_arms(param)
+            && let Some(type_node) = type_node
+            && let Some(arm_nodes) = types::collect_union_arm_nodes(type_node)
+        {
+            let arms = arm_nodes.into_iter().map(|arm| source_text(arm).trim().to_owned()).collect();
+            let default_mask =
+                initializer.map_or(0, |init| self.match_union_arms(init, &arm_types).unwrap_or(u32::MAX));
+            (arms, default_mask)
+        } else {
+            (Vec::new(), 0)
+        };
+        let union_narrowed = !union_arms.is_empty()
+            && param.symbol().is_some_and(|param_sym| {
+                param
+                    .parent()
+                    .and_then(|function| function.body())
+                    .is_some_and(|body| self.subtree_narrows_param(body, param_sym))
+            });
         Param {
             key: if named { self.decl_key(param) } else { None },
             at: self.loc(param),
@@ -83,7 +104,74 @@ impl Extractor<'_> {
             nullable: self.nullable_param(param),
             question: question_token.map(|token| self.loc(token)),
             non_nullish_type,
+            union_arms,
+            default_arm_mask,
+            union_narrowed,
         }
+    }
+
+    fn subtree_narrows_param(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
+        if self.node_narrows_param(node, param_sym) {
+            return true;
+        }
+        node.for_each_child(&mut |child| self.subtree_narrows_param(child, param_sym))
+    }
+
+    fn node_narrows_param(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
+        match node.kind() {
+            Kind::TypeOfExpression => {
+                node.expression().is_some_and(|expr| self.is_param_ident(expr, param_sym)) && !is_typeof_undefined(node)
+            }
+            Kind::BinaryExpression => {
+                let data = node.as_binary_expression();
+                let (left, right) = (data.left, data.right.get());
+                match data.operator_token.kind() {
+                    Kind::InstanceOfKeyword => self.is_param_ident(left, param_sym),
+                    Kind::InKeyword => self.is_param_ident(right, param_sym),
+                    op if is_equality(op) => {
+                        let strict = matches!(op, Kind::EqualsEqualsEqualsToken | Kind::ExclamationEqualsEqualsToken);
+                        (self.is_param_ident(left, param_sym) && !types::is_nullish(right))
+                            || (self.is_param_ident(right, param_sym) && !types::is_nullish(left))
+                            || (strict
+                                && ((self.is_param_prop_access(left, param_sym) && !types::is_nullish(right))
+                                    || (self.is_param_prop_access(right, param_sym) && !types::is_nullish(left))))
+                    }
+                    _ => false,
+                }
+            }
+            Kind::SwitchStatement => node
+                .expression()
+                .is_some_and(|expr| self.is_param_ident(expr, param_sym) || self.is_param_prop_access(expr, param_sym)),
+            Kind::CallExpression => {
+                let args = node.arguments();
+                if !args.iter().any(|&arg| self.is_param_ident(arg, param_sym)) {
+                    return false;
+                }
+                if node.expression().is_some_and(|callee| static_member_names(callee) == Some(("Array", "isArray")))
+                    && args.first().is_some_and(|&arg| self.is_param_ident(arg, param_sym))
+                {
+                    return true;
+                }
+                let sig = self.checker.get_resolved_signature_exported(node);
+                self.checker.get_type_predicate_of_signature_exported(sig).is_some_and(|pred| {
+                    pred.parameter_index()
+                        .and_then(|idx| args.get(idx))
+                        .is_some_and(|&arg| self.is_param_ident(arg, param_sym))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn is_param_ident(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
+        let node = ast::skip_parentheses(node);
+        node.kind() == Kind::Identifier && self.checker.get_symbol_at_location_exported(node) == Some(param_sym)
+    }
+
+    fn is_param_prop_access(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
+        let node = ast::skip_parentheses(node);
+        node.kind() == Kind::PropertyAccessExpression
+            && node.expression().is_some_and(|obj| self.is_param_ident(obj, param_sym))
     }
 
     /// Full declaration span of a standalone function declaration or single-declarator variable statement.
@@ -345,6 +433,10 @@ impl Extractor<'_> {
             {
                 self.instantiate(call, declaration, generic);
             }
+            match self.concrete_call_target(resolved_callable) {
+                Some(target) => self.pass_out_against_params(call, own_params(target)),
+                None => self.pass_out(call),
+            }
             return;
         }
         if is_prop_access
@@ -439,30 +531,61 @@ impl Extractor<'_> {
                 self.passed_out(arg);
                 continue;
             }
-            if !self.arg_matches_declared_param(arg, params.get(i).copied()) {
+            if self.arg_escapes_to_param(arg, params.get(i).copied()) {
                 self.passed_out(arg);
             }
         }
     }
 
-    fn arg_matches_declared_param(&mut self, arg: P<Node>, param: Option<P<Node>>) -> bool {
+    fn arg_escapes_to_param(&mut self, arg: P<Node>, param: Option<P<Node>>) -> bool {
         let Some(param) = param else {
-            return false;
+            return true;
         };
         if param.as_parameter_declaration().dot_dot_dot_token().is_some() {
-            return false;
+            return true;
         }
         let param_ty = if let Some(sym) = param.symbol() {
             self.checker.get_type_of_symbol_exported(sym)
         } else if let Some(type_node) = param.type_node() {
             self.checker.get_type_from_type_node_exported(type_node)
         } else {
-            return false;
+            return true;
         };
+        if param_ty.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Instantiable) {
+            return true;
+        }
         let arg_ty = self.checker.get_type_at_location(arg);
         let param_nn = self.checker.get_non_nullable_type(param_ty);
         let arg_nn = self.checker.get_non_nullable_type(arg_ty);
-        self.checker.is_type_identical_to(param_nn, arg_nn)
+        if self.checker.is_type_identical_to(param_nn, arg_nn) {
+            return false;
+        }
+        self.param_type_hides_reads(param_nn)
+    }
+
+    fn param_type_hides_reads(&mut self, t: P<Type>) -> bool {
+        let flags = t.flags();
+        if flags.intersects(TypeFlags::AnyOrUnknown | TypeFlags::NonPrimitive | TypeFlags::Instantiable) {
+            return true;
+        }
+        if flags.intersects(TypeFlags::UnionOrIntersection) {
+            return t.types().iter().any(|&part| self.param_type_hides_reads(part));
+        }
+        if !flags.contains(TypeFlags::Object) {
+            return false;
+        }
+        if !self.checker.get_index_infos_of_type_exported(t).is_empty() {
+            return true;
+        }
+        match t.symbol() {
+            Some(sym) if sym.flags().intersects(SymbolFlags::Interface | SymbolFlags::Class) => {
+                self.symbol_decl_key(sym).is_none()
+            }
+            _ => {
+                t.object_flags().contains(ObjectFlags::Anonymous)
+                    && self.checker.get_properties_of_type_exported(t).is_empty()
+            }
+        }
     }
 
     fn argument(&mut self, arg: P<Node>, param: Option<P<Node>>) -> Arg {
@@ -471,7 +594,11 @@ impl Extractor<'_> {
         let maybe_nullish = nullable && self.may_be_nullish(arg);
         let has_default = param.is_some_and(|param| param.as_parameter_declaration().initializer().is_some());
         let maybe_undefined = has_default && self.may_be_undefined(arg);
-        Arg { value, maybe_nullish, maybe_undefined }
+        let union_arms_mask = param
+            .filter(|p| p.type_node().map(ast::skip_type_parentheses).is_some_and(|t| t.kind() == Kind::UnionType))
+            .and_then(|p| self.union_param_arms(p))
+            .and_then(|arms| self.match_union_arms(arg, &arms));
+        Arg { value, maybe_nullish, maybe_undefined, union_arms_mask }
     }
 
     pub(super) fn new_expression(&mut self, new: P<Node>) {
@@ -556,6 +683,24 @@ impl Extractor<'_> {
             _ => false,
         }
     }
+}
+
+fn is_typeof_undefined(typeof_node: P<Node>) -> bool {
+    let Some((parent, current)) = ascend_parens(typeof_node).filter(|(p, _)| p.kind() == Kind::BinaryExpression) else {
+        return false;
+    };
+    let data = parent.as_binary_expression();
+    if !is_equality(data.operator_token.kind()) {
+        return false;
+    }
+    let other = if data.left == current {
+        data.right.get()
+    } else if data.right.get() == current {
+        data.left
+    } else {
+        return false;
+    };
+    string_literal(other) == Some("undefined")
 }
 
 /// `{}` or `[]` for an empty object or array literal, however it is spaced, commented or parenthesized. Rules match

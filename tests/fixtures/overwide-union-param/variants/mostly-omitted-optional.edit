@@ -1,0 +1,24 @@
+An optional union parameter supplied by fewer than two production calls stays silent.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+export function formatId(input?: string | number): string {
+  if (input === undefined) return "none";
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
+--- src/main.ts
+export function render(first: string, second: string): string {
+  const a = formatId(first);
+  const b = formatId(second);
+  return `${a}:${b}`;
+}
++++
+export function render(first: string): string {
+  const a = formatId(first);
+  const b = formatId();
+  const c = formatId(undefined);
+  return `${a}:${b}:${c}`;
+}

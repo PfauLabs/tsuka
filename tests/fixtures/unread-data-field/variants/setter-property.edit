@@ -1,0 +1,19 @@
+A setter property in an object literal triggers side effects on assignment, so assigning to it is not passive write-only data.
+
+--- src/jobs.ts
+  const job: JobRecord = {
+    id,
+    attempts,
+    traceTag,
+  };
+  return { job };
++++
+  const job: JobRecord = {
+    id,
+    attempts,
+    set traceTag(value: string) {
+      void value;
+    },
+  };
+  job.traceTag = traceTag;
+  return { job };

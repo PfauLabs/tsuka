@@ -1,0 +1,14 @@
+error[unproduced-variant]: enum variant `JobState.Paused` is branched on in production but never produced
+  --> src/jobs.ts:4:3
+   = evidence: branched on in production at src/jobs.ts:23:10
+   = evidence: 0 sites (tests included) produce `JobState.Paused` while 2 other variants of `JobState` are produced; `JobState` is internal and closed-origin
+   = fix: remove `Paused` from `JobState` and delete the dead branches, or construct it where intended
+   = legit if: values of `JobState` arrive from an external API, database, or serialized payload without a typed boundary
+
+error[unproduced-variant]: enum variant `RetryTier.Backoff` is branched on in production but never produced
+  --> src/jobs.ts:10:3
+   = evidence: branched on in production at src/jobs.ts:33:16
+   = evidence: 0 sites (tests included) produce `RetryTier.Backoff` while 2 other variants of `RetryTier` are produced; `RetryTier` is internal and closed-origin
+   = fix: remove `Backoff` from `RetryTier` and delete the dead branches, or construct it where intended
+   = legit if: values of `RetryTier` arrive from an external API, database, or serialized payload without a typed boundary
+

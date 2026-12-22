@@ -7,6 +7,7 @@ mod inert_config_field;
 mod invariant_argument;
 mod module_cycle;
 mod overwide_contract;
+mod overwide_union_param;
 mod pass_through;
 mod pass_through_layer;
 mod semantic_clone;
@@ -14,7 +15,12 @@ mod single_impl_abstraction;
 mod speculative_generic;
 mod stringly_matched_error;
 mod time_in_test;
+mod type_clone;
 mod undistinguished_error;
+mod unpaired_event;
+mod unproduced_variant;
+mod unread_data_field;
+mod unsupplied_option;
 mod unused_contract_member;
 mod write_only_state;
 
@@ -47,6 +53,7 @@ pub const RULES: &[Rule] = &[
     invariant_argument::RULE,
     module_cycle::RULE,
     overwide_contract::RULE,
+    overwide_union_param::RULE,
     pass_through::RULE,
     pass_through_layer::RULE,
     semantic_clone::RULE,
@@ -54,7 +61,12 @@ pub const RULES: &[Rule] = &[
     speculative_generic::RULE,
     stringly_matched_error::RULE,
     time_in_test::RULE,
+    type_clone::RULE,
     undistinguished_error::RULE,
+    unpaired_event::RULE,
+    unproduced_variant::RULE,
+    unread_data_field::RULE,
+    unsupplied_option::RULE,
     unused_contract_member::RULE,
     write_only_state::RULE,
 ];

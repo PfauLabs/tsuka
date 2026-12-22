@@ -1,13 +1,15 @@
-use tsrs_ast::{self as ast, CheckFlags, FunctionFlags, Kind, Node, NodeFlags, Symbol, SymbolFlags};
-use tsrs_checker::Type;
-use tsrs_checker::types::{ObjectFlags, SignatureKind, TypeFlags, TypeFormatFlags};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use tsrs_ast::{self as ast, CheckFlags, FunctionFlags, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
+use tsrs_checker::types::{LiteralValue, ObjectFlags, SignatureKind, TypeFlags, TypeFormatFlags};
+use tsrs_checker::{Signature, Type};
 use tsrs_core::P;
 
 use super::{
     Extractor, callee_function, declared_in_libs, is_equality, is_statement_list, source_text, string_literal,
 };
 use crate::facts::{
-    Instantiation, NullCleanup, NullCleanupKind, Returns, SymbolKey, TypeName, TypeParam, TypeReplacement,
+    Instantiation, NullCleanup, NullCleanupKind, Returns, SymbolKey, TypeName, TypeParam, TypeReplacement, TypeShape,
 };
 
 impl Extractor<'_> {
@@ -601,6 +603,488 @@ impl Extractor<'_> {
                 })
         })
     }
+
+    /// Resolved non-nullish arms of an explicit `UnionType` parameter annotation eligible for `overwide-union-param`.
+    pub(super) fn union_param_arms(&mut self, param: P<Node>) -> Option<Vec<P<Type>>> {
+        if let Some(cached) = self.cache.union_param_arms.get(&param) {
+            return cached.clone();
+        }
+        let result = self.compute_union_param_arms(param);
+        self.cache.union_param_arms.insert(param, result.clone());
+        result
+    }
+
+    fn compute_union_param_arms(&mut self, param: P<Node>) -> Option<Vec<P<Type>>> {
+        if is_type_predicate_param(param) {
+            return None;
+        }
+        let annotation = param.type_node()?;
+        let arm_nodes = collect_union_arm_nodes(annotation)?;
+        let mut arm_types = Vec::with_capacity(arm_nodes.len());
+        for arm in arm_nodes {
+            let arm_ty = self.checker.get_type_from_type_node_exported(arm);
+            if self.opaque(arm_ty, 0)
+                || arm_ty.flags().contains(TypeFlags::Never)
+                || self.checker.get_non_nullable_type(arm_ty).flags().contains(TypeFlags::Never)
+            {
+                return None;
+            }
+            arm_types.push(arm_ty);
+        }
+        if all_same_literal_family(&arm_types) {
+            return None;
+        }
+        for (i, &arm_i) in arm_types.iter().enumerate() {
+            for (j, &arm_j) in arm_types.iter().enumerate() {
+                if i != j && self.checker.is_type_assignable_to_exported(arm_i, arm_j) {
+                    return None;
+                }
+            }
+        }
+        Some(arm_types)
+    }
+
+    /// Bitmask of `arms` assignable from the non-nullish type of `expr`, or `None` if opaque or unmatched.
+    pub(super) fn match_union_arms(&mut self, expr: P<Node>, arms: &[P<Type>]) -> Option<u32> {
+        let arg_ty = self.checker.get_type_at_location(expr);
+        if self.opaque(arg_ty, 0) || arg_ty.flags().contains(TypeFlags::Never) {
+            return None;
+        }
+        let arg_nn = self.checker.get_non_nullable_type(arg_ty);
+        if arg_nn.flags().contains(TypeFlags::Never) {
+            return Some(0);
+        }
+        let parts: &[P<Type>] =
+            if arg_nn.flags().contains(TypeFlags::Union) { arg_nn.types() } else { std::slice::from_ref(&arg_nn) };
+        if parts.is_empty() {
+            return Some(0);
+        }
+        let mut mask = 0u32;
+        for &part in parts {
+            if self.opaque(part, 0) || part.flags().contains(TypeFlags::Never) {
+                return None;
+            }
+            let mut matched = 0u32;
+            for (i, &arm) in arms.iter().enumerate() {
+                if self.checker.is_type_assignable_to_exported(part, arm) {
+                    matched |= 1u32 << i;
+                }
+            }
+            if matched == 0 {
+                return None;
+            }
+            mask |= matched;
+        }
+        Some(mask)
+    }
+
+    /// Structural fingerprint of a module-level, non-ambient, non-generic, unmerged `interface` without `extends`.
+    pub(super) fn type_shape_interface(&mut self, interface: P<Node>) {
+        if !interface.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
+            || interface.flags().contains(NodeFlags::Ambient)
+            || !interface.type_parameters().is_empty()
+            || ast::get_heritage_clause(interface, Kind::ExtendsKeyword).is_some()
+        {
+            return;
+        }
+        let Some(symbol) = interface.symbol() else {
+            return;
+        };
+        if symbol.declarations().len() != 1 {
+            return;
+        }
+        self.record_type_shape(interface, interface.members());
+    }
+
+    /// Structural fingerprint of a module-level, non-ambient, non-generic `type X = { ... }` object literal alias.
+    pub(super) fn type_shape_alias(&mut self, alias: P<Node>) {
+        if !alias.parent().is_some_and(|parent| parent.kind() == Kind::SourceFile)
+            || alias.flags().contains(NodeFlags::Ambient)
+            || !alias.type_parameters().is_empty()
+        {
+            return;
+        }
+        let Some(rhs) = alias.as_type_alias_declaration().type_.get() else {
+            return;
+        };
+        let rhs = ast::skip_type_parentheses(rhs);
+        if rhs.kind() != Kind::TypeLiteral {
+            return;
+        }
+        self.record_type_shape(alias, rhs.members());
+    }
+
+    fn record_type_shape(&mut self, decl: P<Node>, members: &[P<Node>]) {
+        const MIN_TYPE_SHAPE_FIELDS: usize = 5;
+        if members.len() < MIN_TYPE_SHAPE_FIELDS {
+            return;
+        }
+        let mut fields: Vec<(&'static str, bool, bool, Vec<u8>)> = Vec::with_capacity(members.len());
+        let mut seen = Vec::new();
+        for &member in members {
+            if member.kind() != Kind::PropertySignature {
+                return;
+            }
+            let Some(name_node) = member.name() else {
+                return;
+            };
+            if matches!(name_node.kind(), Kind::ComputedPropertyName | Kind::PrivateIdentifier) {
+                return;
+            }
+            let Some(type_node) = member.type_node() else {
+                return;
+            };
+            let prop_ty = self.checker.get_type_from_type_node_exported(type_node);
+            let mut type_bytes = Vec::new();
+            seen.clear();
+            if !self.encode_canonical_type(prop_ty, 0, &mut seen, &mut type_bytes) {
+                return;
+            }
+            let optional = member.question_token().is_some();
+            let readonly = ast::has_syntactic_modifier(member, ModifierFlags::Readonly);
+            fields.push((super::key_name(name_node), optional, readonly, type_bytes));
+        }
+        fields.sort_by(|a, b| a.0.cmp(b.0));
+        if fields.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return;
+        }
+        let Some(key) = self.decl_key(decl) else {
+            return;
+        };
+        let mut hasher = DefaultHasher::new();
+        fields.len().hash(&mut hasher);
+        for (name, optional, readonly, type_bytes) in &fields {
+            name.hash(&mut hasher);
+            optional.hash(&mut hasher);
+            readonly.hash(&mut hasher);
+            type_bytes.len().hash(&mut hasher);
+            hasher.write(type_bytes);
+        }
+        self.facts.type_shapes.push(TypeShape {
+            key,
+            at: self.name_loc(decl),
+            hash: hasher.finish(),
+            field_count: fields.len(),
+            exported: ast::has_syntactic_modifier(decl, ModifierFlags::Export),
+            deprecated: ast::is_deprecated_declaration(decl),
+        });
+    }
+
+    /// Deterministically encodes a resolved `Type` into canonical bytes (independent of thread count and member order).
+    /// Returns `false` to bail on opaque, instantiable, overly deep, or unsupported types.
+    fn encode_canonical_type(&mut self, t: P<Type>, depth: u32, seen: &mut Vec<P<Type>>, out: &mut Vec<u8>) -> bool {
+        const MAX_DEPTH: u32 = 8;
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        let flags = t.flags();
+        if flags.intersects(TypeFlags::Any | TypeFlags::Instantiable) {
+            return false;
+        }
+        if let Some(idx) = seen.iter().position(|&s| s == t) {
+            out.push(0x01);
+            push_u32(out, u32::try_from(idx).unwrap_or(u32::MAX));
+            return true;
+        }
+        if flags.contains(TypeFlags::Unknown) {
+            out.push(0x10);
+            return true;
+        }
+        if flags.contains(TypeFlags::Void) {
+            out.push(0x11);
+            return true;
+        }
+        if flags.contains(TypeFlags::Undefined) {
+            out.push(0x12);
+            return true;
+        }
+        if flags.contains(TypeFlags::Null) {
+            out.push(0x13);
+            return true;
+        }
+        if flags.contains(TypeFlags::Never) {
+            out.push(0x14);
+            return true;
+        }
+        if flags.contains(TypeFlags::String) {
+            out.push(0x15);
+            return true;
+        }
+        if flags.contains(TypeFlags::Number) {
+            out.push(0x16);
+            return true;
+        }
+        if flags.contains(TypeFlags::Boolean) {
+            out.push(0x17);
+            return true;
+        }
+        if flags.contains(TypeFlags::BigInt) {
+            out.push(0x18);
+            return true;
+        }
+        if flags.contains(TypeFlags::ESSymbol) {
+            out.push(0x19);
+            return true;
+        }
+        if flags.contains(TypeFlags::NonPrimitive) {
+            out.push(0x1A);
+            return true;
+        }
+        if flags.contains(TypeFlags::UniqueESSymbol) {
+            out.push(0x20);
+            if let Some(sym) = t.symbol() {
+                self.encode_symbol_identity(sym, out);
+                return true;
+            }
+            let sym_name = t.as_unique_es_symbol_type().name();
+            if sym_name.is_empty() {
+                return false;
+            }
+            out.push(0xFF);
+            push_str(out, sym_name);
+            return true;
+        }
+        if flags.intersects(TypeFlags::EnumLike)
+            && let Some(sym) = t.symbol()
+        {
+            out.push(0x21);
+            self.encode_symbol_identity(sym, out);
+            return true;
+        }
+        if flags.contains(TypeFlags::StringLiteral) {
+            let Some(LiteralValue::String(text)) = t.as_literal_type().value() else {
+                return false;
+            };
+            out.push(0x22);
+            push_str(out, text);
+            return true;
+        }
+        if flags.contains(TypeFlags::NumberLiteral) {
+            let Some(LiteralValue::Number(num)) = t.as_literal_type().value() else {
+                return false;
+            };
+            let normalized = if num.0 == 0.0 { 0.0 } else { num.0 };
+            out.push(0x23);
+            push_u64(out, normalized.to_bits());
+            return true;
+        }
+        if flags.contains(TypeFlags::BigIntLiteral) {
+            let Some(LiteralValue::BigInt(bi)) = t.as_literal_type().value() else {
+                return false;
+            };
+            out.push(0x24);
+            out.push(u8::from(bi.negative));
+            push_str(out, bi.base10_value);
+            return true;
+        }
+        if flags.contains(TypeFlags::BooleanLiteral) {
+            let value = match t.as_literal_type().value() {
+                Some(LiteralValue::Boolean(b)) => b,
+                _ => t == self.checker.get_true_type(),
+            };
+            out.push(0x25);
+            out.push(u8::from(value));
+            return true;
+        }
+        if flags.intersects(TypeFlags::UnionOrIntersection) {
+            let tag = if flags.contains(TypeFlags::Union) { 0x30 } else { 0x31 };
+            seen.push(t);
+            let mut encoded_parts = Vec::with_capacity(t.types().len());
+            for &part in t.types() {
+                let mut buf = Vec::new();
+                if !self.encode_canonical_type(part, depth + 1, seen, &mut buf) {
+                    seen.pop();
+                    return false;
+                }
+                encoded_parts.push(buf);
+            }
+            seen.pop();
+            encoded_parts.sort();
+            encoded_parts.dedup();
+            out.push(tag);
+            push_u32(out, u32::try_from(encoded_parts.len()).unwrap_or(u32::MAX));
+            for part in encoded_parts {
+                push_u32(out, u32::try_from(part.len()).unwrap_or(u32::MAX));
+                out.extend_from_slice(&part);
+            }
+            return true;
+        }
+        if flags.contains(TypeFlags::Object) {
+            seen.push(t);
+            let ok = self.encode_object_type(t, depth, seen, out);
+            seen.pop();
+            return ok;
+        }
+        false
+    }
+
+    fn encode_object_type(&mut self, t: P<Type>, depth: u32, seen: &mut Vec<P<Type>>, out: &mut Vec<u8>) -> bool {
+        if t.is_tuple_type() {
+            out.push(0x40);
+            if let Some(target) = t.target()
+                && target.object_flags().contains(ObjectFlags::Tuple)
+            {
+                let tuple = target.as_tuple_type();
+                out.push(u8::from(tuple.is_readonly()));
+                let element_flags = tuple.element_flags();
+                push_u32(out, u32::try_from(element_flags.len()).unwrap_or(u32::MAX));
+                for ef in element_flags {
+                    push_u32(out, ef.bits());
+                }
+            } else {
+                out.push(0);
+                push_u32(out, 0);
+            }
+            let args = self.reference_arguments(t);
+            return self.encode_type_args(args, depth, seen, out);
+        }
+        if let Some(sym) = t.symbol()
+            && sym.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface | SymbolFlags::Enum)
+        {
+            out.push(0x41);
+            self.encode_symbol_identity(sym, out);
+            let args = self.reference_arguments(t);
+            return self.encode_type_args(args, depth, seen, out);
+        }
+        if let Some(alias) = t.alias()
+            && let Some(alias_sym) = alias.symbol()
+            && alias_sym.flags().contains(SymbolFlags::TypeAlias)
+        {
+            out.push(0x42);
+            self.encode_symbol_identity(alias_sym, out);
+            return self.encode_type_args(alias.type_arguments(), depth, seen, out);
+        }
+        let call_sigs = self.checker.get_signatures_of_type_exported(t, SignatureKind::Call);
+        let construct_sigs = self.checker.get_signatures_of_type_exported(t, SignatureKind::Construct);
+        if call_sigs.len() > 1 || construct_sigs.len() > 1 {
+            return false;
+        }
+        let has_sigs = !call_sigs.is_empty() || !construct_sigs.is_empty();
+        out.push(if has_sigs { 0x43 } else { 0x44 });
+        if has_sigs {
+            push_u32(out, u32::try_from(call_sigs.len()).unwrap_or(u32::MAX));
+            for &sig in call_sigs {
+                if !self.encode_signature(sig, depth, seen, out) {
+                    return false;
+                }
+            }
+            push_u32(out, u32::try_from(construct_sigs.len()).unwrap_or(u32::MAX));
+            for &sig in construct_sigs {
+                if !self.encode_signature(sig, depth, seen, out) {
+                    return false;
+                }
+            }
+        }
+        let properties = self.checker.get_properties_of_type_exported(t);
+        let mut encoded_props: Vec<(&'static str, bool, bool, Vec<u8>)> = Vec::with_capacity(properties.len());
+        for &prop in properties {
+            let prop_ty = self.checker.get_type_of_symbol_exported(prop);
+            let mut buf = Vec::new();
+            if !self.encode_canonical_type(prop_ty, depth + 1, seen, &mut buf) {
+                return false;
+            }
+            let optional = prop.flags().contains(SymbolFlags::Optional);
+            let readonly = self.checker.is_readonly_symbol_exported(prop);
+            encoded_props.push((prop.name(), optional, readonly, buf));
+        }
+        encoded_props.sort();
+        push_u32(out, u32::try_from(encoded_props.len()).unwrap_or(u32::MAX));
+        for (name, optional, readonly, buf) in encoded_props {
+            push_str(out, name);
+            out.push(u8::from(optional));
+            out.push(u8::from(readonly));
+            push_u32(out, u32::try_from(buf.len()).unwrap_or(u32::MAX));
+            out.extend_from_slice(&buf);
+        }
+        let index_infos = self.checker.get_index_infos_of_type_exported(t);
+        let mut encoded_indices: Vec<Vec<u8>> = Vec::with_capacity(index_infos.len());
+        for &info in index_infos {
+            let mut buf = Vec::new();
+            buf.push(u8::from(info.is_readonly()));
+            if !self.encode_canonical_type(info.key_type(), depth + 1, seen, &mut buf)
+                || !self.encode_canonical_type(info.value_type(), depth + 1, seen, &mut buf)
+            {
+                return false;
+            }
+            encoded_indices.push(buf);
+        }
+        encoded_indices.sort();
+        push_u32(out, u32::try_from(encoded_indices.len()).unwrap_or(u32::MAX));
+        for buf in encoded_indices {
+            push_u32(out, u32::try_from(buf.len()).unwrap_or(u32::MAX));
+            out.extend_from_slice(&buf);
+        }
+        true
+    }
+
+    fn encode_type_args(&mut self, args: &[P<Type>], depth: u32, seen: &mut Vec<P<Type>>, out: &mut Vec<u8>) -> bool {
+        push_u32(out, u32::try_from(args.len()).unwrap_or(u32::MAX));
+        for &arg in args {
+            if !self.encode_canonical_type(arg, depth + 1, seen, out) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn encode_signature(&mut self, sig: P<Signature>, depth: u32, seen: &mut Vec<P<Type>>, out: &mut Vec<u8>) -> bool {
+        if !sig.type_parameters().is_empty() {
+            return false;
+        }
+        push_u32(out, u32::try_from(sig.min_argument_count()).unwrap_or(u32::MAX));
+        out.push(u8::from(sig.has_rest_parameter()));
+        let params = sig.parameters();
+        push_u32(out, u32::try_from(params.len()).unwrap_or(u32::MAX));
+        for &param in params {
+            let param_ty = self.checker.get_type_of_symbol_exported(param);
+            if !self.encode_canonical_type(param_ty, depth + 1, seen, out) {
+                return false;
+            }
+        }
+        let return_ty = self.checker.get_return_type_of_signature_exported(sig);
+        if !self.encode_canonical_type(return_ty, depth + 1, seen, out) {
+            return false;
+        }
+        match self.checker.get_type_predicate_of_signature_exported(sig) {
+            Some(pred) => {
+                out.push(1);
+                push_u32(out, pred.kind() as u32);
+                push_u32(out, u32::try_from(pred.parameter_index().unwrap_or(usize::MAX)).unwrap_or(u32::MAX));
+                if let Some(pred_ty) = pred.type_() {
+                    out.push(1);
+                    if !self.encode_canonical_type(pred_ty, depth + 1, seen, out) {
+                        return false;
+                    }
+                } else {
+                    out.push(0);
+                }
+            }
+            None => out.push(0),
+        }
+        true
+    }
+
+    fn encode_symbol_identity(&mut self, sym: P<Symbol>, out: &mut Vec<u8>) {
+        if let Some(key) = self.symbol_decl_key(sym) {
+            out.push(0);
+            push_str(out, &key.file);
+            push_u32(out, key.pos);
+            push_str(out, &key.name);
+            return;
+        }
+        out.push(1);
+        out.push(u8::from(declared_in_libs(sym)));
+        push_str(out, sym.name());
+        if let Some(&decl) = sym.declarations().first()
+            && let Some(file) = ast::get_source_file_of_node(decl)
+        {
+            push_str(out, file.file_name());
+            push_u32(out, super::token_pos_in(file, decl));
+        } else {
+            push_str(out, "");
+            push_u32(out, 0);
+        }
+    }
 }
 
 /// The generic function, class or interface that `declaration` declares, if it has type parameters.
@@ -742,11 +1226,70 @@ fn typeof_undefined(typeof_side: P<Node>, other: P<Node>) -> Option<P<Node>> {
     typeof_side.expression()
 }
 
-fn is_nullish(node: P<Node>) -> bool {
+pub(super) fn is_nullish(node: P<Node>) -> bool {
     let node = ast::skip_parentheses(node);
     match node.kind() {
         Kind::NullKeyword | Kind::VoidExpression => true,
         Kind::Identifier => node.text() == "undefined",
         _ => false,
     }
+}
+
+fn is_type_predicate_param(param: P<Node>) -> bool {
+    let Some(param_name) = param.name().filter(|name| name.kind() == Kind::Identifier) else {
+        return false;
+    };
+    let Some(ret) = param.parent().and_then(|func| func.type_node()).map(ast::skip_type_parentheses) else {
+        return false;
+    };
+    if ret.kind() != Kind::TypePredicate {
+        return false;
+    }
+    let pred_name = ret.as_type_predicate_node().parameter_name();
+    pred_name.kind() == Kind::Identifier && pred_name.text() == param_name.text()
+}
+
+/// Collects the syntactic left-to-right non-nullish members of an explicit `UnionType` annotation,
+/// flattening nested unions/parentheses without expanding named type aliases.
+pub(super) fn collect_union_arm_nodes(annotation: P<Node>) -> Option<Vec<P<Node>>> {
+    let outer = ast::skip_type_parentheses(annotation);
+    if outer.kind() != Kind::UnionType {
+        return None;
+    }
+    let mut arms = Vec::new();
+    push_union_arm_nodes(outer, &mut arms);
+    (2..=32).contains(&arms.len()).then_some(arms)
+}
+
+fn push_union_arm_nodes(node: P<Node>, out: &mut Vec<P<Node>>) {
+    let inner = ast::skip_type_parentheses(node);
+    if is_nullish_type_node(inner) {
+        return;
+    }
+    if inner.kind() == Kind::UnionType {
+        for &member in inner.as_union_type_node().types().nodes() {
+            push_union_arm_nodes(member, out);
+        }
+        return;
+    }
+    out.push(inner);
+}
+
+fn all_same_literal_family(arms: &[P<Type>]) -> bool {
+    const FAMILIES: [TypeFlags; 4] =
+        [TypeFlags::StringLiteral, TypeFlags::NumberLiteral, TypeFlags::BooleanLiteral, TypeFlags::BigIntLiteral];
+    FAMILIES.iter().any(|&family| arms.iter().all(|arm| arm.flags().contains(family)))
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_str(out: &mut Vec<u8>, text: &str) {
+    push_u32(out, u32::try_from(text.len()).unwrap_or(u32::MAX));
+    out.extend_from_slice(text.as_bytes());
 }

@@ -1,0 +1,17 @@
+Supplying dryRun only through Partial<FetchOptions> counts as supplying FetchOptions.dryRun.
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+import type { FetchOptions } from "./options.js";
+
+function acceptPatch(patch: Partial<FetchOptions>): boolean {
+  return Boolean(patch.dryRun);
+}
+
+export function fetchOrders(url: string, timeoutMs: number, dryRun: boolean): string {
+  const flag = acceptPatch({ dryRun });
+  return `${runFetch(url, { timeoutMs })}:${flag}`;
+}

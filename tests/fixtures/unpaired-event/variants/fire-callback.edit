@@ -1,0 +1,14 @@
+Passing `.fire` as a callback counts as firing the emitter.
+
+--- src/pool.ts
+  start(id: number): void {
+    this._onDidStart.fire(id);
+  }
++++
+  constructor() {
+    this.onDidStart(this._onDidDrain.fire, this._onDidDrain);
+  }
+
+  start(id: number): void {
+    this._onDidStart.fire(id);
+  }

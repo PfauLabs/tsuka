@@ -8,6 +8,12 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ### Added
 
+- New `experimental` rule **`overwide-union-param`**: catches internal functions and methods whose explicit non-nullish union parameter has runtime narrowing branches for arms that no call site (including tests) ever passes.
+- New `experimental` rule **`type-clone`**: catches module-level interfaces and object-literal type aliases with 5+ fields that declare the exact same normalized fields and types across different files (respecting architectural layer direction and ignoring `*Dto`/`*.protocol.ts` boundary mirrors).
+- New `experimental` rule **`unread-data-field`**: catches fields on internal data/result interfaces that production code populates but no production or test code ever reads (excluding loaded config types owned by `inert-config-field`, transitive `whole_reads` / serialization escapes, and setter properties).
+- New `experimental` rule **`unsupplied-option`**: catches optional properties on internal options interfaces that production code reads directly while no object literal, JSX element, or assignment anywhere in the program ever supplies them.
+- New `experimental` rule **`unpaired-event`**: catches orphaned internal events in both reactive `Emitter<T>` event-property pairs (`_onDid*.fire()` with zero subscribers, or subscribed `onDid*` with zero fires) and internal `EventEmitter` string-keyed channels.
+- New `experimental` rule **`unproduced-variant`**: catches closed-origin internal `enum` variants that production code branches on (`case`, `===`, `!==`) while nothing in the program (tests included) ever produces them.
 - `overwide-contract` now checks `async` function return types (`Promise<T | null>` / `Promise<T | undefined>`, using awaited expression types and autofixing only the inner type argument) as well as private and non-public, non-inherited, non-extended class methods.
 - `invariant-argument` now checks private and non-public, non-inherited, non-extended class methods alongside module-level functions.
 - `write-only-state` now catches fresh-owned write-only collections (`Array`, `Map`, `Set` — including `private`/`#private` class fields and exported module collections — while excluding `WeakMap`/`WeakSet`, caller-aliased collections, and mutator calls whose return value is used).

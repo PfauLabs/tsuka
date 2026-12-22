@@ -1,0 +1,30 @@
+A ternary expression or finite string-literal union resolves to its static event names instead of bailing out dynamically.
+
+--- src/bus.ts
+export class JobBus extends EventEmitter {
+  notify(id: string): void {
+    this.emit("started", id);
+    this.emit("orphan", id);
+  }
+}
+
+export function runBus(id: string): void {
+  const bus = new JobBus();
+  bus.on("started", (value) => console.log(value));
+  bus.on("ghost", (value) => console.log(value));
+  bus.notify(id);
+}
++++
+export class JobBus extends EventEmitter {
+  notify(id: string, isGhost: boolean): void {
+    this.emit(isGhost ? "ghost" : "started", id);
+    this.emit("orphan", id);
+  }
+}
+
+export function runBus(id: string, isGhost: boolean): void {
+  const bus = new JobBus();
+  const ev: "started" | "ghost" = isGhost ? "ghost" : "started";
+  bus.on(ev, (value) => console.log(value));
+  bus.notify(id, isGhost);
+}

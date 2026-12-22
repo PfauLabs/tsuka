@@ -1,0 +1,41 @@
+Passing a local closed `const` object literal variable into an options interface still reports unsupplied optional properties.
+
+--- src/options.ts
+export interface FetchOptions {
+  timeoutMs?: number;
+  dryRun?: boolean;
+  retries?: number;
+}
++++
+export interface FetchOptions {
+  timeoutMs?: number;
+  dryRun?: boolean;
+  retries?: number;
+}
+
+export interface GridOptions {
+  columns?: number;
+  minRowGap?: number;
+}
+
+export function layoutGrid(opts: GridOptions): string {
+  const cols = opts.columns ?? 1;
+  const gap = opts.minRowGap ?? 8;
+  return `${cols}:${gap}`;
+}
+
+--- src/caller.ts
+import { runFetch } from "./options.js";
++++
+import { layoutGrid, runFetch } from "./options.js";
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+export function fetchOrders(url: string, timeoutMs: number): string {
+  const gridOpts = { columns: 2 };
+  const layout = layoutGrid(gridOpts);
+  return `${layout}:${runFetch(url, { timeoutMs })}`;
+}

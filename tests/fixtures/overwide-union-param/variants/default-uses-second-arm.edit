@@ -1,0 +1,14 @@
+A default initializer that produces the second arm exercises it when omitted.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
++++
+export function formatId(input: string | number = 0): string {
+--- src/main.ts
+export function render(first: string, second: string): string {
+  const a = formatId(first);
+  const b = formatId(second);
++++
+export function render(first: string): string {
+  const a = formatId(first);
+  const b = formatId();

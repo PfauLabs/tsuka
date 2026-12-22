@@ -1,0 +1,6 @@
+Generic declarations are excluded.
+
+--- src/orders/invoice.ts
+export interface OrderInvoice {
++++
+export interface OrderInvoice<T = string> {

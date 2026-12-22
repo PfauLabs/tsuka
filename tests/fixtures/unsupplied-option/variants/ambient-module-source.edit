@@ -1,0 +1,15 @@
+A value returned from an ambient `declare module` function marks FetchOptions as open_origin.
+
+--- src/caller.ts
+import { runFetch } from "./options.js";
++++
+import { type FetchOptions, runFetch } from "./options.js";
+
+declare module externalConfig {
+  export function loadFetchOptions(url: string): Promise<FetchOptions>;
+}
+
+export async function fetchFromAmbient(url: string): Promise<string> {
+  const opts = await externalConfig.loadFetchOptions(url);
+  return runFetch(url, opts);
+}

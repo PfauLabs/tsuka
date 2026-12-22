@@ -1,0 +1,8 @@
+Exporting the interface from a package entry point makes it public.
+
+--- package.json
++++
+{
+  "name": "jobs-pkg",
+  "exports": "./src/types.ts"
+}

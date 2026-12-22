@@ -1,0 +1,9 @@
+Supplying dryRun in a test file silences unsupplied-option.
+
+--- src/options.test.ts
++++
+import { runFetch } from "./options.js";
+
+export function testDryRun(url: string, dryRun: boolean): string {
+  return runFetch(url, { dryRun });
+}

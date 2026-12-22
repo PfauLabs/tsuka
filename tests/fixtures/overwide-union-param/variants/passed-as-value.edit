@@ -1,0 +1,10 @@
+A function passed around as a value may be called with any union arm.
+
+--- src/main.ts
+  return `${a}:${b}`;
+}
++++
+  return `${a}:${b}`;
+}
+
+export const formatters = [formatId];

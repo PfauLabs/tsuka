@@ -1,0 +1,19 @@
+Transitive open-origin propagation through an enclosing interface silences the enum.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+interface WireJob {
+  state: JobState;
+}
+
+export function run(startNow: boolean, urgent: boolean, raw: string): string {
+  const wire = JSON.parse(raw) as WireJob;
+  const state = raw ? wire.state : createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

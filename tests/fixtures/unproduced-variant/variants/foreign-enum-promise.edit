@@ -1,0 +1,32 @@
+A foreign/ambient numeric enum flowing into a project numeric enum through a Promise/Thenable return marks the enum open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+interface Thenable<T> {
+  then<TResult>(onfulfilled?: (value: T) => TResult | Thenable<TResult>): Thenable<TResult>;
+}
+
+declare namespace externalApi {
+  export enum ExternalRetryTier {
+    Fast = 0,
+    Slow = 1,
+    Backoff = 2,
+  }
+  export function fetchTier(): Thenable<ExternalRetryTier>;
+}
+
+async function resolveExternalTier(): Promise<RetryTier> {
+  return externalApi.fetchTier();
+}
+
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  void resolveExternalTier();
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}

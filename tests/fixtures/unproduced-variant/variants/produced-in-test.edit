@@ -1,0 +1,9 @@
+A test producing the variant silences the finding.
+
+--- test/jobs.test.ts
++++
+import { JobState, describeJob } from "../src/jobs.js";
+
+if (describeJob(JobState.Paused) !== "paused") {
+  throw new Error("mismatch");
+}

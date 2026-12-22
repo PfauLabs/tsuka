@@ -1,0 +1,11 @@
+Destructuring traceTag reads the field.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope): string {
+  const { id, attempts, traceTag } = envelope.job;
+  return `${id}:${attempts}:${traceTag}`;
+}

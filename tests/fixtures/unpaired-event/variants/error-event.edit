@@ -1,0 +1,6 @@
+Listening to Node built-in `error` event is ignored.
+
+--- src/bus.ts
+  bus.on("ghost", (value) => console.log(value));
++++
+  bus.on("error", (value) => console.log(value));

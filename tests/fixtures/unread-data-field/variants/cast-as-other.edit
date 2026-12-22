@@ -1,0 +1,11 @@
+Casting JobRecord to another type with `as` marks it as whole-read.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope): string {
+  const raw = envelope.job as unknown as Record<string, unknown>;
+  return String(raw["id"]);
+}

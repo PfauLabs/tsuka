@@ -1,0 +1,14 @@
+Mutating FetchOptions via Object.assign marks it as open_origin.
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+import type { FetchOptions } from "./options.js";
+
+export function fetchOrders(url: string, timeoutMs: number, extra: Record<string, unknown>): string {
+  const opts: FetchOptions = { timeoutMs };
+  Object.assign(opts, extra);
+  return runFetch(url, opts);
+}

@@ -1,0 +1,6 @@
+Differing `readonly` modifiers distinguish the two shapes.
+
+--- src/orders/invoice.ts
+  id: string;
++++
+  readonly id: string;

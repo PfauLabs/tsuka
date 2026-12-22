@@ -1,0 +1,28 @@
+A subclass method narrowing a base method's `...args: any[]` rest parameter marks FetchOptions as open_origin.
+
+--- src/caller.ts
+import { runFetch } from "./options.js";
++++
+import { type FetchOptions, runFetch } from "./options.js";
+
+class BaseAction {
+  run(url: string, ..._args: any[]): string {
+    return url;
+  }
+}
+
+class FetchAction extends BaseAction {
+  override run(url: string, opts?: FetchOptions): string {
+    return runFetch(url, opts ?? {});
+  }
+}
+
+--- src/caller.ts
+export function fetchOrders(url: string, timeoutMs: number): string {
+  return runFetch(url, { timeoutMs });
+}
++++
+export function fetchOrders(url: string, timeoutMs: number): string {
+  const action = new FetchAction();
+  return `${action.run(url)}:${runFetch(url, { timeoutMs })}`;
+}

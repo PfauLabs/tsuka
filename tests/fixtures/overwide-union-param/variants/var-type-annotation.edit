@@ -1,0 +1,12 @@
+A variable-annotated function has its signature constrained externally.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+type IdFormatter = (input: string | number) => string;
+
+export const formatId: IdFormatter = (input: string | number): string => {
+  return typeof input === "number" ? `#${input}` : input.trim();
+};

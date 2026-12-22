@@ -1,0 +1,15 @@
+Dynamic indexing on the enum object marks it open-origin.
+
+--- src/jobs.ts
+export function run(startNow: boolean, urgent: boolean): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  return `${describeJob(state)}:${delayFor(tier)}`;
+}
++++
+export function run(startNow: boolean, urgent: boolean, code: number): string {
+  const state = createJob(startNow);
+  const tier = selectTier(urgent);
+  const label = RetryTier[code];
+  return `${describeJob(state)}:${delayFor(tier)}:${label}`;
+}

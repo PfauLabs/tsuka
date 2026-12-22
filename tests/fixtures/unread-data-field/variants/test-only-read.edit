@@ -1,0 +1,9 @@
+A read in a test file silences unread-data-field.
+
+--- src/jobs.test.ts
++++
+import type { OuterEnvelope } from "./types.js";
+
+export function checkTrace(envelope: OuterEnvelope): string {
+  return envelope.job.traceTag;
+}

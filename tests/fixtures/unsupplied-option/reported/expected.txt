@@ -1,0 +1,7 @@
+error[unsupplied-option]: optional property `FetchOptions.dryRun` is read in production but never supplied
+  --> src/options.ts:3:3
+   = evidence: read in production at src/options.ts:9:21
+   = evidence: 2 production sites construct `FetchOptions` without supplying `dryRun` (and 0 sites in tests); `FetchOptions` is internal and not dynamically populated
+   = fix: remove `dryRun` from `FetchOptions` and simplify the branches or defaults that read it
+   = legit if: external callers or a dynamic loader populate `FetchOptions`
+

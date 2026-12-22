@@ -1,0 +1,10 @@
+When both declarations are part of the public API, neither is reported as a clone to delete.
+
+--- package.json
+{ "name": "app", "private": true }
++++
+{ "name": "app", "private": true, "main": "src/index.ts" }
+--- src/index.ts
++++
+export type { BillingRecord } from "./billing/record.js";
+export type { OrderInvoice } from "./orders/invoice.js";
