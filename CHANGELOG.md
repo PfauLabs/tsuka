@@ -6,6 +6,10 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Action: `uses: PfauLabs/tsuka@v<version>` runs that version of tsuka and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
+
 ### Fixed
 
 - A release reaches npm only once the binaries of all five platforms are there. `0.5.1` became `latest` about 40 minutes before its macOS packages.

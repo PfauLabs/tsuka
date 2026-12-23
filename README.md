@@ -156,6 +156,38 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
 
 > After TypeScript changes, run `npx @pfaulabs/tsuka check --format json` and fix what it reports (or add `// tsuka-ignore[<rule>]: <reason>` only when `legit if` holds).
 
+### GitHub Action
+
+```yaml
+- uses: actions/checkout@v7
+- run: npm ci   # types from dependencies make the findings more precise
+- uses: PfauLabs/tsuka@v0.5.2
+  with:
+    profile: slop
+```
+
+The tag is the version of tsuka that runs. Findings show up as annotations on the pull request and fail the step. GitHub shows at most 10 errors and 10 warnings per step, and the log has the rest.
+
+| Input | Meaning |
+|---|---|
+| `path` | Directory of the project, `.` by default |
+| `profile`, `only`, `ignore` | The rules to run, as in the CLI |
+| `baseline` | Baseline file with findings to accept |
+| `sarif` | Also write the findings to this file, for code scanning |
+| `fail-on-findings` | `false` reports findings without failing the step |
+
+To send the findings to code scanning, give the job `security-events: write` and add:
+
+```yaml
+- uses: PfauLabs/tsuka@v0.5.2
+  with:
+    sarif: tsuka.sarif
+    fail-on-findings: false
+- uses: github/codeql-action/upload-sarif@v4
+  with:
+    sarif_file: tsuka.sarif
+```
+
 ## How it works
 
 <p align="center">
