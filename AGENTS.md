@@ -30,7 +30,7 @@ cargo test --locked
 korsai check .
 ```
 
-- `korsai` is part of CI (pinned via `KORSAI_VERSION` in `.github/workflows/ci.yml`); install or update locally with `brew install PfauLabs/tap/korsai` / `brew upgrade PfauLabs/tap/korsai`.
+- `korsai` is part of CI (pinned by the tag of the `PfauLabs/korsai` action in `.github/workflows/ci.yml`); install or update locally with `brew install PfauLabs/tap/korsai` / `brew upgrade PfauLabs/tap/korsai`.
 - Every false-positive fix or new rule guard **must** add a regression variant (`variants/<case>.edit` and `variants/<case>.expected`) under `tests/fixtures/<rule>/`.
 - Use `just bless` (`TSUKA_BLESS=1 cargo test --locked`) only after intentional diagnostic text changes, and inspect the snapshot diff before committing.
 

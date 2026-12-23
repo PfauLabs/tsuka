@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{Class, Import, Location, RefKind, SymbolKey};
 
 use super::{Check, HOLLOW, key, list};
-use crate::graph;
+use crate::graph::{self, Graph};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
 
@@ -111,20 +111,20 @@ fn report(index: &Index<'_>, abstraction: &SymbolKey, at: &Location, class: &Cla
 
 /// Production modules and the declarations each one uses from the others, types included.
 pub(super) struct Modules<'a> {
-    position: BTreeMap<&'a str, usize>,
-    adjacency: Vec<Vec<usize>>,
+    files: BTreeSet<&'a str>,
+    graph: Graph<&'a str>,
     /// Edges `(from, to)` that import only a single symbol from `to`.
-    sole_symbol: BTreeMap<(usize, usize), &'a SymbolKey>,
+    sole_symbol: BTreeMap<(&'a str, &'a str), &'a SymbolKey>,
 }
 
 impl<'a> Modules<'a> {
     pub(super) fn new(index: &Index<'a>) -> Self {
-        let position: BTreeMap<&str, usize> =
-            index.production_files().enumerate().map(|(at, file)| (file.path.as_str(), at)).collect();
-        let mut edges: BTreeMap<(usize, usize), Option<&SymbolKey>> = BTreeMap::new();
-        for (from, file) in index.production_files().enumerate() {
+        let files: BTreeSet<&str> = index.production_files().map(|file| file.path.as_str()).collect();
+        let mut edges: BTreeMap<(&str, &str), Option<&SymbolKey>> = BTreeMap::new();
+        for file in index.production_files() {
+            let from = file.path.as_str();
             for reference in file.refs.iter().filter(|reference| reference.import != Import::None) {
-                if let Some(&to) = position.get(reference.to.file.as_ref()).filter(|&&to| to != from) {
+                if let Some(&to) = files.get(reference.to.file.as_ref()).filter(|&&to| to != from) {
                     edges
                         .entry((from, to))
                         .and_modify(|sole| {
@@ -136,22 +136,16 @@ impl<'a> Modules<'a> {
                 }
             }
         }
-        let mut adjacency = vec![Vec::new(); position.len()];
-        let mut sole_symbol = BTreeMap::new();
-        for ((from, to), sole) in edges {
-            adjacency[from].push(to);
-            if let Some(symbol) = sole {
-                sole_symbol.insert((from, to), symbol);
-            }
-        }
-        Modules { position, adjacency, sole_symbol }
+        let graph = graph::from_edges(edges.keys().copied());
+        let sole_symbol = edges.into_iter().filter_map(|(edge, sole)| Some((edge, sole?))).collect();
+        Modules { files, graph, sole_symbol }
     }
 
     /// Whether the abstraction inverts a dependency: its module does not depend on the implementation's, and
     /// naming the implementation where the abstraction is named would make a module cycle.
     pub(super) fn is_port(&self, index: &Index<'_>, abstraction: &SymbolKey, implementation_file: &str) -> bool {
         let (Some(&declared), Some(&implemented)) =
-            (self.position.get(abstraction.file.as_ref()), self.position.get(implementation_file))
+            (self.files.get(abstraction.file.as_ref()), self.files.get(implementation_file))
         else {
             return false;
         };
@@ -160,18 +154,18 @@ impl<'a> Modules<'a> {
         }
         // Any edge whose sole symbol is `abstraction` points into `declared`, so removing it cannot change
         // simple reachability out of `declared`.
-        if graph::can_reach(&self.adjacency, declared, implemented) {
+        if graph::shortest_path(&self.graph, declared, implemented, |_| true).is_some() {
             return false;
         }
         // Reachability from `implemented` without edges that only imported `abstraction`, which goes away.
-        let from_implemented = graph::reachable_from(&self.adjacency, implemented, |node, target| {
+        let from_implemented = graph::reachable_from(&self.graph, implemented, |node, target| {
             !(target == declared && self.sole_symbol.get(&(node, declared)) == Some(&abstraction))
         });
         index
             .refs_of(abstraction)
             .iter()
             .filter(|reference| reference.kind != RefKind::Implements)
-            .filter_map(|reference| self.position.get(reference.at.file.as_ref()))
-            .any(|&user| user != implemented && from_implemented.get(user).copied().unwrap_or(false))
+            .map(|reference| reference.at.file.as_ref())
+            .any(|user| user != implemented && from_implemented.contains(user))
     }
 }

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tsuka_semantic::facts::{Import, TypeShape};
 
 use super::{Check, key, list};
+use crate::graph::{self, Graph};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
 
@@ -22,7 +23,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             groups.entry((shape.hash, shape.field_count)).or_default().push(shape);
         }
     }
-    let mut dir_graph: Option<BTreeMap<&str, BTreeSet<&str>>> = None;
+    let mut dir_graph: Option<Graph<&str>> = None;
     let mut findings = Vec::new();
     for mut shapes in groups.into_values().filter(|shapes| shapes.len() > 1) {
         let distinct_files: BTreeSet<&str> = shapes.iter().map(|shape| shape.key.file.as_ref()).collect();
@@ -112,8 +113,8 @@ fn is_ancestor_dir(ancestor: &str, descendant: &str) -> bool {
     descendant.strip_prefix(ancestor).is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn build_dir_graph<'a>(index: &Index<'a>) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
-    let mut graph: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
+fn build_dir_graph<'a>(index: &Index<'a>) -> Graph<&'a str> {
+    let mut graph = Graph::new();
     for file in index.production_files() {
         for reference in &file.refs {
             if reference.import == Import::None {
@@ -129,29 +130,10 @@ fn build_dir_graph<'a>(index: &Index<'a>) -> BTreeMap<&'a str, BTreeSet<&'a str>
     graph
 }
 
-fn can_reach<'a>(graph: &BTreeMap<&'a str, BTreeSet<&'a str>>, start: &'a str, target: &'a str) -> bool {
-    let mut visited = BTreeSet::from([start]);
-    let mut stack = vec![start];
-    while let Some(cur) = stack.pop() {
-        let Some(neighbors) = graph.get(cur) else {
-            continue;
-        };
-        for &next in neighbors {
-            if next == target {
-                return true;
-            }
-            if visited.insert(next) {
-                stack.push(next);
-            }
-        }
-    }
-    false
-}
-
 fn can_import_canonical<'a>(
     dup: &'a TypeShape,
     canonical: &'a TypeShape,
-    dir_graph: &mut Option<BTreeMap<&'a str, BTreeSet<&'a str>>>,
+    dir_graph: &mut Option<Graph<&'a str>>,
     index: &Index<'a>,
 ) -> bool {
     let dup_dir = dir_of(&dup.key.file);
@@ -160,7 +142,7 @@ fn can_import_canonical<'a>(
         return true;
     }
     let graph = dir_graph.get_or_insert_with(|| build_dir_graph(index));
-    can_reach(graph, dup_dir, canonical_dir)
+    graph::shortest_path(graph, dup_dir, canonical_dir, |_| true).is_some()
 }
 
 fn fix(canonical: &TypeShape, dup: &TypeShape) -> String {

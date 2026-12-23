@@ -1,55 +1,63 @@
-//! Directed graphs over node indices. Adjacency lists must be sorted for the output to be deterministic.
+//! Directed graphs: each node with the nodes its edges lead to. A node without edges of its own needs no entry.
 
-use std::collections::VecDeque;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::iter;
+
+pub(crate) type Graph<N> = BTreeMap<N, BTreeSet<N>>;
+
+pub(crate) fn from_edges<N: Ord>(edges: impl IntoIterator<Item = (N, N)>) -> Graph<N> {
+    let mut graph = Graph::new();
+    for (from, to) in edges {
+        graph.entry(from).or_default().insert(to);
+    }
+    graph
+}
+
+pub(crate) fn targets<N: Ord + Copy>(graph: &Graph<N>, node: N) -> impl Iterator<Item = N> {
+    graph.get(&node).into_iter().flatten().copied()
+}
 
 /// Strongly connected components with more than one node, each sorted, in order of their smallest node.
-pub(crate) fn cycles(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    const UNSEEN: usize = usize::MAX;
-    let count = adjacency.len();
-    let mut order = vec![UNSEEN; count];
-    let mut low = vec![0; count];
-    let mut on_stack = vec![false; count];
+pub(crate) fn cycles<N: Ord + Copy>(graph: &Graph<N>) -> Vec<Vec<N>> {
+    // The nodes visited so far: where each is in `stack`, or `None` once its component is complete.
+    let mut visited = BTreeMap::new();
     let mut stack = Vec::new();
     let mut components = Vec::new();
-    let mut next = 0;
+    let enter = |node, visited: &mut BTreeMap<N, Option<usize>>, stack: &mut Vec<N>| {
+        let position = stack.len();
+        visited.insert(node, Some(position));
+        stack.push(node);
+        Call { position, low: position, targets: targets(graph, node) }
+    };
 
-    for start in 0..count {
-        if order[start] != UNSEEN {
+    for &start in graph.keys() {
+        if visited.contains_key(&start) {
             continue;
         }
-        // Tarjan's algorithm with an explicit call stack of (node, next edge to follow).
-        let mut calls = vec![(start, 0)];
-        while let Some(&mut (node, ref mut edge)) = calls.last_mut() {
-            if *edge == 0 {
-                order[node] = next;
-                low[node] = next;
-                next += 1;
-                stack.push(node);
-                on_stack[node] = true;
-            }
-            if let Some(&target) = adjacency[node].get(*edge) {
-                *edge += 1;
-                if let Some(&target_order) = order.get(target) {
-                    if target_order == UNSEEN {
-                        calls.push((target, 0));
-                    } else if on_stack[target] {
-                        low[node] = low[node].min(target_order);
-                    }
+        // Tarjan's algorithm with an explicit call stack.
+        let mut calls = vec![enter(start, &mut visited, &mut stack)];
+        while let Some(call) = calls.last_mut() {
+            if let Some(target) = call.targets.next() {
+                match visited.get(&target) {
+                    Some(&Some(position)) => call.low = call.low.min(position),
+                    Some(None) => {}
+                    None => calls.push(enter(target, &mut visited, &mut stack)),
                 }
                 continue;
             }
+            let (position, low) = (call.position, call.low);
             calls.pop();
-            if let Some(&(parent, _)) = calls.last() {
-                low[parent] = low[parent].min(low[node]);
+            if let Some(parent) = calls.last_mut() {
+                parent.low = parent.low.min(low);
             }
-            if low[node] == order[node] {
+            if low == position {
                 let mut component = Vec::new();
-                while let Some(member) = stack.pop() {
-                    on_stack[member] = false;
+                while stack.len() > position
+                    && let Some(member) = stack.pop()
+                {
+                    visited.insert(member, None);
                     component.push(member);
-                    if member == node {
-                        break;
-                    }
                 }
                 if component.len() > 1 {
                     component.sort_unstable();
@@ -58,29 +66,29 @@ pub(crate) fn cycles(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
             }
         }
     }
-    components.sort();
+    components.sort_unstable();
     components
 }
 
-/// All nodes reachable from `start` via directed edges in `adjacency` permitted by `allow_edge`.
-pub(crate) fn reachable_from(
-    adjacency: &[Vec<usize>],
-    start: usize,
-    allow_edge: impl Fn(usize, usize) -> bool,
-) -> Vec<bool> {
-    let mut seen = vec![false; adjacency.len()];
-    let Some(slot) = seen.get_mut(start) else {
-        return seen;
-    };
-    *slot = true;
+/// A node on the call stack of `cycles`.
+struct Call<T> {
+    position: usize,
+    /// The lowest position in the stack that the node is known to reach.
+    low: usize,
+    targets: T,
+}
+
+/// All nodes reachable from `start` via edges permitted by `allow_edge`, `start` included.
+pub(crate) fn reachable_from<N: Ord + Copy>(
+    graph: &Graph<N>,
+    start: N,
+    allow_edge: impl Fn(N, N) -> bool,
+) -> BTreeSet<N> {
+    let mut seen = BTreeSet::from([start]);
     let mut queue = VecDeque::from([start]);
     while let Some(node) = queue.pop_front() {
-        for &target in &adjacency[node] {
-            if allow_edge(node, target)
-                && let Some(target_seen) = seen.get_mut(target)
-                && !*target_seen
-            {
-                *target_seen = true;
+        for target in targets(graph, node) {
+            if allow_edge(node, target) && seen.insert(target) {
                 queue.push_back(target);
             }
         }
@@ -88,61 +96,26 @@ pub(crate) fn reachable_from(
     seen
 }
 
-/// Whether `to` is reachable from `from` via directed edges in `adjacency`.
-pub(crate) fn can_reach(adjacency: &[Vec<usize>], from: usize, to: usize) -> bool {
-    if from >= adjacency.len() || to >= adjacency.len() {
-        return false;
-    }
-    if from == to {
-        return true;
-    }
-    let mut seen = vec![false; adjacency.len()];
-    seen[from] = true;
-    let mut queue = VecDeque::from([from]);
-    while let Some(node) = queue.pop_front() {
-        for &target in &adjacency[node] {
-            if target == to {
-                return true;
-            }
-            if let Some(target_seen) = seen.get_mut(target)
-                && !*target_seen
-            {
-                *target_seen = true;
-                queue.push_back(target);
-            }
-        }
-    }
-    false
-}
-
 /// The shortest path from `from` to `to` through nodes allowed by `inside`, both ends included.
-pub(crate) fn shortest_path(
-    adjacency: &[Vec<usize>],
-    from: usize,
-    to: usize,
-    inside: impl Fn(usize) -> bool,
-) -> Option<Vec<usize>> {
-    let mut previous = vec![None; adjacency.len()];
-    *previous.get_mut(from)? = Some(from);
+pub(crate) fn shortest_path<N: Ord + Copy>(
+    graph: &Graph<N>,
+    from: N,
+    to: N,
+    inside: impl Fn(N) -> bool,
+) -> Option<Vec<N>> {
+    let mut previous = BTreeMap::from([(from, None)]);
     let mut queue = VecDeque::from([from]);
     while let Some(node) = queue.pop_front() {
         if node == to {
-            let mut path = vec![to];
-            let mut cur = to;
-            while cur != from {
-                let prev = previous[cur]?;
-                path.push(prev);
-                cur = prev;
-            }
+            let mut path: Vec<N> = iter::successors(Some(to), |node| previous.get(node).copied().flatten()).collect();
             path.reverse();
             return Some(path);
         }
-        for &target in &adjacency[node] {
+        for target in targets(graph, node) {
             if inside(target)
-                && let Some(slot) = previous.get_mut(target)
-                && slot.is_none()
+                && let Entry::Vacant(slot) = previous.entry(target)
             {
-                *slot = Some(node);
+                slot.insert(Some(node));
                 queue.push_back(target);
             }
         }
@@ -155,55 +128,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_and_out_of_bounds_graphs_do_not_panic() {
-        let empty: Vec<Vec<usize>> = Vec::new();
+    fn empty_graphs_and_nodes_without_an_entry() {
+        let empty = Graph::<usize>::new();
         assert!(cycles(&empty).is_empty());
-        assert!(!can_reach(&empty, 0, 0));
-        assert_eq!(shortest_path(&empty, 0, 0, |_| true), None);
+        assert_eq!(shortest_path(&empty, 0, 1, |_| true), None);
 
-        let small = vec![vec![99], vec![]];
+        let small = from_edges([(0, 99)]);
         assert!(cycles(&small).is_empty());
-        assert!(!can_reach(&small, 0, 5));
-        assert!(!can_reach(&small, 5, 0));
-        assert_eq!(shortest_path(&small, 5, 0, |_| true), None);
+        assert_eq!(shortest_path(&small, 0, 99, |_| true), Some(vec![0, 99]));
+        assert_eq!(shortest_path(&small, 99, 0, |_| true), None);
     }
 
     #[test]
     fn singletons_self_loops_and_diamond_dag_have_no_multi_node_cycles() {
-        let self_loop = vec![vec![0]];
+        let self_loop = from_edges([(0, 0)]);
         assert!(cycles(&self_loop).is_empty());
-        assert!(can_reach(&self_loop, 0, 0));
         assert_eq!(shortest_path(&self_loop, 0, 0, |_| true), Some(vec![0]));
 
-        // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
-        let diamond = vec![vec![1, 2], vec![3], vec![3], vec![]];
+        let diamond = from_edges([(0, 1), (0, 2), (1, 3), (2, 3)]);
         assert!(cycles(&diamond).is_empty());
-        assert!(can_reach(&diamond, 0, 3));
-        assert!(!can_reach(&diamond, 3, 0));
-        assert!(!can_reach(&diamond, 1, 2));
         assert_eq!(shortest_path(&diamond, 0, 3, |_| true), Some(vec![0, 1, 3]));
         assert_eq!(shortest_path(&diamond, 0, 3, |n| n != 1), Some(vec![0, 2, 3]));
         assert_eq!(shortest_path(&diamond, 0, 3, |n| n != 1 && n != 2), None);
+        assert_eq!(shortest_path(&diamond, 3, 0, |_| true), None);
+        assert_eq!(shortest_path(&diamond, 1, 2, |_| true), None);
+        assert_eq!(reachable_from(&diamond, 0, |_, _| true), BTreeSet::from([0, 1, 2, 3]));
+        assert_eq!(reachable_from(&diamond, 0, |from, _| from != 1), BTreeSet::from([0, 1, 2, 3]));
+        assert_eq!(reachable_from(&diamond, 0, |_, to| to != 3), BTreeSet::from([0, 1, 2]));
     }
 
     #[test]
     fn finds_multiple_sccs_and_disconnected_components() {
-        // Component A: 0 <-> 1, bridge 1 -> 2, Component B: 2 -> 3 -> 4 -> 2, isolated 5
-        let adj = vec![vec![1], vec![0, 2], vec![3], vec![4], vec![2], vec![]];
-        assert_eq!(cycles(&adj), vec![vec![0, 1], vec![2, 3, 4]]);
-        assert!(can_reach(&adj, 0, 4));
-        assert!(!can_reach(&adj, 2, 0));
-        assert!(!can_reach(&adj, 0, 5));
-        assert_eq!(shortest_path(&adj, 0, 4, |_| true), Some(vec![0, 1, 2, 3, 4]));
-        assert_eq!(shortest_path(&adj, 0, 4, |n| n != 2), None);
+        // Component A: 0 <-> 1, bridge 1 -> 2, Component B: 2 -> 3 -> 4 -> 2
+        let graph = from_edges([(0, 1), (1, 0), (1, 2), (2, 3), (3, 4), (4, 2)]);
+        assert_eq!(cycles(&graph), vec![vec![0, 1], vec![2, 3, 4]]);
+        assert_eq!(shortest_path(&graph, 2, 0, |_| true), None);
+        assert_eq!(shortest_path(&graph, 0, 5, |_| true), None);
+        assert_eq!(shortest_path(&graph, 0, 4, |_| true), Some(vec![0, 1, 2, 3, 4]));
+        assert_eq!(shortest_path(&graph, 0, 4, |n| n != 2), None);
     }
 
     #[test]
     fn long_chains_do_not_overflow_the_stack() {
         let count = 200_000;
-        let ring: Vec<Vec<usize>> = (0..count).map(|node| vec![(node + 1) % count]).collect();
+        let ring = from_edges((0..count).map(|node| (node, (node + 1) % count)));
         assert_eq!(cycles(&ring), vec![(0..count).collect::<Vec<_>>()]);
-        assert!(can_reach(&ring, 1, 0));
         assert_eq!(shortest_path(&ring, 0, count - 1, |_| true).map(|path| path.len()), Some(count));
     }
 }

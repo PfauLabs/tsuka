@@ -95,12 +95,13 @@ fn callable_key(index: &Index<'_>, callable: &SymbolKey) -> String {
 
 /// Source text on one line, cut to `max_len` characters so it fits in a message.
 fn snippet(text: &str, max_len: usize) -> String {
-    let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some((end, _)) = line.char_indices().nth(max_len) {
-        line.truncate(end);
-        line.push('…');
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = line.chars();
+    let mut cut: String = chars.by_ref().take(max_len).collect();
+    if chars.next().is_some() {
+        cut.push('…');
     }
-    line
+    cut
 }
 
 /// Up to three items and how many more there are.

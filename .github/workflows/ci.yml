@@ -10,7 +10,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  KORSAI_VERSION: v0.9.8
 
 jobs:
   check:
@@ -42,16 +41,4 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain
 
-      - name: Cache korsai bundle
-        id: korsai-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.local/share/korsai
-          key: korsai-${{ runner.os }}-${{ runner.arch }}-${{ env.KORSAI_VERSION }}
-
-      - name: Install korsai
-        if: steps.korsai-cache.outputs.cache-hit != 'true'
-        run: curl -LsSf "https://github.com/PfauLabs/korsai/releases/download/${KORSAI_VERSION}/install.sh" | sh
-
-      - name: Run korsai
-        run: ~/.local/share/korsai/bin/korsai check .
+      - uses: PfauLabs/korsai@v0.17.0
