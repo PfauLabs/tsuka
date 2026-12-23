@@ -52,5 +52,5 @@ When asked to cut a release:
    gh workflow run release.yml --repo PfauLabs/tsuka --ref main -f version=X.Y.Z
    ```
    Prereleases (`X.Y.Z-rc.1`) automatically publish as GitHub prereleases and under the npm `next` dist-tag.
-3. Wait for the run to finish without pushing to `main` (the workflow aborts if `HEAD` moves mid-build). It cuts `CHANGELOG.md`, stamps manifests, runs tests, builds all 5 targets, then commits/tags `main`, creates the GitHub Release from `CHANGELOG.md`, and publishes all 6 `@pfaulabs/tsuka*` packages to npm via OIDC Trusted Publishing (no `NPM_TOKEN`).
+3. Wait for the run to finish without pushing to `main` (the workflow aborts if `HEAD` moves mid-build). It cuts `CHANGELOG.md`, stamps manifests, runs tests, builds all 5 targets, then commits/tags `main`, creates the GitHub Release from `CHANGELOG.md`, and publishes all 6 `@pfaulabs/tsuka*` packages to npm via OIDC Trusted Publishing (no `NPM_TOKEN`). If no macOS runner turns up, the GitHub Release goes out without the macOS archives and nothing reaches npm. Re-run the `Build (macOS)` job within a day (`gh run rerun <run-id> --job <job-id>`, while the build artifacts still exist): the archives and npm follow.
 4. Fast-forward local `main` (`git pull --ff-only origin main`) to pick up the release commit.

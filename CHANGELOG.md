@@ -6,6 +6,10 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A release reaches npm only once the binaries of all five platforms are there. `0.5.1` became `latest` about 40 minutes before its macOS packages.
+
 ## [0.5.1] - 2026-12-23
 
 ### Changed
