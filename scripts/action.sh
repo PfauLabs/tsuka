@@ -37,7 +37,8 @@ if [ ! -d "$dir" ]; then
         sha256=$(command -v sha256sum || echo "shasum -a 256")
         grep " [ *]$archive\$" SHA256SUMS.txt | $sha256 -c -
         case "$archive" in
-            *.zip) unzip -q "$archive" ;;
+            # Git Bash has no `unzip`, but the tar of Windows reads zip files.
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$archive" ;;
             *) tar -xzf "$archive" ;;
         esac
     )
