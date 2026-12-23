@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
+use tsrs_ast::{self as ast, Kind, ModifierFlags, Node, NodeFlags, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::Type;
 use tsrs_checker::types::{ContextFlags, ObjectFlags, SignatureKind, TypeFlags};
 use tsrs_core::P;
 
 use super::{
-    ClassField, Extractor, KEYED_COLLECTIONS, PRIMITIVE_TYPES, declared_in_libs, in_declaration_file,
-    is_statement_list, is_top_level_var, member_or_ident, peel_type_wrappers, resolve_alias, string_literal,
+    ClassField, Extractor, KEYED_COLLECTIONS, NamedFields, PRIMITIVE_TYPES, callee_function, declared_in_libs,
+    in_declaration_file, is_statement_list, is_top_level_var, member_or_ident, peel_type_wrappers, resolve_alias,
+    string_literal,
 };
 use crate::facts::{Import, Location, Ref, RefKind, SymbolKey, WriteMeta};
 
@@ -79,6 +80,9 @@ impl Extractor<'_> {
         } else {
             self.checker.get_symbol_at_location_exported(identifier)
         };
+        if !member && !kinds.contains(&RefKind::Write) && raw_symbol.is_some_and(is_local_value) {
+            return;
+        }
         let import =
             self.import_kind(if member { ImportAccess::Member(parent) } else { ImportAccess::Direct(raw_symbol) });
         if import == Import::Type && kinds.iter().any(|kind| kind.by_value()) {
@@ -621,6 +625,9 @@ impl Extractor<'_> {
                 let Some(raw_symbol) = self.checker.get_symbol_at_location_exported(receiver) else {
                     return;
                 };
+                if is_local_value(raw_symbol) {
+                    return;
+                }
                 let import = self.import_kind(ImportAccess::Direct(Some(raw_symbol)));
                 let symbol = resolve_alias(self.checker, raw_symbol);
                 let keys = self.keys(symbol);
@@ -668,6 +675,9 @@ impl Extractor<'_> {
     /// field rather than reading the field, so that class is left out.
     fn structural_read(&mut self, object: P<Node>, name: &str, declared: bool) {
         self.push_structural_read(name);
+        if self.cache.untyped_in_prod.contains(name) {
+            return;
+        }
         let target = self.checker.get_type_at_location(object);
         let target = self.checker.get_non_nullable_type(target);
         if !declared
@@ -677,21 +687,47 @@ impl Extractor<'_> {
             if !self.facts.untyped_reads.contains(name) {
                 self.facts.untyped_reads.insert(name.to_owned());
             }
+            if self.is_production() {
+                self.cache.untyped_in_prod.insert(name.to_owned());
+            }
             return;
         }
         let constructing = self.constructor_parameter_class(object);
         let anon_literal = target.flags().contains(TypeFlags::Object)
             && target.object_flags().contains(ObjectFlags::Anonymous)
             && target.symbol().is_none_or(|sym| sym.flags().contains(SymbolFlags::ObjectLiteral));
-        for field in self.class_fields(name) {
-            if Some(field.class) != constructing
-                && (field.generic
-                    || self.checker.is_type_assignable_to_exported(field.instance, target)
-                    || (anon_literal
-                        && field.class.kind() == Kind::InterfaceDeclaration
-                        && self.checker.is_type_assignable_to_exported(target, field.instance)))
+        let in_prod = self.is_production();
+        if self.cache.class_fields.is_none() {
+            let fields = self.collect_class_fields();
+            self.cache.class_fields = Some(fields);
+        }
+        let Self { cache, checker, facts, .. } = self;
+        let Some(NamedFields { fields, fitting }) = cache.class_fields.as_mut().and_then(|all| all.get_mut(name))
+        else {
+            return;
+        };
+        let fitting = fitting.entry(target).or_insert_with(|| {
+            fields
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| {
+                    !field.fitted_in_prod
+                        && (field.generic
+                            || checker.is_type_assignable_to_exported(field.instance, target)
+                            || (anon_literal
+                                && field.class.kind() == Kind::InterfaceDeclaration
+                                && checker.is_type_assignable_to_exported(target, field.instance)))
+                })
+                .map(|(index, _)| index)
+                .collect()
+        });
+        for &index in fitting.iter() {
+            if let Some(field) = fields.get_mut(index)
+                && Some(field.class) != constructing
+                && !field.fitted_in_prod
             {
-                self.facts.fitted_reads.insert(field.key);
+                field.fitted_in_prod = in_prod;
+                facts.fitted_reads.insert(field.key.clone());
             }
         }
     }
@@ -711,26 +747,13 @@ impl Extractor<'_> {
         constructor.parent()
     }
 
-    fn class_fields(&mut self, name: &str) -> Vec<ClassField> {
-        if self.cache.class_fields.is_none() {
-            let fields = self.collect_class_fields();
-            self.cache.class_fields = Some(fields);
-        }
-        self.cache.class_fields.as_ref().and_then(|fields| fields.get(name)).cloned().unwrap_or_default()
-    }
-
-    fn collect_class_fields(&mut self) -> BTreeMap<String, Vec<ClassField>> {
-        let mut classes = Vec::new();
-        let mut interfaces = Vec::new();
-        let mut type_aliases = Vec::new();
-        let mut zod_vars = Vec::new();
-        for &file in self.files {
-            collect_structural_owners(file.as_node(), &mut classes, &mut interfaces, &mut type_aliases, &mut zod_vars);
-        }
+    fn collect_class_fields(&mut self) -> BTreeMap<String, NamedFields> {
+        let StructuralOwners { classes, interfaces, type_aliases, zod_vars } =
+            self.structural_owners.get_or_init(|| StructuralOwners::of(self.files));
         let mut implementing_classes: BTreeSet<P<Node>> = BTreeSet::new();
         let mut implemented_ifaces: BTreeSet<P<Node>> = BTreeSet::new();
         let mut worklist: Vec<P<Node>> = Vec::new();
-        for &class in &classes {
+        for &class in classes {
             let Some(clause) = ast::get_heritage_clause(class, Kind::ImplementsKeyword) else {
                 continue;
             };
@@ -756,8 +779,8 @@ impl Extractor<'_> {
             }
         }
 
-        let mut fields: BTreeMap<String, Vec<ClassField>> = BTreeMap::new();
-        for class in classes {
+        let mut fields: BTreeMap<String, NamedFields> = BTreeMap::new();
+        for &class in classes {
             let Some(symbol) = class.symbol() else {
                 continue;
             };
@@ -770,11 +793,17 @@ impl Extractor<'_> {
                 };
                 let name = ast::get_property_name_for_property_name_node(name);
                 if let Some(key) = self.decl_key(field) {
-                    fields.entry(name.to_string()).or_default().push(ClassField { class, instance, generic, key });
+                    fields.entry(name.to_string()).or_default().fields.push(ClassField {
+                        class,
+                        instance,
+                        generic,
+                        fitted_in_prod: false,
+                        key,
+                    });
                 }
             }
         }
-        for iface in interfaces {
+        for &iface in interfaces {
             if iface.flags().contains(NodeFlags::Ambient) {
                 continue;
             }
@@ -807,7 +836,7 @@ impl Extractor<'_> {
                 }
             }
         }
-        for (alias, type_node) in type_aliases {
+        for &(alias, type_node) in type_aliases {
             if alias.flags().contains(NodeFlags::Ambient)
                 || self.decl_key(alias).is_none_or(|key| self.public.contains(&key))
             {
@@ -822,7 +851,7 @@ impl Extractor<'_> {
                 }
             }
         }
-        for (var, init) in zod_vars {
+        for &(var, init) in zod_vars {
             let Some(shape) = self.zod_object_shape(init) else {
                 continue;
             };
@@ -844,7 +873,7 @@ impl Extractor<'_> {
 
     fn push_structural_field(
         &mut self,
-        fields: &mut BTreeMap<String, Vec<ClassField>>,
+        fields: &mut BTreeMap<String, NamedFields>,
         owner: &StructuralOwner,
         member: P<Node>,
     ) {
@@ -853,10 +882,11 @@ impl Extractor<'_> {
         };
         let prop_name = ast::get_property_name_for_property_name_node(name);
         if let Some(key) = self.decl_key(member) {
-            fields.entry(prop_name.to_string()).or_default().push(ClassField {
+            fields.entry(prop_name.to_string()).or_default().fields.push(ClassField {
                 class: owner.node,
                 instance: owner.instance,
                 generic: owner.generic,
+                fitted_in_prod: false,
                 key,
             });
         }
@@ -1316,38 +1346,68 @@ impl Extractor<'_> {
     }
 }
 
+/// Whether `symbol` is a parameter or a variable of a function that holds no function itself. Rules ask nothing about
+/// these but the writes and null checks of parameters, and they are most of what identifiers name.
+fn is_local_value(symbol: P<Symbol>) -> bool {
+    symbol.flags().intersects(SymbolFlags::Variable)
+        && symbol.declarations().iter().all(|&declaration| match declaration.kind() {
+            Kind::Parameter => {
+                declaration.parent().is_none_or(|owner| !ast::is_parameter_property_declaration(declaration, owner))
+            }
+            Kind::VariableDeclaration | Kind::BindingElement => {
+                callee_function(declaration).is_none() && ast::get_containing_function(declaration).is_some()
+            }
+            _ => false,
+        })
+}
+
 struct StructuralOwner {
     node: P<Node>,
     instance: P<Type>,
     generic: bool,
 }
 
-fn collect_structural_owners(
-    node: P<Node>,
-    classes: &mut Vec<P<Node>>,
-    interfaces: &mut Vec<P<Node>>,
-    type_aliases: &mut Vec<(P<Node>, P<Node>)>,
-    zod_vars: &mut Vec<(P<Node>, P<Node>)>,
-) {
-    node.for_each_child(&mut |child| {
-        match child.kind() {
-            Kind::ClassDeclaration => classes.push(child),
-            Kind::InterfaceDeclaration => interfaces.push(child),
-            Kind::TypeAliasDeclaration => {
-                if let Some(type_node) = child.type_node().filter(|node| node.kind() == Kind::TypeLiteral) {
-                    type_aliases.push((child, type_node));
-                }
-            }
-            Kind::VariableDeclaration if child.type_node().is_none() && is_top_level_var(child) => {
-                if let Some(init) = child.initializer() {
-                    zod_vars.push((child, init));
-                }
-            }
-            _ => {}
+/// The declarations of a program whose members a structural read may reach.
+#[derive(Default)]
+pub(crate) struct StructuralOwners {
+    classes: Vec<P<Node>>,
+    interfaces: Vec<P<Node>>,
+    /// The aliases of type literals, with the literal.
+    type_aliases: Vec<(P<Node>, P<Node>)>,
+    /// The module-level variables that may hold a Zod schema, with their initializer.
+    zod_vars: Vec<(P<Node>, P<Node>)>,
+}
+
+impl StructuralOwners {
+    fn of(files: &[P<SourceFile>]) -> Self {
+        let mut owners = Self::default();
+        for file in files {
+            owners.collect(file.as_node());
         }
-        collect_structural_owners(child, classes, interfaces, type_aliases, zod_vars);
-        false
-    });
+        owners
+    }
+
+    fn collect(&mut self, node: P<Node>) {
+        node.for_each_child(&mut |child| {
+            match child.kind() {
+                Kind::ClassDeclaration => self.classes.push(child),
+                Kind::InterfaceDeclaration => self.interfaces.push(child),
+                Kind::TypeAliasDeclaration => {
+                    if let Some(type_node) = child.type_node().filter(|node| node.kind() == Kind::TypeLiteral) {
+                        self.type_aliases.push((child, type_node));
+                    }
+                }
+                Kind::VariableDeclaration if child.type_node().is_none() && is_top_level_var(child) => {
+                    if let Some(init) = child.initializer() {
+                        self.zod_vars.push((child, init));
+                    }
+                }
+                _ => {}
+            }
+            self.collect(child);
+            false
+        });
+    }
 }
 
 /// The non-private instance fields of a class (parameter properties included), plus non-private instance methods and
@@ -1633,6 +1693,38 @@ mod tests {
         assert_eq!(fresh_writes("c"), vec![true, true], "new Set() and undefined must be fresh");
         assert_eq!(fresh_writes("d"), vec![true], "new Array(2) must be fresh");
         assert_eq!(fresh_writes("e"), vec![false], "external parameter assignment must not be fresh");
+    }
+
+    #[test]
+    fn of_function_locals_only_writes_and_functions_are_referenced() {
+        let facts = super::super::tests::analyze_files(
+            "local-refs",
+            &[(
+                "src/a.ts",
+                r#"
+                export const shared = [1];
+                export class Box {
+                    constructor(public held: number) {
+                        void held;
+                    }
+                }
+                export function run(input: number, written?: number) {
+                    const local = input + shared.length;
+                    const helper = () => local;
+                    written = local;
+                    return helper();
+                }
+                "#,
+            )],
+        );
+        let refs = &facts.files[0].refs;
+        let kinds = |name: &str| refs.iter().filter(|r| &*r.to.name == name).map(|r| r.kind).collect::<Vec<_>>();
+        assert_eq!(kinds("input"), []);
+        assert_eq!(kinds("local"), []);
+        assert_eq!(kinds("written"), [RefKind::Write]);
+        assert_eq!(kinds("helper"), [RefKind::Call]);
+        assert_eq!(kinds("held"), [RefKind::Read]);
+        assert_eq!(kinds("shared"), [RefKind::Read]);
     }
 
     #[test]

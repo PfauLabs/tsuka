@@ -3,8 +3,8 @@
 //! # Process-wide `tsrs` state
 //!
 //! The first call into this crate initializes two process-wide `tsrs` settings via a `Once` guard:
-//! `tsrs_core::fast::set_enabled(true)` and `tsrs_compiler::enable_lazy_dts()`. These remain active for the lifetime
-//! of the process and affect all subsequent `tsrs` programs created in the same process.
+//! `tsrs_core::fast::set_enabled(true)` and `tsrs_compiler::use_go_default_checker_count()`. These remain active for
+//! the lifetime of the process and affect all subsequent `tsrs` programs created in the same process.
 
 mod entry;
 mod extract;
@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
 
 use serde_json::Value;
 use tsrs_ast::{Diagnostic, SourceFile};
@@ -191,6 +191,7 @@ fn extract_facts(
 ) -> Result<(Vec<facts::FileFacts>, Vec<TypeError>), Error> {
     let results = Mutex::new((Vec::with_capacity(loaded.files.len()), Vec::new()));
     let caches = Mutex::new(BTreeMap::new());
+    let structural_owners = OnceLock::new();
     let host = importers::Host::new(Arc::clone(&loaded.fs), &loaded.root);
     let modules = importers::Modules::new(&host, loaded.program.options());
     let own_module = |specifier: &str, containing: &str| {
@@ -210,6 +211,7 @@ fn extract_facts(
                 == tsrs_core::Tristate::True,
             own_module: &own_module,
             files: &loaded.files,
+            structural_owners: &structural_owners,
         };
         let facts = extract::file_facts(&context, checker, file, &mut cache);
         caches.lock().unwrap_or_else(PoisonError::into_inner).insert(checker_id, cache);
@@ -303,7 +305,7 @@ fn into_project_files(loaded: LoadedProgram) -> (String, BTreeSet<String>) {
 
 /// Outside files go through programs of their own, this many at a time, once the project's program is freed: a
 /// program with all of them holds the project, their test libraries and their facts at once.
-const OUTSIDE_BATCH: usize = 160;
+const OUTSIDE_BATCH: usize = 240;
 
 /// The files outside `tsconfig.json` that import its files.
 struct Outside {

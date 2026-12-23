@@ -15,7 +15,7 @@ mod types;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, Node, NodeFlags, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::types::TypeFlags;
@@ -26,6 +26,7 @@ use crate::facts::{
     AsyncCallable, AsyncCallableKind, FileFacts, FileKind, ImportBinding, Location, SymbolKey, TypeName,
 };
 use crate::{is_own_source, line_and_column, relative};
+pub(crate) use refs::StructuralOwners;
 
 /// Lib keyed-collection constructors whose empty `new C()` is pure and constant.
 pub(super) const KEYED_COLLECTIONS: &[&str] = &["Map", "Set", "WeakMap", "WeakSet"];
@@ -45,20 +46,34 @@ pub(super) const PRIMITIVE_TYPES: TypeFlags = TypeFlags::StringLike
 #[derive(Default)]
 pub(crate) struct CheckerCache {
     decl_keys: BTreeMap<P<Node>, Option<SymbolKey>>,
+    /// The project-relative path of each file, or `None` for a file that is not the project's.
+    paths: BTreeMap<P<SourceFile>, Option<Arc<str>>>,
     nullable_param: BTreeMap<P<Node>, bool>,
     union_param_arms: BTreeMap<P<Node>, Option<Vec<P<Type>>>>,
     type_names: BTreeMap<P<Type>, Option<TypeName>>,
     handed_out: BTreeMap<P<Type>, (Vec<SymbolKey>, Vec<SymbolKey>)>,
     /// The instance fields of every class in the program, by name, built on the first structural read.
-    class_fields: Option<BTreeMap<String, Vec<ClassField>>>,
+    class_fields: Option<BTreeMap<String, NamedFields>>,
+    /// The names in the `untyped_reads` of the production files seen so far.
+    untyped_in_prod: BTreeSet<String>,
+}
+
+/// The class fields of one name.
+#[derive(Default)]
+struct NamedFields {
+    fields: Vec<ClassField>,
+    /// For each type that a read went through, the positions in `fields` of those whose instances fit it, but for some
+    /// that a production file had already reached.
+    fitting: BTreeMap<P<Type>, Box<[usize]>>,
 }
 
 /// A class instance field that a read through an interface or a type literal may reach.
-#[derive(Clone)]
 struct ClassField {
     class: P<Node>,
     instance: P<Type>,
     generic: bool,
+    /// The field is in the `fitted_reads` of a production file.
+    fitted_in_prod: bool,
     key: SymbolKey,
 }
 
@@ -74,6 +89,8 @@ pub(crate) struct FileContext<'a> {
     pub(crate) own_module: &'a (dyn Fn(&str, &str) -> Option<P<SourceFile>> + Sync),
     /// Every file of the program being read.
     pub(crate) files: &'a [P<SourceFile>],
+    /// Collected from `files` on the first structural read, for all checkers.
+    pub(crate) structural_owners: &'a OnceLock<StructuralOwners>,
 }
 
 pub(crate) fn file_facts(
@@ -82,7 +99,8 @@ pub(crate) fn file_facts(
     file: P<SourceFile>,
     cache: &mut CheckerCache,
 ) -> FileFacts {
-    let FileContext { root, public, outside, no_unchecked_indexed_access, own_module, files } = *context;
+    let FileContext { root, public, outside, no_unchecked_indexed_access, own_module, files, structural_owners } =
+        *context;
     let path = relative(root, file.file_name());
     let kind = match classify_path(&path, is_generated(file)) {
         // Code that `tsconfig.json` leaves out is evidence like a test: it varies arguments, but its own bodies,
@@ -105,6 +123,7 @@ pub(crate) fn file_facts(
         cache,
         own_module,
         files,
+        structural_owners,
         path: intern(&path),
         facts: FileFacts { kind, directives, path, outside, ..FileFacts::default() },
         enclosing: None,
@@ -119,6 +138,7 @@ pub(crate) fn file_facts(
         false
     });
     extractor.propagate_fake_timer_helpers();
+    extractor.facts.shrink();
     extractor.facts
 }
 
@@ -223,6 +243,7 @@ struct Extractor<'a> {
     cache: &'a mut CheckerCache,
     own_module: &'a (dyn Fn(&str, &str) -> Option<P<SourceFile>> + Sync),
     files: &'a [P<SourceFile>],
+    structural_owners: &'a OnceLock<StructuralOwners>,
     facts: FileFacts,
     path: Arc<str>,
     enclosing: Option<(SymbolKey, Location)>,
@@ -271,7 +292,9 @@ impl Extractor<'_> {
     }
 
     pub(super) fn decl_key(&mut self, declaration: P<Node>) -> Option<SymbolKey> {
-        self.cache.decl_keys.entry(declaration).or_insert_with(|| key_of_declaration(self.root, declaration)).clone()
+        let CheckerCache { decl_keys, paths, .. } = &mut *self.cache;
+        let own_path = |file| paths.entry(file).or_insert_with(|| own_path(self.root, file)).clone();
+        decl_keys.entry(declaration).or_insert_with(|| key_in(own_path, declaration)).clone()
     }
 
     pub(super) fn resolve(&mut self, node: P<Node>) -> Option<P<Symbol>> {
@@ -579,7 +602,7 @@ impl Extractor<'_> {
     fn anon_async_key(&self, node: P<Node>) -> (SymbolKey, Location) {
         let name = self.anon_async_name(node);
         let at = self.name_loc(node);
-        let key = SymbolKey { file: Arc::clone(&self.path), pos: token_pos_in(self.file, node), name: intern(&name) };
+        let key = SymbolKey::new(Arc::clone(&self.path), token_pos_in(self.file, node), intern(&name));
         (key, at)
     }
 
@@ -1021,18 +1044,22 @@ pub(crate) fn resolve_alias(checker: &mut Checker, symbol: P<Symbol>) -> P<Symbo
 /// The key of the symbol `declaration` declares, taken from the symbol's first declaration so that every
 /// reference to the symbol gets the same key. `None` outside the project's own sources.
 pub(crate) fn key_of_declaration(root: &str, declaration: P<Node>) -> Option<SymbolKey> {
+    key_in(|file| own_path(root, file), declaration)
+}
+
+fn key_in(own_path: impl FnOnce(P<SourceFile>) -> Option<Arc<str>>, declaration: P<Node>) -> Option<SymbolKey> {
     let declaration =
         declaration.symbol().and_then(|symbol| symbol.declarations().first().copied()).unwrap_or(declaration);
     let file = ast::get_source_file_of_node(declaration)?;
-    if !is_own_source(root, file) {
-        return None;
-    }
+    let path = own_path(file)?;
     let name = declaration.name();
-    Some(SymbolKey {
-        file: intern(crate::under_root(root, file.file_name()).unwrap_or(file.file_name())),
-        pos: token_pos_in(file, name.unwrap_or(declaration)),
-        name: intern(name.map_or("default", key_name)),
-    })
+    let pos = token_pos_in(file, name.unwrap_or(declaration));
+    Some(SymbolKey::new(path, pos, intern(name.map_or("default", key_name))))
+}
+
+/// The path of `file` relative to `root`, if it is one of the project's own sources.
+fn own_path(root: &str, file: P<SourceFile>) -> Option<Arc<str>> {
+    is_own_source(root, file).then(|| intern(crate::under_root(root, file.file_name()).unwrap_or(file.file_name())))
 }
 
 thread_local! {

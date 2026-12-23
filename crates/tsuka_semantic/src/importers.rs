@@ -149,9 +149,12 @@ fn specifiers(text: &str) -> impl Iterator<Item = &str> {
         while let Some((&byte, tail)) = rest.split_first() {
             let word_start = !in_word;
             in_word = byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$');
-            let loaded = LOADERS.iter().find_map(|loader| rest.strip_prefix(loader.as_bytes())).filter(|_| word_start);
-            rest = tail;
-            let Some(after) = loaded else {
+            let text = std::mem::replace(&mut rest, tail);
+            // Every loader starts with one of these: most bytes need no comparison.
+            if !word_start || !matches!(byte, b'f' | b'i' | b'r') {
+                continue;
+            }
+            let Some(after) = LOADERS.iter().find_map(|loader| text.strip_prefix(loader.as_bytes())) else {
                 continue;
             };
             let Some((&quote, body)) =
