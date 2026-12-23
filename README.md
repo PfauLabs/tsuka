@@ -163,11 +163,17 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
 - uses: actions/checkout@v7
 - run: npm ci
 - uses: PfauLabs/tsuka@vX.Y.Z
-  with:
-    profile: slop
+  # with:
+  #   path: packages/api                      # the project, `.` by default
+  #   profile: slop                           # all rules by default
+  #   only: overwide-contract,semantic-clone  # run just these rules
+  #   ignore: time-in-test                    # skip these rules
+  #   baseline: tsuka-baseline.json           # accept the findings in this file
+  #   sarif: tsuka.sarif                      # a report for github/codeql-action/upload-sarif
+  #   fail-on-findings: false                 # report without failing the step
 ```
 
-The tag is the tsuka release to run. Findings become annotations on the pull request and fail the step. Inputs: `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` (a report for `github/codeql-action/upload-sarif`) and `fail-on-findings`.
+The tag is the tsuka release to run. Findings become annotations on the pull request and fail the step.
 
 </details>
 
