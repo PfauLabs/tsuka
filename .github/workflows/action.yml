@@ -1,0 +1,70 @@
+name: Action
+
+on:
+  pull_request:
+    paths:
+      - action.yml
+      - scripts/action.sh
+      - .github/workflows/action.yml
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs the last released binary: the action downloads the version that Cargo.toml names.
+  action:
+    name: Action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    env:
+      PROJECT: tests/fixtures/pass-through/reported
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Findings that do not fail
+        uses: ./
+        with:
+          path: ${{ env.PROJECT }}
+          only: write-only-state
+          sarif: out/tsuka.sarif
+          fail-on-findings: false
+
+      - name: The SARIF file names files of the repository
+        shell: bash
+        run: |
+          grep -o "\"uri\": \"${PROJECT}/[^\"]*" out/tsuka.sarif | cut -d'"' -f4 | while read -r file; do
+            test -f "${file}"
+            echo "${file}"
+          done | grep .
+
+      - name: Findings that fail
+        id: findings
+        continue-on-error: true
+        uses: ./
+        with:
+          path: ./${{ env.PROJECT }}/
+          only: write-only-state
+
+      - name: No findings
+        uses: ./
+        with:
+          path: ${{ env.PROJECT }}
+          only: time-in-test
+
+      - name: An unknown rule
+        id: unknown
+        continue-on-error: true
+        uses: ./
+        with:
+          path: ${{ env.PROJECT }}
+          only: no-such-rule
+          fail-on-findings: false
+
+      - name: Check the outcomes
+        shell: bash
+        run: |
+          test "${{ steps.findings.outcome }}" = failure
+          test "${{ steps.unknown.outcome }}" = failure

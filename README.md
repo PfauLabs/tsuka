@@ -156,6 +156,29 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
 
 > After TypeScript changes, run `npx @pfaulabs/tsuka check --format json` and fix what it reports (or add `// tsuka-ignore[<rule>]: <reason>` only when `legit if` holds).
 
+<details>
+<summary><b>GitHub Action</b></summary>
+
+```yaml
+- uses: actions/checkout@v7
+- run: npm ci
+- uses: PfauLabs/tsuka@vX.Y.Z
+  # with:
+  #   path: packages/api                      # the project, `.` by default
+  #   profile: slop                           # all rules by default
+  #   only: overwide-contract,semantic-clone  # run just these rules
+  #   ignore: time-in-test                    # skip these rules
+  #   baseline: tsuka-baseline.json           # accept the findings in this file
+  #   sarif: tsuka.sarif                      # a report for github/codeql-action/upload-sarif
+  #   fail-on-findings: false                 # report without failing the step
+```
+
+Set up the rules in `tsuka.toml`, so that local runs and CI agree, and leave `with:` for what only CI needs, such as `sarif`.
+
+The tag is the tsuka release to run. Findings become annotations on the pull request and fail the step. Settings from `tsuka.toml` apply, and `with:` overrides them.
+
+</details>
+
 ## How it works
 
 <p align="center">

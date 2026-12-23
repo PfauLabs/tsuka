@@ -1,0 +1,38 @@
+name: tsuka
+description: Find cross-file bloat and AI slop in a TypeScript project, with annotations on the pull request
+author: Pfau Labs
+branding:
+  icon: scissors
+  color: blue
+
+inputs:
+  path:
+    description: Directory of the project, relative to the repository root
+    default: "."
+  profile:
+    description: "Rules to run: slop, architecture, experimental or all"
+  only:
+    description: Comma-separated rules to run
+  ignore:
+    description: Comma-separated rules to leave out
+  baseline:
+    description: Baseline file with findings to accept, relative to the repository root
+  sarif:
+    description: Also write the findings to this SARIF file, relative to the repository root, for code scanning
+  fail-on-findings:
+    description: Fail the step when there are findings
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/scripts/action.sh"
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_ONLY: ${{ inputs.only }}
+        INPUT_IGNORE: ${{ inputs.ignore }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
