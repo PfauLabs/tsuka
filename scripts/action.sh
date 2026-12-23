@@ -33,7 +33,9 @@ if [ ! -d "$dir" ]; then
         for file in "$archive" SHA256SUMS.txt; do
             curl -fsSL --retry 3 -O "https://github.com/PfauLabs/tsuka/releases/download/v$version/$file"
         done
-        grep " [ *]$archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+        # macOS may lack `sha256sum`, and Git Bash on Windows lacks `shasum`.
+        sha256=$(command -v sha256sum || echo "shasum -a 256")
+        grep " [ *]$archive\$" SHA256SUMS.txt | $sha256 -c -
         case "$archive" in
             *.zip) unzip -q "$archive" ;;
             *) tar -xzf "$archive" ;;
