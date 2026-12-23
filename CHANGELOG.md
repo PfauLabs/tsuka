@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-23
+
 ### Changed
 
 - `tsuka check` and `tsuka fix` use less CPU time and memory and report the same findings. Checking all of `vscode` (4.69M lines) takes 8.7s instead of 20.0s and peaks at 4.9 GB instead of 7.2 GB. Small projects save about 5%, and projects where many files outside `tsconfig.json` import project files save up to a quarter of the CPU time.
@@ -239,7 +241,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.5.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/OneMoreLint/tsuka/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/OneMoreLint/tsuka/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/OneMoreLint/tsuka/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/OneMoreLint/tsuka/compare/v0.4.2...v0.4.3
