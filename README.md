@@ -173,6 +173,8 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
   #   fail-on-findings: false                 # report without failing the step
 ```
 
+Set up the rules in `tsuka.toml`, so that local runs and CI agree, and leave `with:` for what only CI needs, such as `sarif`.
+
 The tag is the tsuka release to run. Findings become annotations on the pull request and fail the step. Settings from `tsuka.toml` apply, and `with:` overrides them.
 
 </details>
