@@ -199,19 +199,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # macOS hosted runners occasionally stall in queue; build both darwin targets on one runner and
-  # treat the job as optional so a 5-minute queue stall never blocks a release. If it finishes
-  # after the GitHub Release is already live, it attaches both archives, updates SHA256SUMS.txt,
-  # and publishes the darwin npm packages directly.
+  # GitHub's macOS runners sometimes stay queued for hours. The GitHub Release goes out without
+  # them after 5 minutes and `attach-macos` adds their archives later, but npm waits: the main
+  # package must not reach users before the binaries of every platform.
   build-macos:
     name: Build (macOS)
     needs: prepare
     runs-on: macos-latest
-    continue-on-error: true
     timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -285,82 +280,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Check whether release already published
-        id: late
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            echo "published=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "published=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Attach macOS archives and refresh SHA256SUMS.txt
-        if: steps.late.outputs.published == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          TAG="v${VERSION}"
-          gh release upload "${TAG}" \
-            tsuka-aarch64-apple-darwin.tar.gz \
-            tsuka-x86_64-apple-darwin.tar.gz \
-            --clobber
-
-          WORK="$(mktemp -d)"
-          trap 'rm -rf "${WORK}"' EXIT
-          if gh release download "${TAG}" --pattern "SHA256SUMS.txt" --dir "${WORK}" 2>/dev/null; then
-            grep -Ev 'tsuka-(aarch64|x86_64)-apple-darwin\.tar\.gz$' "${WORK}/SHA256SUMS.txt" > "${WORK}/base.txt" || true
-          else
-            : > "${WORK}/base.txt"
-          fi
-          {
-            cat "${WORK}/base.txt"
-            shasum -a 256 tsuka-aarch64-apple-darwin.tar.gz tsuka-x86_64-apple-darwin.tar.gz
-          } | LC_ALL=C sort -k2 > "${WORK}/SHA256SUMS.txt"
-          cat "${WORK}/SHA256SUMS.txt"
-          gh release upload "${TAG}" "${WORK}/SHA256SUMS.txt" --clobber
-
-      - name: Setup Node for late darwin npm publish
-        if: steps.late.outputs.published == 'true'
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-
-      - name: Publish late darwin npm packages
-        if: steps.late.outputs.published == 'true'
-        shell: bash
-        env:
-          VERSION: ${{ inputs.version }}
-          NPM_DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          npm install -g npm@latest
-          mkdir -p late-artifacts/bin-darwin-arm64 late-artifacts/bin-darwin-x64
-          cp target/aarch64-apple-darwin/release/tsuka late-artifacts/bin-darwin-arm64/tsuka
-          cp target/x86_64-apple-darwin/release/tsuka late-artifacts/bin-darwin-x64/tsuka
-          node scripts/prepare-npm.mjs \
-            --version "${VERSION}" \
-            --artifacts late-artifacts \
-            --out dist-npm-late \
-            --only darwin-arm64,darwin-x64
-
-          for pkg in darwin-arm64 darwin-x64; do
-            dir="dist-npm-late/${pkg}"
-            name=$(node -p "require('./${dir}/package.json').name")
-            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
-              echo "Skipping ${name}@${VERSION} (already published)"
-              continue
-            fi
-            echo "Publishing ${name}@${VERSION}..."
-            (cd "${dir}" && npm publish --provenance --access public --tag "${NPM_DIST_TAG}")
-          done
-
   publish-release:
     name: Commit, tag & GitHub Release
     needs: [prepare, build]
@@ -369,7 +288,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Wait for optional macOS build (up to 5m queue)
+      - name: Wait for the macOS build (up to 5m queue)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -384,13 +303,13 @@ jobs:
             echo "Build (macOS): status=${status:-pending} conclusion=${conclusion:-none}"
             if [ "${status}" = "completed" ]; then
               if [ "${conclusion}" != "success" ]; then
-                echo "::warning::Optional Build (macOS) finished with ${conclusion}; releasing without macOS binaries."
+                echo "::warning::Build (macOS) finished with ${conclusion}; releasing without macOS binaries."
               fi
               break
             fi
             if [ "${status}" = "in_progress" ]; then
               if [ "${SECONDS}" -ge "${build_deadline}" ]; then
-                echo "::warning::Optional Build (macOS) exceeded wait budget; releasing without macOS binaries."
+                echo "::warning::Build (macOS) exceeded wait budget; releasing without macOS binaries."
                 break
               fi
             elif [ "${SECONDS}" -ge "${queue_deadline}" ]; then
@@ -470,9 +389,40 @@ jobs:
             --notes-file release-patch/release-notes.md \
             "${EXTRA_FLAGS[@]}"
 
+  attach-macos:
+    name: Attach macOS archives
+    needs: [build-macos, publish-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Attach the archives that missed the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          attached=$(gh release view "${TAG}" --json assets --jq '.assets[].name')
+          if [ "$(grep -c 'apple-darwin' <<< "${attached}")" -eq 2 ]; then
+            echo "The release already has the macOS archives."
+            exit 0
+          fi
+          sha256sum tsuka-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "${TAG}" tsuka-*-apple-darwin.tar.gz SHA256SUMS.txt --clobber
+
   publish-npm:
     name: Publish to npm
-    needs: [prepare, build, publish-release]
+    needs: [prepare, build, build-macos, publish-release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -526,12 +476,21 @@ jobs:
             (cd "${dir}" && npm publish --provenance --access public --tag "${NPM_DIST_TAG}")
           }
 
-          for pkg in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64; do
-            if [ ! -d "dist-npm/${pkg}" ]; then
-              echo "Skipping ${pkg} (not built)"
-              continue
-            fi
+          platforms="darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64"
+          for pkg in ${platforms}; do
             publish_pkg "dist-npm/${pkg}"
+          done
+
+          # The registry can take minutes to serve a package it has accepted.
+          deadline=$((SECONDS + 1200))
+          for pkg in ${platforms}; do
+            until curl -fsS -o /dev/null "https://registry.npmjs.org/@pfaulabs%2ftsuka-${pkg}/${VERSION}"; do
+              if [ "${SECONDS}" -ge "${deadline}" ]; then
+                echo "::error::npm does not serve @pfaulabs/tsuka-${pkg}@${VERSION} yet; re-run this job later."
+                exit 1
+              fi
+              sleep 15
+            done
           done
 
           publish_pkg "dist-npm/tsuka"

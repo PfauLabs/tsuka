@@ -12,7 +12,6 @@ const TARGETS = [
     os: ["darwin"],
     cpu: ["arm64"],
     binary: "tsuka",
-    optional: true,
     description: "macOS arm64 binary for @pfaulabs/tsuka",
   },
   {
@@ -20,7 +19,6 @@ const TARGETS = [
     os: ["darwin"],
     cpu: ["x64"],
     binary: "tsuka",
-    optional: true,
     description: "macOS x64 binary for @pfaulabs/tsuka",
   },
   {
@@ -54,12 +52,11 @@ function readArgs() {
       version: { type: "string" },
       artifacts: { type: "string" },
       out: { type: "string" },
-      only: { type: "string" },
     },
   });
   if (!values.version || !values.artifacts || !values.out) {
     throw new Error(
-      "Usage: node scripts/prepare-npm.mjs --version <X.Y.Z> --artifacts <dir> --out <dir> [--only pkg1,pkg2]"
+      "Usage: node scripts/prepare-npm.mjs --version <X.Y.Z> --artifacts <dir> --out <dir>"
     );
   }
   return values;
@@ -70,18 +67,9 @@ function writeJson(filePath, data) {
 }
 
 function main() {
-  const { version, artifacts, out, only } = readArgs();
+  const { version, artifacts, out } = readArgs();
   const artifactsDir = path.resolve(artifacts);
   const outDir = path.resolve(out);
-  const onlySet = only
-    ? new Set(only.split(",").map((s) => s.trim()).filter(Boolean))
-    : null;
-  const selectedTargets = onlySet
-    ? TARGETS.filter((t) => onlySet.has(t.pkg))
-    : TARGETS;
-  if (onlySet && selectedTargets.length !== onlySet.size) {
-    throw new Error(`Unknown target in --only=${only}`);
-  }
 
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
@@ -96,17 +84,11 @@ function main() {
     url: mainPkg.repository.url,
   };
 
-  const builtTargets = [];
-  for (const target of selectedTargets) {
+  for (const target of TARGETS) {
     const srcBinary = path.join(artifactsDir, `bin-${target.pkg}`, target.binary);
     if (!fs.existsSync(srcBinary)) {
-      if (target.optional && !onlySet) {
-        console.warn(`Skipping optional target ${target.pkg} (binary not built: ${srcBinary})`);
-        continue;
-      }
       throw new Error(`Missing built binary for ${target.pkg}: ${srcBinary}`);
     }
-    builtTargets.push(target);
 
     const pkgDir = path.join(outDir, target.pkg);
     const binDir = path.join(pkgDir, "bin");
@@ -138,16 +120,6 @@ function main() {
     writeJson(path.join(pkgDir, "package.json"), pkgJson);
   }
 
-  if (onlySet) {
-    console.log(
-      `Prepared ${builtTargets.length} platform packages (${builtTargets.map((t) => t.pkg).join(", ")}) for @pfaulabs/tsuka@${version} in ${outDir}`
-    );
-    return;
-  }
-
-  // Prepare the main @pfaulabs/tsuka wrapper package. Always declare all platform
-  // optionalDependencies so a late-finishing macOS job can publish darwin packages
-  // afterwards without re-publishing the wrapper package.
   const mainOutDir = path.join(outDir, "tsuka");
   const mainBinDir = path.join(mainOutDir, "bin");
   fs.mkdirSync(mainBinDir, { recursive: true });
@@ -178,7 +150,7 @@ function main() {
   fs.writeFileSync(path.join(mainOutDir, "README.md"), readme, "utf8");
 
   console.log(
-    `Prepared @pfaulabs/tsuka@${version} and ${builtTargets.length} platform packages in ${outDir}`
+    `Prepared @pfaulabs/tsuka@${version} and ${TARGETS.length} platform packages in ${outDir}`
   );
 }
 
