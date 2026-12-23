@@ -54,3 +54,7 @@ todo = "warn"
 
 [profile.dev]
 debug = false
+
+[profile.release]
+codegen-units = 1
+lto = "fat"

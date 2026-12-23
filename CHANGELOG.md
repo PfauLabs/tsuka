@@ -6,6 +6,10 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `tsuka check` and `tsuka fix` use less CPU time and memory and report the same findings. Checking all of `vscode` (4.69M lines) takes 8.7s instead of 20.0s and peaks at 4.9 GB instead of 7.2 GB. Small projects save about 5%, and projects where many files outside `tsconfig.json` import project files save up to a quarter of the CPU time.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

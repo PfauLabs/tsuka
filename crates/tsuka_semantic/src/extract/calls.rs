@@ -466,7 +466,7 @@ impl Extractor<'_> {
             return;
         }
         let params = target.and_then(callee_function_or_method).map_or(&[][..], own_params);
-        let mut args = Vec::new();
+        let mut args = Vec::with_capacity(call.arguments().len());
         let mut spread = false;
         for (position, &arg) in call.arguments().iter().enumerate() {
             if arg.kind() == Kind::SpreadElement {

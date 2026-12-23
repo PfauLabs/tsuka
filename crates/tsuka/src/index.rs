@@ -33,6 +33,16 @@ pub(crate) struct Index<'a> {
 
 impl<'a> Index<'a> {
     pub(crate) fn new(facts: &'a ProgramFacts) -> Self {
+        // References outnumber all other facts, so grouping them takes as long as the rest of the index.
+        std::thread::scope(|scope| {
+            let refs = scope.spawn(|| refs_by_target(facts));
+            let index = Self::without_refs(facts);
+            let refs = refs.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            Index { refs, ..index }
+        })
+    }
+
+    fn without_refs(facts: &'a ProgramFacts) -> Self {
         let mut index = Index {
             facts,
             functions: BTreeMap::new(),
@@ -68,9 +78,6 @@ impl<'a> Index<'a> {
             }
             for call in &file.calls {
                 index.calls.entry(&call.callee).or_default().push(call);
-            }
-            for reference in &file.refs {
-                index.refs.entry(&reference.to).or_default().push(reference);
             }
             for cleanup in &file.null_cleanups {
                 index.null_cleanups.entry(&cleanup.param).or_default().push(cleanup);
@@ -222,6 +229,14 @@ impl<'a> Index<'a> {
         }
         result
     }
+}
+
+fn refs_by_target(facts: &ProgramFacts) -> BTreeMap<&SymbolKey, Vec<&Ref>> {
+    let mut refs: BTreeMap<&SymbolKey, Vec<&Ref>> = BTreeMap::new();
+    for reference in facts.files.iter().flat_map(|file| &file.refs) {
+        refs.entry(&reference.to).or_default().push(reference);
+    }
+    refs
 }
 
 fn propagate_contained<'a>(interfaces: &BTreeMap<&'a SymbolKey, &'a Interface>, set: &mut BTreeSet<&'a SymbolKey>) {

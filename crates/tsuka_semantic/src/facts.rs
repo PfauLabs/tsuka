@@ -1,14 +1,50 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::ops::RangeInclusive;
+use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
 
 /// A declaration, identified by where its name is written. Paths are relative to the project root.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SymbolKey {
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Symbol {
     pub file: Arc<str>,
     pub pos: u32,
     pub name: Arc<str>,
+}
+
+/// A shared [`Symbol`], compared by value. The facts of a large project name the same declarations millions of times.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SymbolKey(Arc<Symbol>);
+
+impl SymbolKey {
+    pub(crate) fn new(file: Arc<str>, pos: u32, name: Arc<str>) -> Self {
+        Self(Arc::new(Symbol { file, pos, name }))
+    }
+}
+
+impl Deref for SymbolKey {
+    type Target = Symbol;
+
+    fn deref(&self) -> &Symbol {
+        &self.0
+    }
+}
+
+impl Ord for SymbolKey {
+    /// By file, position and name, without comparing the texts that both share.
+    fn cmp(&self, other: &Self) -> Ordering {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return Ordering::Equal;
+        }
+        let file = if Arc::ptr_eq(&self.file, &other.file) { Ordering::Equal } else { self.file.cmp(&other.file) };
+        file.then_with(|| self.pos.cmp(&other.pos)).then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+impl PartialOrd for SymbolKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// A node's span: 1-based lines, and 1-based columns in UTF-16 code units. The end column is the one after the node.
@@ -70,12 +106,15 @@ pub struct FileFacts {
     pub mutable_exports: Vec<Variable>,
     /// Exported module-level `const` objects, arrays and collections, which other modules can change.
     pub shared_objects: Vec<SharedObject>,
+    /// References to project declarations. Of the parameters and variables of functions, only writes and null checks,
+    /// and every reference to a variable that holds a function.
     pub refs: Vec<Ref>,
     /// Names of properties read where no class member can be named: through `any`, an interface, a type literal
     /// or destructuring.
     pub structural_reads: BTreeSet<String>,
     /// Class fields that a structural read may reach: the property is read through an interface or a type literal
-    /// that the class's instances fit.
+    /// that the class's instances fit. Read all files' sets together: once a production file has reached a field, or
+    /// has read its name through a type that says nothing about its classes, later files may leave the field out.
     pub fitted_reads: BTreeSet<SymbolKey>,
     /// Names of properties read through a type that says nothing about which classes it holds: `any`, a type
     /// parameter, or code outside `tsconfig.json`.
@@ -161,6 +200,18 @@ pub struct FileFacts {
 }
 
 impl FileFacts {
+    /// Gives back what the longest lists reserved to grow: the facts of all files live until the rules have run.
+    pub(crate) fn shrink(&mut self) {
+        self.refs.shrink_to_fit();
+        self.calls.shrink_to_fit();
+        self.supplied_props.shrink_to_fit();
+        self.call_edges.shrink_to_fit();
+        self.import_bindings.shrink_to_fit();
+        self.functions.shrink_to_fit();
+        self.instantiations.shrink_to_fit();
+        self.enum_member_uses.shrink_to_fit();
+    }
+
     pub fn is_production(&self) -> bool {
         self.kind == FileKind::Production
     }
