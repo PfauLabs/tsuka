@@ -236,7 +236,7 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
         place
     } else {
         // The value of `list[0].run` is not what `list[0].run = go` sets or `list[0].run()` calls.
-        if b.is_assigned(at) || b.is_callee(at) && b.kind(at) == CodeKind::Member {
+        if b.is_assigned(at) || b.is_callee(at) && (b.kind(at) == CodeKind::Member || b.text(at).ends_with(']')) {
             return None;
         }
         unifier.unify(item, at);

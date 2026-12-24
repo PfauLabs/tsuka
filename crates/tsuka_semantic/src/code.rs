@@ -90,7 +90,7 @@ pub struct Local {
 pub struct CodeTree {
     pub nodes: Vec<CodeNode>,
     pub locals: Vec<Local>,
-    /// The types of members such as `order.ids`, without `null` and `undefined`, by the node.
+    /// The types of members such as `order.ids`, by the node.
     pub members: Vec<(u32, Local)>,
 }
 

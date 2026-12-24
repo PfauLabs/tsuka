@@ -50,11 +50,15 @@ fn compare<'t, 'a>(codes: &Codes<'a>, first: &'t Code<'a>, second: &'t Code<'a>)
 /// The lines that say something, with how often each is there: no imports, comments or lone brackets.
 fn lines<'a>(codes: &Codes<'a>, file: &str) -> BTreeMap<&'a str, usize> {
     const SHORTEST: usize = 9;
-    const OTHER: &[&str] = &["import ", "} from ", "//", "/*", "*"];
+    const OTHER: &[&str] = &["import ", "} from ", "//"];
     let source = codes.index.production_files().find(|facts| *facts.path == *file).map_or("", |facts| &facts.source);
     let mut lines = BTreeMap::new();
+    let mut in_comment = false;
     for line in source.lines().map(str::trim) {
-        if line.len() >= SHORTEST && !OTHER.iter().any(|start| line.starts_with(start)) {
+        in_comment |= line.starts_with("/*");
+        let is_comment = in_comment;
+        in_comment &= !line.contains("*/");
+        if !is_comment && line.len() >= SHORTEST && !OTHER.iter().any(|start| line.starts_with(start)) {
             *lines.entry(line).or_default() += 1;
         }
     }

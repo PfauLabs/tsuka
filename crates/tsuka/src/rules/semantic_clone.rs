@@ -57,7 +57,7 @@ fn fix(index: &Index<'_>, keeper: &BodyShape, kept: &str, copy: &BodyShape, remo
             format!("extract the shared logic into a helper function and call it from `{removed}` and `{kept}`")
         }
     } else if keeper.nested {
-        format!("move `{kept}` out of the function around it, and call it instead of `{removed}`")
+        format!("move `{kept}` to where both places can call it, and call it instead of `{removed}`")
     } else if copy.at.file == *file {
         format!("call `{kept}` instead, and remove `{removed}`")
     } else if !index.reaches(&copy.at.file, file) {

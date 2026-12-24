@@ -538,8 +538,8 @@ impl Extractor<'_> {
         let is_callee =
             node.parent().is_some_and(|above| above.kind() == Kind::CallExpression && above.expression() == Some(node));
         if self.code && !is_callee && !builder.is_type {
+            // As the checks before it leave it.
             let ty = self.checker.get_type_at_location(node);
-            let ty = self.checker.get_non_nullable_type(ty);
             let member = self.value_type(ty);
             builder.tree.members.push((u32::try_from(at).unwrap_or(u32::MAX), member));
         }
