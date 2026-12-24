@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 ### Added
 
 - GitHub Action: `uses: PfauLabs/tsuka@v<version>` runs that version of tsuka and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
@@ -257,7 +259,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/OneMoreLint/tsuka/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/OneMoreLint/tsuka/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/OneMoreLint/tsuka/compare/v0.4.3...v0.4.4
