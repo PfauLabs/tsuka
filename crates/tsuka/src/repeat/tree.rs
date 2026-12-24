@@ -122,6 +122,18 @@ impl<'a> Code<'a> {
         (0..self.block()).any(|at| self.kind(at) == CodeKind::Binding && self.node(at).label == local)
     }
 
+    /// The declared type and the default value of a parameter, of a property that it takes apart, or the constraint of
+    /// a type parameter.
+    pub(super) fn declared(&self, local: u64) -> (Option<usize>, Option<usize>) {
+        let names = |&at: &usize| self.kind(at) == CodeKind::Binding && self.node(at).label == local;
+        let Some(name) = (0..self.block()).find(names) else {
+            return (None, None);
+        };
+        let after = self.kids(self.parent(name)).into_iter().filter(|&at| at > name);
+        let (types, values): (Vec<_>, Vec<_>) = after.partition(|&at| self.kind(at) == CodeKind::Type);
+        (types.first().copied(), values.first().copied())
+    }
+
     pub(crate) fn text(&self, at: usize) -> &'a str {
         let node = self.node(at);
         self.source.get(node.start as usize..node.stop as usize).unwrap_or("")
@@ -160,6 +172,48 @@ impl<'a> Code<'a> {
     pub(crate) fn is_loop(&self, at: usize) -> bool {
         let starts = |word: &str| self.text(at).starts_with(word);
         self.kind(at) == CodeKind::Statement && ["for", "while", "do", "switch"].into_iter().any(starts)
+    }
+
+    /// The local that a node names.
+    pub(crate) fn local_at(&self, at: usize) -> Option<&'a Local> {
+        self.local(self.node(at).label).filter(|_| self.kind(at) == CodeKind::Local)
+    }
+
+    /// Whether `at` is what a call calls.
+    pub(crate) fn is_callee(&self, at: usize) -> bool {
+        let call = self.parent(at);
+        self.kind(call) == CodeKind::Call && call + 1 == at
+    }
+
+    /// Whether `at` is the condition of an `if`.
+    pub(crate) fn is_test(&self, at: usize) -> bool {
+        let above = self.parent(at);
+        self.kind(above) == CodeKind::Statement && above + 1 == at && self.text(above).starts_with("if")
+    }
+
+    /// Whether reading a property of the value at `at` fails when a check of the code around it does not hold: it is
+    /// a local that may be `null`, or a property of another value.
+    pub(crate) fn may_be_missing(&self, at: usize) -> bool {
+        match self.kind(at) {
+            CodeKind::Local => self.local_at(at).is_some_and(|local| local.nullable),
+            CodeKind::Member => {
+                let root = (at..self.end(at)).find(|&node| self.kind(node) != CodeKind::Member);
+                root.is_some_and(|root| self.kind(root) != CodeKind::Outer)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `at` is a call such as `t("Save")`. Tools that collect the texts need them to be literals.
+    pub(crate) fn is_translation(&self, at: usize) -> bool {
+        const NAMES: &[&str] =
+            &["t", "$t", "_", "msg", "gettext", "localize", "localize2", "defineMessage", "formatMessage"];
+        self.kind(at) == CodeKind::Call && NAMES.contains(&self.text(at + 1).rsplit('.').next().unwrap_or(""))
+    }
+
+    /// Whether `at` is a tagged template: the tag sees which parts of it are text.
+    pub(crate) fn is_tagged(&self, at: usize) -> bool {
+        self.kind(at) == CodeKind::Call && self.text(at).ends_with('`')
     }
 
     /// Whether `at` is a variable that is assigned.

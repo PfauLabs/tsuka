@@ -63,42 +63,48 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     /// Compares two functions as a whole. A parameter goes with the one that is used in its place.
     pub(crate) fn functions(mut self) -> Self {
-        let (a, b) = (self.a, self.b);
-        self.unify(a.block(), b.block());
-        let size = self.size;
-        // What the signatures say about the parameters that go together, and the type that a guard proves.
-        let parts = |code: &Code<'_>| {
-            let parts = code.kids(0).into_iter().filter(|&at| at != code.block());
-            parts.map(|at| (code.kids(at).first().map(|&name| (code.kind(name), code.node(name).label)), at)).collect()
+        self.unify(self.a.block(), self.b.block());
+        self.signatures();
+        self
+    }
+
+    /// Like `functions`, but the parameters go together in their order: `gap(a, b)` that returns `b - a` in one and
+    /// `a - b` in the other differs there, and not wherever else the parameters are.
+    pub(crate) fn functions_in_order(mut self) -> Self {
+        let names = |code: &Code<'_>| -> Vec<u64> {
+            let parts =
+                code.kids(0).into_iter().filter(|&at| at != code.block() && code.kind(at + 1) == CodeKind::Binding);
+            parts.map(|at| code.node(at + 1).label).collect()
         };
-        let (left, right): (Vec<_>, Vec<_>) = (parts(a), parts(b));
-        for &(name, x) in &left {
-            let other = match name {
-                Some((CodeKind::Binding, local)) => self
-                    .locals
-                    .iter()
-                    .find(|&&(own, _)| own == local)
-                    .and_then(|pair| right.iter().find(|&&(name, _)| name == Some((CodeKind::Binding, pair.1)))),
-                _ if a.kind(x) == CodeKind::Type => right.iter().find(|&&(_, y)| b.kind(y) == CodeKind::Type),
-                _ => None,
-            };
-            if let Some(&(_, y)) = other {
-                if a.kind(x) == CodeKind::Type {
-                    // A guard for a type parameter would claim more than it checks.
-                    if !same_code(a, x, b, y) {
-                        self.holes.push(Hole { what: What::Pattern, a: Some(x), b: Some(y) });
-                    }
-                    continue;
-                }
-                for (kid_a, kid_b) in a.kids(x).into_iter().zip(b.kids(y)).skip(1) {
-                    if a.kind(kid_a) == b.kind(kid_b) {
-                        self.unify(kid_a, kid_b);
-                    }
-                }
+        self.locals = names(self.a).into_iter().zip(names(self.b)).collect();
+        self.functions()
+    }
+
+    /// What the signatures say about the parameters that go together, and the type that a guard proves.
+    fn signatures(&mut self) {
+        let (a, b, size) = (self.a, self.b, self.size);
+        // The types may bring in type parameters, with constraints of their own.
+        let mut next = 0;
+        while let Some(&(x, y)) = self.locals.get(next) {
+            next += 1;
+            let ((type_a, value_a), (type_b, value_b)) = (a.declared(x), b.declared(y));
+            if let (Some(x), Some(y)) = (type_a, type_b) {
+                self.unify(x, y);
+            }
+            match (value_a, value_b) {
+                (Some(x), Some(y)) => self.unify(x, y),
+                (None, None) => {}
+                (a, b) => self.holes.push(Hole { what: What::Value, a, b }),
             }
         }
+        let guard = |code: &Code<'_>| code.kids(0).into_iter().find(|&at| code.kind(at) == CodeKind::Type);
+        // A guard for a type parameter would claim more than it checks.
+        if let (Some(x), Some(y)) = (guard(a), guard(b))
+            && !same_code(a, x, b, y)
+        {
+            self.holes.push(Hole { what: What::Pattern, a: Some(x), b: Some(y) });
+        }
         self.size = size;
-        self
     }
 
     pub(crate) fn locals(&self) -> &[(u64, u64)] {
@@ -209,7 +215,9 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let holes = self.holes.get(before.holes..).unwrap_or_default();
         let is_part = |kind: CodeKind| matches!(kind, CodeKind::Field | CodeKind::Other);
         let lone = holes.iter().any(|hole| hole.a.is_some_and(|at| hole.what == What::Value && is_part(a.kind(at))));
-        if !is_step(left.kind) && (lone || holes.len() > 1 && self.size - before.size < 3 * holes.len()) {
+        // Neither can anything stand for a part of a text that has to be a literal.
+        let is_whole = !holes.is_empty() && (a.is_translation(x) || a.is_tagged(x));
+        if !is_step(left.kind) && (lone || is_whole || holes.len() > 1 && self.size - before.size < 3 * holes.len()) {
             self.restore(before);
             self.hole(What::Value, x, y);
         }
@@ -320,15 +328,11 @@ impl<'t, 'a> Unifier<'t, 'a> {
     }
 
     fn hole(&mut self, what: What, x: usize, y: usize) {
-        let is_callee = |code: &Code<'_>, at: usize| {
-            let call = code.parent(at);
-            code.kind(call) == CodeKind::Call && call + 1 == at
-        };
         let what = match what {
             What::Value if binds(self.a, x) || binds(self.b, y) => What::Pattern,
             // A parameter would get the new value, not the caller's variable.
             What::Value if self.a.is_target(x) || self.b.is_target(y) => What::Pattern,
-            What::Value | What::Member if is_callee(self.a, x) && is_callee(self.b, y) => What::Callee,
+            What::Value | What::Member if self.a.is_callee(x) && self.b.is_callee(y) => What::Callee,
             what => what,
         };
         self.holes.push(Hole { what, a: Some(x), b: Some(y) });
@@ -370,7 +374,7 @@ fn binds(code: &Code<'_>, at: usize) -> bool {
 }
 
 /// Whether two subtrees are the same code, with the locals of each by their numbers.
-fn same_code(a: &Code<'_>, x: usize, b: &Code<'_>, y: usize) -> bool {
+pub(super) fn same_code(a: &Code<'_>, x: usize, b: &Code<'_>, y: usize) -> bool {
     let nodes = |code: &Code<'_>, at| -> Vec<_> {
         code.subtree(at).map(|node| (code.kind(node), code.node(node).label)).collect()
     };

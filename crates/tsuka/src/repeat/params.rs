@@ -74,7 +74,10 @@ pub(crate) fn own_members(code: &Code<'_>) -> Vec<Param> {
     } else if needs_object || members.len() > MAX_MEMBERS {
         vec![own(Need::Base, members.into_iter().collect::<Vec<_>>().join("`, `"))]
     } else {
-        members.into_iter().map(|text| own(Need::Value, text)).collect()
+        // A method that is passed on its own loses its object.
+        let is_called = |text: &String| code.subtree(0).any(|at| code.is_callee(at) && code.text(at) == text);
+        let need = |text: &String| if is_called(text) { Need::Function } else { Need::Value };
+        members.into_iter().map(|text| own(need(&text), text)).collect()
     }
 }
 
@@ -128,8 +131,21 @@ fn need(a: &Code<'_>, b: &Code<'_>, hole: &Hole, ranges: &(Range<usize>, Range<u
         sides.clone().map(|(code, at, range)| need(code, at, range)).max().unwrap_or(Need::Impossible)
     };
     match hole.what {
-        What::Value => of(value),
-        What::Callee => of(value).max(Need::Key),
+        What::Value => {
+            // The code after a test may rely on what it says about a type.
+            let narrows = |code: &Code<'_>, at, _: &Range<usize>| {
+                let nullable = |node: usize| code.local_at(node).is_some_and(|local| local.nullable);
+                let is_narrowing = code.is_test(at) && code.subtree(at).any(nullable);
+                if is_narrowing { Need::Impossible } else { Need::Value }
+            };
+            of(value).max(of(narrows))
+        }
+        What::Callee => {
+            let method = |code: &Code<'_>, at, _: &Range<usize>| {
+                if code.kind(at) == CodeKind::Member { Need::Function } else { Need::Key }
+            };
+            of(value).max(of(method))
+        }
         What::Member => match of(value) {
             Need::Value => Need::Value,
             _ => Need::Key,
@@ -153,6 +169,9 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
         let binds = |node: usize| code.kind(node) == CodeKind::Binding && code.node(node).label == local;
         range.clone().any(|node| !nodes.contains(&node) && binds(node))
     };
+    if code.is_translation(at) {
+        return Need::Key;
+    }
     let mut need = Need::Value;
     for node in nodes.clone() {
         let runs_now = !code.is_deferred(node, at);
@@ -161,6 +180,9 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
             CodeKind::Local if is_inner(code.node(node).label) => Need::Function,
             // The function around may change it after the call.
             CodeKind::Captured => Need::Function,
+            // `state.user.name` may only be there after a check that the shared code makes.
+            CodeKind::Member if runs_now && code.may_be_missing(node + 1) => Need::Function,
+            CodeKind::Call if code.is_translation(node) => Need::Key,
             // Its effects belong where they are.
             CodeKind::Call | CodeKind::Assign | CodeKind::Await if runs_now => Need::Function,
             _ => Need::Value,

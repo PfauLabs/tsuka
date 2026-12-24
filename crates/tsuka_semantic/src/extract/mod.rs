@@ -241,7 +241,12 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
 
 fn is_generated(file: P<SourceFile>) -> bool {
     let header = file.text().get(..tsrs_scanner::skip_trivia(file.text(), 0) as usize).unwrap_or("");
-    header.contains("@generated") || header.contains("@ts-nocheck")
+    if header.contains("@generated") || header.contains("@ts-nocheck") {
+        return true;
+    }
+    let header = header.to_ascii_lowercase();
+    header.contains("generated")
+        && ["do not edit", "do not modify", "don't edit"].iter().any(|ask| header.contains(ask))
 }
 
 struct Extractor<'a> {

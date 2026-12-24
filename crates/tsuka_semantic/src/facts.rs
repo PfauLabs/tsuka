@@ -949,6 +949,10 @@ pub struct BodyShape {
     /// Declared inside another function, so code elsewhere cannot name it.
     pub nested: bool,
     pub deprecated: bool,
+    /// A call gives a promise.
+    pub is_async: bool,
+    /// A call gives an iterator.
+    pub is_generator: bool,
     pub tree: Option<CodeTree>,
 }
 

@@ -6,7 +6,7 @@ use tsuka_semantic::code::CodeKind;
 use tsuka_semantic::facts::Callee;
 
 use super::tree::Code;
-use super::unify::Unifier;
+use super::unify::{Unifier, same_code};
 use super::{Codes, Place, are_variants};
 
 /// The body of `helper` is written out in other functions.
@@ -25,6 +25,8 @@ struct Match<'t, 'a> {
 }
 
 const MIN_HELPER: usize = 14;
+/// A smaller one has to be written out more than once, or under its own name.
+const MIN_UNLIKE_HELPER: usize = 18;
 const MIN_LOGIC: usize = 3;
 /// A subtree that is in more places than this tells nothing apart.
 const COMMON: usize = 4000;
@@ -102,7 +104,13 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Repeat<'t, 'a>> {
             kept.entry(host).or_default().push(found);
         }
     }
-    repeats.into_iter().map(|(helper, hosts)| Repeat { helper, hosts }).collect()
+    let is_worth_it = |repeat: &Repeat<'_, '_>| {
+        let name = &repeat.helper.body.key.name;
+        repeat.helper.size(repeat.helper.block()) >= MIN_UNLIKE_HELPER
+            || repeat.hosts.len() > 1
+            || repeat.hosts.iter().all(|(place, _)| place.code.body.key.name == *name)
+    };
+    repeats.into_iter().map(|(helper, hosts)| Repeat { helper, hosts }).filter(is_worth_it).collect()
 }
 
 fn helper<'t, 'a>(code: &'t Code<'a>) -> Option<Helper<'t, 'a>> {
@@ -111,6 +119,7 @@ fn helper<'t, 'a>(code: &'t Code<'a>) -> Option<Helper<'t, 'a>> {
         || code.body.callee != Callee::Function
         || code.size(block) < MIN_HELPER
         || code.logic(code.subtree(block)) < MIN_LOGIC
+        || code.body.is_generator
         || code.reads_arguments(code.subtree(0))
         || code.subtree(0).any(|at| matches!(code.kind(at), CodeKind::This | CodeKind::Yield | CodeKind::Captured))
     {
@@ -202,7 +211,7 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
     if is_whole && (a.body.returns != b.body.returns || a.body.hash.is_some() && a.body.hash == b.body.hash) {
         return None;
     }
-    let gives_promise = a.node(0).label != b.node(0).label && a.has(a.subtree(0), CodeKind::Await);
+    let gives_promise = a.body.is_async && !b.body.is_async;
     // The host goes on using a local that would now be the helper's own.
     let kept = result(b, place.last).map(|value| value - 1).filter(|&name| b.kind(name) == CodeKind::Binding);
     let is_lost = place.outputs().iter().any(|&local| kept.is_none_or(|name| b.node(name).label != local));
@@ -227,6 +236,10 @@ fn result(code: &Code<'_>, statement: usize) -> Option<usize> {
 
 /// Whether the host can hand the argument over before the helper runs, and the helper takes it.
 fn can_pass(helper: &Code<'_>, param: u64, host: &Code<'_>, argument: usize, place: &Place<'_, '_>) -> bool {
+    // `list.map` on its own has lost its list.
+    if host.is_callee(argument) && host.kind(argument) == CodeKind::Member {
+        return false;
+    }
     let nodes = host.subtree(argument);
     let uses: Vec<usize> = helper
         .subtree(helper.block())
@@ -246,8 +259,7 @@ fn can_pass(helper: &Code<'_>, param: u64, host: &Code<'_>, argument: usize, pla
             }
             // `user && user.name` does not read the name of a user that is not there.
             CodeKind::Member
-                if host.kind(node + 1) == CodeKind::Local
-                    && host.local(host.node(node + 1).label).is_some_and(|local| local.nullable)
+                if host.may_be_missing(node + 1)
                     && uses.iter().all(|&at| helper.is_conditional(at, helper.block())) =>
             {
                 return false;
@@ -272,6 +284,16 @@ fn can_pass(helper: &Code<'_>, param: u64, host: &Code<'_>, argument: usize, pla
         }
     }
     if helper.written(helper.subtree(helper.block())).contains(&param) {
+        return false;
+    }
+    // Two types that only share a name.
+    let types = (helper.declared(param).0, host.declared(host.node(argument).label).0);
+    if let (Some(wanted), Some(given)) = types
+        && host.kind(argument) == CodeKind::Local
+        && !same_code(helper, wanted, host, given)
+        && !helper.subtree(wanted).any(|at| helper.kind(at) == CodeKind::Local)
+        && host.local_at(argument).is_none_or(|local| local.primitives.as_deref().is_none_or(str::is_empty))
+    {
         return false;
     }
     // `total + 1` is one thing for a number and another for a string.

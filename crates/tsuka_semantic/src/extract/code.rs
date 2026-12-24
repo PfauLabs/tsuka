@@ -59,6 +59,8 @@ impl Extractor<'_> {
             exported,
             nested: ast::get_containing_function(declaration).is_some(),
             deprecated: ast::is_deprecated_declaration(declaration),
+            is_async: super::is_async_fn(function),
+            is_generator: is_generator(function),
             tree: self.code.then_some(builder.tree),
         });
     }
@@ -119,6 +121,8 @@ impl Extractor<'_> {
             exported: false,
             nested: false,
             deprecated: false,
+            is_async: super::is_async_fn(function),
+            is_generator: is_generator(function),
             tree: Some(builder.tree),
         });
     }
@@ -126,10 +130,12 @@ impl Extractor<'_> {
     /// The function's type parameters, parameters and body. An expression body counts as a block that returns it, so
     /// an arrow function and a function declaration with the same logic match.
     fn function_code(&mut self, builder: &mut Builder, function: P<Node>, role: u8) {
-        let flags = ast::get_function_flags(Some(function));
-        let is_async = flags.contains(FunctionFlags::Async);
-        let is_generator = flags.contains(FunctionFlags::Generator);
-        let at = builder.open(CodeKind::Function, label(&(role, is_async, is_generator)), 0, function);
+        let at = builder.open(
+            CodeKind::Function,
+            label(&(role, super::is_async_fn(function), is_generator(function))),
+            0,
+            function,
+        );
         for &part in function.type_parameters().iter().chain(function.parameters()) {
             self.code_node(builder, part);
         }
@@ -614,6 +620,10 @@ fn try_hash_primitive_const(hasher: &mut DefaultHasher, node: P<Node>, depth: u3
         }
         _ => false,
     }
+}
+
+fn is_generator(function: P<Node>) -> bool {
+    ast::get_function_flags(Some(function)).contains(FunctionFlags::Generator)
 }
 
 /// `Card` for the function in `const Card = memo(() => ...)`.

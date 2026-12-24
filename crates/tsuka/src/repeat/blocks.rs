@@ -29,6 +29,8 @@ impl<'t, 'a> Block<'t, 'a> {
 
 /// Too little code for a function of its own.
 const MIN_SHARED: usize = 40;
+/// Enough when three places or more have it.
+const MIN_SHARED_BY_MANY: usize = 28;
 const MIN_LOGIC: usize = 7;
 const PER_COST: usize = 10;
 /// What the shared function may take: the locals it reads and what differs.
@@ -99,6 +101,7 @@ pub(super) fn find<'t, 'a>(
         };
         let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
+        let mut shared = usize::MAX;
         // Every other place that starts like the first one.
         let shape = run.a.shape();
         let starts = seeds.range((shape, 0)..=(shape, u64::MAX)).flat_map(|(_, places)| places);
@@ -113,11 +116,13 @@ pub(super) fn find<'t, 'a>(
                 let all = joined(&block.params, &params);
                 if is_worth_it(size, &all) {
                     block.params = all;
+                    shared = shared.min(size);
                     block.others.push((place, params));
                 }
             }
         }
-        if !block.others.is_empty() {
+        let least = if block.others.len() > 1 { MIN_SHARED_BY_MANY } else { MIN_SHARED };
+        if !block.others.is_empty() && shared >= least {
             for place in block.places() {
                 taken.entry(place.code).or_default().push(place.clone());
             }
@@ -132,7 +137,9 @@ fn lists<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, Vec<usize>)> {
     let of = |code: &'t Code<'a>| {
         code.own_nodes().filter_map(move |at| match code.kind(at) {
             CodeKind::Block => Some((code, code.kids(at))),
-            CodeKind::Build if code.size(at) >= MIN_SHARED && code.text(at).starts_with('<') => Some((code, vec![at])),
+            CodeKind::Build if code.size(at) >= MIN_SHARED_BY_MANY && code.text(at).starts_with('<') => {
+                Some((code, vec![at]))
+            }
             _ => None,
         })
     };
@@ -147,7 +154,7 @@ fn seeds<'l, 't, 'a>(lists: &'l [(&'t Code<'a>, Vec<usize>)]) -> Seeds<'l, 't, '
             let next = list.get(position + 1);
             let shape = |at: usize| code.node(at).shape;
             let seed = match next {
-                _ if code.size(item) >= MIN_SHARED => (shape(item), 0),
+                _ if code.size(item) >= MIN_SHARED_BY_MANY => (shape(item), 0),
                 Some(&next) if code.size(item) + code.size(next) >= MIN_SEED => (shape(item), shape(next)),
                 _ => continue,
             };
@@ -158,7 +165,7 @@ fn seeds<'l, 't, 'a>(lists: &'l [(&'t Code<'a>, Vec<usize>)]) -> Seeds<'l, 't, '
 }
 
 fn is_worth_it(size: usize, params: &[Param]) -> bool {
-    size >= MIN_SHARED && size >= PER_COST * cost(params) && params.iter().all(|param| param.need < Need::Step)
+    size >= MIN_SHARED_BY_MANY && size >= PER_COST * cost(params) && params.iter().all(|param| param.need < Need::Step)
 }
 
 impl<'l, 't, 'a> At<'l, 't, 'a> {
@@ -201,7 +208,7 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
                 let start = |at: At<'l, 't, 'a>| At { position: at.position + skip, ..at };
                 let (a, b) = (start(self.a), start(self.b));
                 let size = a.place(length)?.nodes.len();
-                if size < MIN_SHARED || best.as_ref().is_some_and(|best| best.size >= size) {
+                if size < MIN_SHARED_BY_MANY || best.as_ref().is_some_and(|best| best.size >= size) {
                     continue;
                 }
                 if let Some((shared, params)) = compare(codes, a, b, length)
@@ -231,7 +238,7 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
     for (&x, &y) in a.items(length)?.iter().zip(b.items(length)?) {
         shared.unify(x, y);
     }
-    if shared.size < MIN_SHARED {
+    if shared.size < MIN_SHARED_BY_MANY {
         return None;
     }
     // A place can ignore what it has no use for.

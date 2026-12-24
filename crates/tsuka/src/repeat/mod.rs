@@ -83,6 +83,11 @@ impl<'a> Codes<'a> {
         self.index.owner_of(&code.body.key).map(|class| &class.key)
     }
 
+    /// The class of the project that the class of a method extends.
+    fn base(&self, code: &Code<'_>) -> Option<&SymbolKey> {
+        self.index.owner_of(&code.body.key)?.extends.as_ref()
+    }
+
     /// Whether one function could hold the code of both.
     fn may_share(&self, a: &Code<'_>, b: &Code<'_>) -> bool {
         let (from, to) = (&*a.body.at.file, &*b.body.at.file);
@@ -104,6 +109,12 @@ fn are_variants(a: &str, b: &str) -> bool {
         return false;
     }
     if ["locales/", "i18n/", "lang/", "translations/"].iter().any(|dir| a.contains(dir) && b.contains(dir)) {
+        return true;
+    }
+    // A copy of a whole file that is kept beside it.
+    const KEPT: &[&str] = &[".production", ".legacy", ".deprecated", ".old", ".backup", ".copy"];
+    let is_kept_beside = |kept: &str, file: &str| KEPT.iter().any(|mark| kept.replacen(mark, "", 1) == file);
+    if is_kept_beside(a, b) || is_kept_beside(b, a) {
         return true;
     }
     let parts = |path| str::split(path, ['/', '.', '-', '_']);

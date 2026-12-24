@@ -30,7 +30,7 @@ const MIN_SHARED: usize = 30;
 const MIN_LOGIC: usize = 6;
 /// A pair needs this many shared nodes for each point of cost, a larger group fewer: each more copy is one more that
 /// the shared function saves.
-const PER_COST_PAIR: usize = 8;
+const PER_COST_PAIR: usize = 9;
 const PER_COST_GROUP: usize = 6;
 const MAX_PARAMS: usize = 6;
 
@@ -47,20 +47,28 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if left.size(left.block()).min(right.size(right.block())) * 4 < larger * 3 || !codes.may_share(left, right) {
         return None;
     }
-    let shared = Unifier::new(left, right).functions();
-    if left.logic(left.subtree(left.block())) < MIN_LOGIC || shared.size < MIN_SHARED || shared.size * 4 < larger * 3 {
+    let ranges = (left.subtree(left.block()), right.subtree(right.block()));
+    if left.logic(ranges.0.clone()) < MIN_LOGIC {
         return None;
     }
-    let mut params = params(left, right, &shared, &(left.subtree(left.block()), right.subtree(right.block())));
+    let read = |shared: Unifier<'_, '_>| {
+        let is_enough = shared.size >= MIN_SHARED && shared.size * 4 >= larger * 3;
+        is_enough.then(|| (shared.size, params(left, right, &shared, &ranges)))
+    };
+    let mut readings = vec![read(Unifier::new(left, right).functions())];
+    if readings.iter().flatten().all(|(_, params)| !params.is_empty()) {
+        readings.insert(0, read(Unifier::new(left, right).functions_in_order()));
+    }
+    let (size, mut params) = readings.into_iter().flatten().min_by_key(|(_, params)| cost(params))?;
     // `return JSON.parse(text)` is anything, so only the declared types tell two loaders apart.
     let other_result = left.body.returns.zip(right.body.returns).is_some_and(|(x, y)| x != y);
     if other_result && params.iter().all(|param| param.need != Need::Type) {
         params.push(Param { need: Need::Type, a: String::new(), b: String::new() });
     }
-    if codes.class(left) != codes.class(right) {
+    if codes.class(left) != codes.class(right) && codes.base(left).is_none_or(|base| codes.base(right) != Some(base)) {
         params.extend(own_members(left));
     }
-    (shared.size >= PER_COST_GROUP * cost(&params)).then_some((shared.size, params))
+    (size >= PER_COST_GROUP * cost(&params)).then_some((size, params))
 }
 
 fn is_worth_it(shared: usize, params: &[Param], members: usize) -> bool {

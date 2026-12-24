@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use tsuka_semantic::facts::Location;
+use tsuka_semantic::code::CodeKind;
+use tsuka_semantic::facts::{Class, Location, SymbolKey};
 
 use super::{Check, callable_key, callable_name, list, snippet};
 use crate::index::Index;
@@ -182,7 +183,20 @@ impl Wording<'_> {
 
     /// Where a function for code of all of these can live.
     fn home<'c>(&self, members: impl Iterator<Item = &'c Code<'c>>) -> String {
-        let files: BTreeSet<&str> = members.map(|code| &*code.body.at.file).collect();
+        let members: Vec<_> = members.collect();
+        // What uses `this` stays in the class, or goes to the one that all the classes extend.
+        let shared_class = |class: fn(&Class) -> Option<&SymbolKey>| {
+            let of = |code: &&Code<'_>| self.index.owner_of(&code.body.key).and_then(class);
+            let first = members.first().and_then(of)?;
+            members.iter().all(|code| of(code) == Some(first)).then_some(first)
+        };
+        if members.iter().any(|code| code.has(0..code.len(), CodeKind::This))
+            && let Some(class) =
+                shared_class(|class| Some(&class.key)).or_else(|| shared_class(|class| class.extends.as_ref()))
+        {
+            return format!("as a method of `{}`", class.name);
+        }
+        let files: BTreeSet<&str> = members.iter().map(|code| &*code.body.at.file).collect();
         // In the package that all the others depend on, if one of them is.
         let is_shared = files.iter().any(|home| files.iter().all(|file| self.index.reaches(file, home)));
         // The files are sorted, so what the first and the last have in common, all have.
@@ -192,8 +206,9 @@ impl Wording<'_> {
         match common.strip_suffix('/') {
             _ if files.len() == 1 => "in this file".to_owned(),
             _ if !is_shared => "in a package that they all depend on".to_owned(),
-            Some(dir) => format!("in a module of `{dir}`"),
-            None => "in a shared module".to_owned(),
+            // `src` alone says nothing.
+            Some(dir) if dir.contains('/') => format!("in a module of `{dir}`"),
+            _ => "in a shared module".to_owned(),
         }
     }
 }
