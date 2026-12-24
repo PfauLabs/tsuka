@@ -9,7 +9,7 @@ All notable changes to `tsuka` are documented here. The format follows
 ### Added
 
 - GitHub Action: `uses: PfauLabs/tsuka@v<version>` runs that version of tsuka and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
-- New `experimental` rule **`repeated-logic`**: finds functions that are the same but for a few places, code that writes out what an existing function already does, statements or JSX that several functions share, and files that are mostly the same code. Each finding names the differences and what a shared function would take. It is a warning. On our test projects it adds 642 warnings to vscode, 72 to outline and none to got.
+- New `experimental` rule **`repeated-logic`**: finds functions that are the same but for a few places, code that writes out what an existing function already does, statements or JSX that several functions share, and files that are mostly the same code. Each finding names the differences and what a shared function would take. It is a warning, and warnings make the exit code 1 too: `ignore = ["repeated-logic"]` in `tsuka.toml` turns it off, a baseline keeps only new findings. On our test projects it adds 642 warnings to vscode, 72 to outline and none to got.
 
 ### Changed
 
