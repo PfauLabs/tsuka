@@ -72,7 +72,8 @@ pub struct CodeNode {
 
 #[derive(Debug, Clone)]
 pub struct Local {
-    /// Equal for locals of the same type, or `None` for one that says nothing definite, such as `any`.
+    /// Equal for the same type, apart from `null` and `undefined`. `None` for one that says nothing definite, such as
+    /// `any`.
     pub ty: Option<u64>,
     /// The kinds of values that it admits, such as `number | undefined | object`. Empty when unknown.
     pub kinds: Arc<str>,
@@ -89,6 +90,8 @@ pub struct Local {
 pub struct CodeTree {
     pub nodes: Vec<CodeNode>,
     pub locals: Vec<Local>,
+    /// The types of members such as `order.ids`, without `null` and `undefined`, by the node.
+    pub members: Vec<(u32, Local)>,
 }
 
 impl CodeTree {

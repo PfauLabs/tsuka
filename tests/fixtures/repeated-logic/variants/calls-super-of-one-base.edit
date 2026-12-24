@@ -17,6 +17,8 @@ export class ListView extends View {
     const text = super.open(name) + this.mark;
     log("open", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("-") : parts.join("+");
   }
 }
@@ -28,6 +30,8 @@ export class TreeView extends View {
     const text = super.open(name) + this.mark;
     log("open", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("_") : parts.join("+");
   }
 }

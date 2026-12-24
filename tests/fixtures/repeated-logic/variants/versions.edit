@@ -1,6 +1,6 @@
 Versions of a protocol are kept apart on purpose.
 
---- src/durations.ts
+--- src/hours.ts
 export function hours(value: string): number | undefined {
   const found = value.trim().toLowerCase().match(/^(\d+)\s*h$/);
   if (!found) {
@@ -10,6 +10,7 @@ export function hours(value: string): number | undefined {
   return Number.isFinite(count) && count > 0 ? count * 3600 : undefined;
 }
 +++
+export const hour = 3600;
 --- src/v1/parse.ts
 +++
 export function parse(value: string): number | undefined {

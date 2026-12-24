@@ -1,6 +1,6 @@
 Most of the code differs, so the functions are not copies.
 
---- src/durations.ts
+--- src/hours.ts
   const count = Number.parseInt(found[1], 10);
   return Number.isFinite(count) && count > 0 ? count * 3600 : undefined;
 +++

@@ -135,12 +135,24 @@ pub(crate) fn public_declarations(
     Ok(PackageSurface { public, public_inputs, cli_only_packages, packages: listed })
 }
 
+/// The packages that may be missing: no place for code that this one needs.
+fn optional_peers(manifest: &Value) -> BTreeSet<&str> {
+    let peers = manifest.get("peerDependenciesMeta").and_then(Value::as_object);
+    let is_optional = |peer: &Value| peer.get("optional").and_then(Value::as_bool).unwrap_or(false);
+    peers.into_iter().flatten().filter(|(_, peer)| is_optional(peer)).map(|(name, _)| name.as_str()).collect()
+}
+
 fn package(manifest: &Value) -> Package {
-    let sections = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+    let sections = ["dependencies", "devDependencies", "peerDependencies"];
     let listed = sections.iter().filter_map(|&section| manifest.get(section)?.as_object());
+    let optional = optional_peers(manifest);
     Package {
         name: manifest.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
-        dependencies: listed.flat_map(|section| section.keys().cloned()).collect(),
+        dependencies: listed
+            .flat_map(|section| section.keys())
+            .filter(|name| !optional.contains(name.as_str()))
+            .cloned()
+            .collect(),
     }
 }
 

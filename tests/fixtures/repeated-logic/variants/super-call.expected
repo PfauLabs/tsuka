@@ -1,2 +1,2 @@
-+ error[repeated-logic]: `First.greet`, `Second.greet`, `Third.tell` and `Fourth.tell` share 3 statements
++ error[repeated-logic]: `First.greet`, `Second.greet`, `Third.tell` and `Fourth.tell` share 5 statements
 + error[repeated-logic]: `Third.tell` and `Fourth.tell` are the same code but for 2 places

@@ -206,6 +206,15 @@ impl<'a> Code<'a> {
         self.local(self.node(at).label).filter(|_| self.kind(at) == CodeKind::Local)
     }
 
+    /// What is known about the type of a local or a member.
+    pub(crate) fn type_at(&self, at: usize) -> Option<&'a Local> {
+        let member = || {
+            let found = self.tree.members.binary_search_by_key(&at, |&(node, _)| node as usize).ok()?;
+            self.tree.members.get(found).map(|(_, ty)| ty)
+        };
+        self.local_at(at).or_else(member)
+    }
+
     /// The value below a cast. `<Type>value` has it last.
     pub(crate) fn value_in(&self, cast: usize) -> usize {
         self.tree.kids(cast).find(|&at| self.kind(at) != CodeKind::Type).unwrap_or(cast)

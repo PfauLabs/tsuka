@@ -14,6 +14,11 @@ on("join", (user) => {
   }
   log("join", user.name, tags.join(", "), tags.length);
 });
+--- src/leaving.ts
++++
+import { log, type User } from "./lib.js";
+
+declare function on(event: string, handler: (user: User) => void): void;
 
 on("leave", (user) => {
   const tags = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);

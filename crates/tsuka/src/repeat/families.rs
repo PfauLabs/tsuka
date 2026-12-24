@@ -19,7 +19,16 @@ pub(crate) struct Family<'t, 'a> {
     pub(crate) shared: usize,
 }
 
+/// Two methods of different classes need one more class, or a function that takes what they read from `this`.
+const MIN_SHARED_BY_CLASSES: usize = 60;
+
 impl<'t, 'a> Family<'t, 'a> {
+    /// Whether the shared code is worth what it takes to keep it in one place.
+    pub(super) fn is_worth_it(&self, codes: &Codes<'_>) -> bool {
+        let classes: BTreeSet<_> = self.members().filter_map(|member| codes.class(member)).collect();
+        self.others.len() > 1 || classes.len() < 2 || self.shared >= MIN_SHARED_BY_CLASSES
+    }
+
     pub(crate) fn members(&self) -> impl Iterator<Item = &'t Code<'a>> + '_ {
         std::iter::once(self.center).chain(self.others.iter().map(|&(other, _)| other))
     }

@@ -16,12 +16,14 @@ export class Names {
   private readonly limit = 3;
   readonly all = new Lazy(() => {
     const keys = [...this.items.keys()].map((key) => key.trim());
-    log("names", keys.length, this.limit * 2 + 1);
+    const longest = Math.max(...keys.map((key) => key.length));
+    log("names", keys.length, longest, this.limit * 2 + 1);
     return keys.length > this.limit ? keys.slice(0, this.limit).join(", ") : keys.join(", ");
   });
   readonly upper = new Lazy(() => {
     const keys = [...this.items.keys()].map((key) => key.toUpperCase());
-    log("names", keys.length, this.limit * 2 + 1);
+    const longest = Math.max(...keys.map((key) => key.length));
+    log("names", keys.length, longest, this.limit * 2 + 1);
     return keys.length > this.limit ? keys.slice(0, this.limit).join(", ") : keys.join(", ");
   });
 }

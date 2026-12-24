@@ -22,6 +22,7 @@ use tsrs_checker::types::TypeFlags;
 use tsrs_checker::{Checker, Type};
 use tsrs_core::P;
 
+use crate::code::Local;
 use crate::facts::{
     AsyncCallable, AsyncCallableKind, FileFacts, FileKind, ImportBinding, Location, SymbolKey, TypeName,
 };
@@ -51,6 +52,8 @@ pub(crate) struct CheckerCache {
     nullable_param: BTreeMap<P<Node>, bool>,
     union_param_arms: BTreeMap<P<Node>, Option<Vec<P<Type>>>>,
     type_names: BTreeMap<P<Type>, Option<TypeName>>,
+    /// What the trees say about the type of a value.
+    value_types: BTreeMap<P<Type>, Local>,
     /// The code of each interface and type alias that functions name.
     type_codes: BTreeMap<P<Node>, Option<u64>>,
     handed_out: BTreeMap<P<Type>, (Vec<SymbolKey>, Vec<SymbolKey>)>,
@@ -129,7 +132,7 @@ pub(crate) fn file_facts(
         files,
         structural_owners,
         path: intern(&path),
-        facts: FileFacts { kind, directives, path, outside, ..FileFacts::default() },
+        facts: FileFacts { kind, directives, path, outside, ported: is_ported(file), ..FileFacts::default() },
         enclosing: None,
         anon_async: None,
         in_async: false,
@@ -227,7 +230,7 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
         || ((in_test_dir || has_test_marker) && (file_name.starts_with("e2e.") || file_name.starts_with("e2e-")));
     let test_file = !e2e && has_test_marker;
     let support = in_support_dir
-        || [".stories.", ".test-helpers.", ".test-utils.", ".mock.", ".mocks.", ".fixture.", ".fixtures."]
+        || [".stories.", ".test-helpers.", ".test-utils.", ".testkit.", ".mock.", ".mocks.", ".fixture.", ".fixtures."]
             .iter()
             .any(|marker| file_name.contains(marker));
     if e2e || (!test_file && support) {
@@ -239,8 +242,21 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
     }
 }
 
+/// The comments before the first statement.
+fn header(file: P<SourceFile>) -> &'static str {
+    file.get().text().get(..tsrs_scanner::skip_trivia(file.get().text(), 0) as usize).unwrap_or("")
+}
+
+/// Whether the header names the project that the code comes from, as in `Ported from https://...`. Such code stays
+/// close to the original.
+fn is_ported(file: P<SourceFile>) -> bool {
+    const MARKS: &[&str] = &["ported from", " port of ", "adapted from", "based on http", "forked from", "copied from"];
+    let header = header(file).to_ascii_lowercase();
+    header.contains("http") && MARKS.iter().any(|mark| header.contains(mark))
+}
+
 fn is_generated(file: P<SourceFile>) -> bool {
-    let header = file.text().get(..tsrs_scanner::skip_trivia(file.text(), 0) as usize).unwrap_or("");
+    let header = header(file);
     if header.contains("@generated") || header.contains("@ts-nocheck") {
         return true;
     }
@@ -465,6 +481,9 @@ impl Extractor<'_> {
                     self.promise_reject_call(node);
                     self.dot_catch_call(node);
                     self.null_check(node);
+                    if self.code {
+                        self.function_as_text(node);
+                    }
                 }
                 if matches!(self.facts.kind, FileKind::Test | FileKind::Support) {
                     self.test_or_support_call(node);

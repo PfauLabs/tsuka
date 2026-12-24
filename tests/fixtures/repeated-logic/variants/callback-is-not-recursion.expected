@@ -1,2 +1,2 @@
 - error[repeated-logic]: `printUser` writes out what `describeTag` in src/lib.ts does
-+ error[repeated-logic]: `countDown` and `apply` are the same code but for 1 place
++ error[repeated-logic]: `apply` and `countDown` are the same code but for 1 place

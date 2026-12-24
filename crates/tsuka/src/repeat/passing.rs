@@ -126,7 +126,7 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
         };
         return !param.literal && (param.ty.is_none() || param.kinds.split(" | ").any(|kind| kind == primitive));
     }
-    let Some(given) = host.local_at(argument) else {
+    let Some(given) = host.type_at(argument) else {
         return true;
     };
     let (Some(wanted), Some(own)) = (param.ty, given.ty) else {
@@ -147,7 +147,9 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
     let is_checked =
         is_read || (0..place.nodes.start).any(|at| host.end(at) <= place.nodes.start && host.settles(at, label));
     let kinds: BTreeSet<&str> = param.kinds.split(" | ").collect();
-    let mut left = given.kinds.split(" | ").filter(|kind| !is_checked || !matches!(*kind, "null" | "undefined"));
-    let fits = wanted == own || !param.literal && left.all(|kind| kind != "object" && kinds.contains(kind));
+    let fits = given.kinds.split(" | ").all(|kind| match kind {
+        "null" | "undefined" => is_checked || kinds.contains(kind),
+        _ => wanted == own || !param.literal && kind != "object" && kinds.contains(kind),
+    });
     fits && (!given.read_only || param.read_only)
 }

@@ -8,7 +8,8 @@ export function countDown(steps: number): number {
   const second = countDown(steps - 2);
   return first * 2 + second * 3 + 1;
 }
-
+--- src/apply.ts
++++
 export function apply(steps: number, step: (left: number) => number): number {
   if (steps <= 1) return steps;
   const first = step(steps - 1);

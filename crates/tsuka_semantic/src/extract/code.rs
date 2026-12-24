@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
 use tsrs_checker::Type;
-use tsrs_checker::types::{TypeFlags, TypeFormatFlags};
+use tsrs_checker::types::{SignatureKind, TypeFlags, TypeFormatFlags};
 use tsrs_core::{P, tspath};
 
 use super::{Extractor, intern, is_const_type_reference, key_name, literal, node_end, source_text, token_pos_in};
@@ -133,6 +133,31 @@ impl Extractor<'_> {
                 self.opaque(ty, 0)
             })
         })
+    }
+
+    /// `probe.toString()`, where `probe` may be any of several functions.
+    pub(super) fn function_as_text(&mut self, call: P<Node>) {
+        let Some(callee) = call.expression().filter(|callee| callee.kind() == Kind::PropertyAccessExpression) else {
+            return;
+        };
+        if callee.name().is_none_or(|name| name.text() != "toString") || !call.arguments().is_empty() {
+            return;
+        }
+        let Some(object) = callee.expression() else {
+            return;
+        };
+        let ty = self.checker.get_type_at_location(object);
+        let arms = if ty.flags().contains(TypeFlags::Union) { ty.types() } else { &[ty][..] };
+        for &arm in arms.iter().filter(|arm| arm.flags().contains(TypeFlags::Object)) {
+            let signatures = self.checker.get_signatures_of_type_exported(arm, SignatureKind::Call);
+            let function = signatures.first().and_then(|signature| signature.declaration());
+            let holder = function.and_then(|function| {
+                let around = super::ascend_parens(function).map(|(parent, _)| parent);
+                around.filter(|parent| parent.kind() == Kind::VariableDeclaration).or(Some(function))
+            });
+            let key = holder.and_then(|holder| self.decl_key(holder));
+            self.facts.sent_as_text.extend(key);
+        }
     }
 
     /// Records the tree of a function that code cannot call by a name: a route handler or another callback, the value
@@ -509,6 +534,15 @@ impl Extractor<'_> {
         let own = self.property(builder, node, name).unwrap_or_else(|| label(&(2u8, text)));
         let optional = u64::from(node.question_dot_token().is_some());
         let at = builder.open(CodeKind::Member, own & !1 | optional, label(&(optional, text)), node);
+        // The calls that `repeated-logic` suggests may pass it, unless it is what a call calls.
+        let is_callee =
+            node.parent().is_some_and(|above| above.kind() == Kind::CallExpression && above.expression() == Some(node));
+        if self.code && !is_callee && !builder.is_type {
+            let ty = self.checker.get_type_at_location(node);
+            let ty = self.checker.get_non_nullable_type(ty);
+            let member = self.value_type(ty);
+            builder.tree.members.push((u32::try_from(at).unwrap_or(u32::MAX), member));
+        }
         self.code_node(builder, object);
         builder.close(at);
     }
@@ -628,19 +662,30 @@ impl Extractor<'_> {
     }
 
     fn local(&mut self, name: P<Node>) -> Local {
-        let unknown =
-            Local { ty: None, kinds: "".into(), nullable: true, is_union: true, literal: false, read_only: false };
         if !self.code {
-            return unknown;
+            return unknown_type();
         }
         let ty = self.checker.get_type_at_location(name);
+        self.value_type(ty)
+    }
+
+    fn value_type(&mut self, ty: P<Type>) -> Local {
+        if let Some(known) = self.cache.value_types.get(&ty) {
+            return known.clone();
+        }
+        let value = self.new_value_type(ty);
+        self.cache.value_types.insert(ty, value.clone());
+        value
+    }
+
+    fn new_value_type(&mut self, ty: P<Type>) -> Local {
         let arms = if ty.flags().contains(TypeFlags::Union) { ty.types() } else { &[ty][..] };
         let mut kinds = BTreeSet::new();
         let (mut nullable, mut literal, mut objects) = (false, false, 0);
         for arm in arms {
             let flags = arm.flags();
             if flags.intersects(TypeFlags::Instantiable | TypeFlags::AnyOrUnknown) {
-                return unknown;
+                return unknown_type();
             }
             nullable |= flags.intersects(TypeFlags::Undefined | TypeFlags::Null);
             literal |= flags.intersects(TypeFlags::StringLiteral | TypeFlags::NumberLiteral);
@@ -657,7 +702,8 @@ impl Extractor<'_> {
             objects += usize::from(kind == "object");
             kinds.insert(kind);
         }
-        let name = self.type_name(ty).map(|name| name.qualified);
+        let present = self.checker.get_non_nullable_type(ty);
+        let name = self.type_name(present).map(|name| name.qualified);
         let writable = name.as_deref().map(|name| name.strip_prefix("readonly ").unwrap_or(name));
         Local {
             ty: writable.map(label),
@@ -668,6 +714,11 @@ impl Extractor<'_> {
             read_only: writable != name.as_deref(),
         }
     }
+}
+
+/// Says nothing definite, so anything may fit.
+fn unknown_type() -> Local {
+    Local { ty: None, kinds: "".into(), nullable: true, is_union: true, literal: false, read_only: false }
 }
 
 /// Parentheses, `x!` and `x satisfies T` leave no trace in the running program or in the type of a copy.

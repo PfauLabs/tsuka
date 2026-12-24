@@ -156,6 +156,10 @@ pub struct FileFacts {
     /// In a test file: a call of `it` or `test`, so the file holds test cases rather than only setup.
     pub test_cases: bool,
     pub directives: Vec<Directive>,
+    /// The header says which project the code was ported from.
+    pub ported: bool,
+    /// Functions that code turns into text with `toString()`, to run them in a browser or another process.
+    pub sent_as_text: Vec<SymbolKey>,
     /// Dead null-handling sites on parameters (`x?.y`, `x ?? fallback`, `x!`, `if (x == null) ...`, `x && y`, ...).
     pub null_cleanups: Vec<NullCleanup>,
     /// Parameters reassigned to a potentially nullish value inside their function body.

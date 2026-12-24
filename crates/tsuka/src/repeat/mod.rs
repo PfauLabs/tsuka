@@ -37,16 +37,18 @@ pub(crate) struct Codes<'a> {
 
 pub(crate) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Repeats<'t, 'a> {
     let calls = calls::find(codes);
-    let families = families::find(codes, &calls);
+    let mut families = families::find(codes, &calls);
     let blocks = blocks::find(codes, &families, &calls);
+    // Only now, or their statements would be reported instead.
+    families.retain(|family| family.is_worth_it(codes));
     Repeats { families, calls, blocks }
 }
 
 impl<'a> Codes<'a> {
-    /// The functions that people maintain, with one of each set of exact copies.
+    /// The functions that people maintain here, with one of each set of exact copies.
     pub(crate) fn new(index: &'a Index<'a>) -> Self {
         let mut all: Vec<Code<'a>> = Vec::new();
-        for file in index.production_files() {
+        for file in index.production_files().filter(|file| !file.ported && !is_migration(&file.path)) {
             let bodies = file.bodies.iter().filter(|body| !body.deprecated);
             all.extend(bodies.filter_map(|body| Some(Code::new(body, body.tree.as_ref()?, &file.source))));
         }
@@ -64,14 +66,14 @@ impl<'a> Codes<'a> {
             let file = &*code.body.at.file;
             let (start, stop) = (code.node(0).start, code.node(0).stop);
             let is_inside = |&(other, from, to): &(&str, u32, u32)| other == file && from <= start && stop <= to;
-            let is_copy = copies.contains(&code.body.key);
+            let is_out = copies.contains(&code.body.key) || index.is_sent_as_text(&code.body.key);
             if dropped.last().is_some_and(is_inside) {
                 return false;
             }
-            if is_copy {
+            if is_out {
                 dropped.push((file, start, stop));
             }
-            !is_copy
+            !is_out
         });
         for (id, code) in all.iter_mut().enumerate() {
             let file = &*code.body.at.file;
@@ -150,6 +152,11 @@ fn are_versions(a: &str, b: &str) -> bool {
         (stem.len() < name.len()).then(|| stem.strip_suffix(['v', 'V'])).flatten()
     };
     a != b && split(a).is_some_and(|stem| split(b) == Some(stem))
+}
+
+/// Migrations stay as they ran.
+fn is_migration(path: &str) -> bool {
+    path.split('/').any(|dir| dir == "migrations")
 }
 
 /// Whether a file holds the texts of one language, such as `locales/pt-BR.ts`.

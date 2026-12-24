@@ -21,6 +21,8 @@ export class First extends Plain {
     const text = super.greet(name);
     log("greet", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("-") : parts.join("+");
   }
 }
@@ -30,6 +32,8 @@ export class Second extends Loud {
     const text = super.greet(name);
     log("greet", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("_") : parts.join("+");
   }
 }
@@ -41,6 +45,8 @@ export class Third {
     const text = this.prefix + name;
     log("tell", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("-") : parts.join("+");
   }
 }
@@ -52,6 +58,8 @@ export class Fourth {
     const text = this.prefix + name;
     log("tell", text, name.length);
     const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
     return parts.length > 2 ? parts.join("_") : parts.join("+");
   }
 }

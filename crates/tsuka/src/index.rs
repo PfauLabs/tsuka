@@ -17,6 +17,7 @@ pub(crate) struct Index<'a> {
     tests: BTreeSet<&'a str>,
     calls: BTreeMap<&'a SymbolKey, Vec<&'a Call>>,
     refs: BTreeMap<&'a SymbolKey, Vec<&'a Ref>>,
+    sent_as_text: BTreeSet<&'a SymbolKey>,
     null_cleanups: BTreeMap<&'a SymbolKey, Vec<&'a NullCleanup>>,
     reassigned_nullish: BTreeSet<&'a SymbolKey>,
     import_bindings: BTreeMap<&'a SymbolKey, Vec<&'a ImportBinding>>,
@@ -54,6 +55,7 @@ impl<'a> Index<'a> {
             tests: BTreeSet::new(),
             calls: BTreeMap::new(),
             refs: BTreeMap::new(),
+            sent_as_text: BTreeSet::new(),
             null_cleanups: BTreeMap::new(),
             reassigned_nullish: BTreeSet::new(),
             import_bindings: BTreeMap::new(),
@@ -73,6 +75,7 @@ impl<'a> Index<'a> {
             index.interfaces.extend(file.interfaces.iter().map(|interface| (&interface.key, interface)));
             index.extended_interfaces.extend(&file.extended_interfaces);
             index.reassigned_nullish.extend(&file.reassigned_nullish);
+            index.sent_as_text.extend(&file.sent_as_text);
             if matches!(file.kind, FileKind::Test | FileKind::Support) {
                 index.tests.insert(&file.path);
             }
@@ -127,7 +130,7 @@ impl<'a> Index<'a> {
     pub(crate) fn exact_copies(&self) -> impl Iterator<Item = Vec<&'a BodyShape>> {
         let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
         for body in self.production_files().flat_map(|file| &file.bodies) {
-            if let Some(hash) = body.hash {
+            if let Some(hash) = body.hash.filter(|_| !self.is_sent_as_text(&body.key)) {
                 groups.entry(hash).or_default().push(body);
             }
         }
@@ -167,6 +170,11 @@ impl<'a> Index<'a> {
     /// The class whose `this` a function uses.
     pub(crate) fn class_of(&self, body: &BodyShape) -> Option<&'a Class> {
         self.owner_of(&body.key).or_else(|| self.classes.get(body.class.as_ref()?).copied())
+    }
+
+    /// Whether code sends the text of the function elsewhere, where nothing that it could call would be there.
+    pub(crate) fn is_sent_as_text(&self, function: &SymbolKey) -> bool {
+        self.sent_as_text.contains(function)
     }
 
     pub(crate) fn in_test(&self, at: &Location) -> bool {
