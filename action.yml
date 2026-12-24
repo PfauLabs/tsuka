@@ -1,4 +1,4 @@
-name: tsuka
+name: tsuka-lint
 description: Find cross-file bloat and AI slop in a TypeScript project, with annotations on the pull request
 author: Pfau Labs
 branding:
