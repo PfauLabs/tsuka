@@ -1,0 +1,70 @@
+Two files that are mostly the same code are one finding, not one for each function.
+
+--- src/cards/view.ts
++++
+import { log, type User } from "../lib.js";
+
+export function title(user: User): string {
+  const name = user.name.trim().toLowerCase();
+  if (name.length > 24) {
+    log("long title", user.id, name.length);
+    return `card ${name.slice(0, 24)}...`;
+  }
+  return `card ${name}`;
+}
+
+export function labels(user: User): string[] {
+  const all = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+  if (all.length > 5) {
+    log("many labels", user.id, all.length);
+    return [...all.slice(0, 5), `${all.length - 5} more`];
+  }
+  return all;
+}
+
+export function footer(user: User, seen: number): string {
+  const days = Math.floor(seen / 86400);
+  const since = days > 0 ? `${days} days ago` : "today";
+  return `${user.id}: ${since} (${user.tags.length} tags)`;
+}
+
+export function order(users: User[]): User[] {
+  const known = users.filter((user) => user.name.trim().length > 0);
+  known.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+  log("order", users.length, known.length);
+  return known;
+}
+--- src/rows/view.ts
++++
+import { log, type User } from "../lib.js";
+
+export function title(user: User): string {
+  const name = user.name.trim().toLowerCase();
+  if (name.length > 24) {
+    log("long title", user.id, name.length);
+    return `row ${name.slice(0, 24)}...`;
+  }
+  return `row ${name}`;
+}
+
+export function labels(user: User): string[] {
+  const all = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+  if (all.length > 5) {
+    log("many labels", user.id, all.length);
+    return [...all.slice(0, 5), `and ${all.length - 5} more`];
+  }
+  return all;
+}
+
+export function footer(user: User, seen: number): string {
+  const days = Math.floor(seen / 86400);
+  const since = days > 0 ? `${days} days ago` : "today";
+  return `${user.id}: ${since} (${user.tags.length} tags)`;
+}
+
+export function order(users: User[]): User[] {
+  const known = users.filter((user) => user.name.trim().length > 0);
+  known.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+  log("order", users.length, known.length);
+  return known;
+}

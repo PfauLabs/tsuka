@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::code::CodeKind;
 use tsuka_semantic::facts::{Class, Location, SymbolKey};
 
 use super::{Check, callable_key, callable_name, distinct_keys, snippet};
 use crate::index::Index;
-use crate::repeat::{self, Block, Code, Codes, Family, Need, Param, Place, Repeat};
+use crate::repeat::{self, Block, Code, Codes, Family, Need, Param, Place, Repeat, Twins};
 use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
@@ -31,7 +31,13 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let families = repeats.families.iter().filter_map(|family| wording.family(family));
     let calls = repeats.calls.iter().filter_map(|repeat| wording.call(repeat));
     let blocks = repeats.blocks.iter().filter_map(|block| wording.block(block));
-    let mut findings: Vec<Finding> = families.chain(calls).chain(blocks).collect();
+    let directory = |code: &Code<'_>| code.file().rsplit_once('/').map_or("", |(directory, _)| directory).to_owned();
+    let mut directories: BTreeMap<_, Vec<&Twins<'_, '_>>> = BTreeMap::new();
+    for twins in &repeats.files {
+        directories.entry((directory(twins.first), directory(twins.second))).or_default().push(twins);
+    }
+    let files = directories.values().filter_map(|pairs| wording.files(pairs));
+    let mut findings: Vec<Finding> = families.chain(calls).chain(blocks).chain(files).collect();
     distinct_keys(&mut findings);
     findings
 }
@@ -142,6 +148,8 @@ impl Wording<'_> {
         }
         evidence.extend(more(repeat.hosts.len()));
         let is_near = repeat.hosts.iter().all(|(place, _)| place.code.body.at.file == *file);
+        let others_named = repeat.hosts.iter().filter(|(place, _)| place.code.body.key.name != helper.body.key.name);
+        let is_general = others_named.map(|(place, _)| place.code.file()).collect::<BTreeSet<_>>().len() > 2;
         Some(Finding {
             rule: &RULE,
             key: format!("{}->{}", self.key(first.code), self.key(helper)),
@@ -157,6 +165,10 @@ impl Wording<'_> {
             evidence,
             fix: match (is_near, helper.body.exported) {
                 (true, _) => format!("call `{name}` instead"),
+                // `isValidPositivePid` says little to code that checks a version.
+                _ if is_general => {
+                    format!("move `{name}` to a shared module, by a name that fits every use, and call it")
+                }
                 (false, true) => format!("import `{name}` from `{file}` and call it instead"),
                 (false, false) => {
                     format!("export `{name}` from `{file}`, or move it to a shared module, and call it instead")
@@ -204,6 +216,33 @@ impl Wording<'_> {
                 self.home(block.places().map(|place| place.code))
             ),
             legit_if: "the places are alike by chance and each will change for reasons of its own".to_owned(),
+            autofix: Vec::new(),
+        })
+    }
+
+    /// Files of two directories that go in pairs, or of one.
+    fn files(&self, pairs: &[&Twins<'_, '_>]) -> Option<Finding> {
+        let (&pair, others) = pairs.split_first()?;
+        let (first, second) = (pair.first.file(), pair.second.file());
+        let both = format!("{first} and {second}");
+        let evidence = pairs.iter().take(MAX_PLACES).map(|twins| {
+            let (name, lines) = (self.name(twins.first), twins.lines);
+            let (at, other) = (&twins.first.body.at, &twins.second.body.at);
+            format!("{} of {lines} lines of code are in both files, such as `{name}` at {at} and {other}", twins.shared)
+        });
+        let evidence: Vec<String> = evidence.chain(more(pairs.len())).collect();
+        Some(Finding {
+            rule: &RULE,
+            key: format!("{first}~{second}"),
+            at: pair.first.body.at.clone(),
+            message: match others.len() {
+                0 => format!("{both} are mostly the same code"),
+                1 => format!("{both} are mostly the same code, and so is 1 more pair of files beside them"),
+                more => format!("{both} are mostly the same code, and so are {more} more pairs of files beside them"),
+            },
+            evidence,
+            fix: "keep what both have in one module, and in each file only what differs".to_owned(),
+            legit_if: "one is a copy that is kept apart on purpose, such as a fork for another protocol".to_owned(),
             autofix: Vec::new(),
         })
     }

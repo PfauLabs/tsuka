@@ -1,0 +1,25 @@
+So few statements in two places are not worth a function that takes what differs.
+
+--- src/checks.ts
++++
+import { log, type User } from "./lib.js";
+
+export function first(user: User): number {
+  log("first", user.id);
+  const names = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2).map((tag) => tag.toLowerCase());
+  log("short", names.join(", "), names.length * 2 + 1);
+  return names.length;
+}
+
+export function second(user: User, limit: number): string {
+  if (limit > user.id) {
+    log("second", user.id, limit, user.name.toUpperCase());
+  }
+  const names = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 7).map((tag) => tag.toLowerCase());
+  log("long", names.join(", "), names.length * 2 + 1);
+  return names[limit];
+}
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
++++
+  const label = user.name.toLowerCase();

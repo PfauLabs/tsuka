@@ -4,6 +4,7 @@
 mod blocks;
 mod calls;
 mod families;
+mod files;
 mod params;
 mod passing;
 mod place;
@@ -18,6 +19,7 @@ use crate::index::Index;
 pub(crate) use blocks::Block;
 pub(crate) use calls::Repeat;
 pub(crate) use families::Family;
+pub(crate) use files::Twins;
 pub(crate) use params::{Need, Param};
 pub(crate) use place::Place;
 pub(crate) use tree::Code;
@@ -27,6 +29,7 @@ pub(crate) struct Repeats<'t, 'a> {
     pub(crate) families: Vec<Family<'t, 'a>>,
     pub(crate) calls: Vec<Repeat<'t, 'a>>,
     pub(crate) blocks: Vec<Block<'t, 'a>>,
+    pub(crate) files: Vec<Twins<'t, 'a>>,
 }
 
 pub(crate) struct Codes<'a> {
@@ -41,7 +44,9 @@ pub(crate) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Repeats<'t, 'a> {
     let blocks = blocks::find(codes, &families, &calls);
     // Only now, or their statements would be reported instead.
     families.retain(|family| family.is_worth_it(codes));
-    Repeats { families, calls, blocks }
+    let mut repeats = Repeats { families, calls, blocks, files: Vec::new() };
+    repeats.files = files::take(codes, &mut repeats);
+    repeats
 }
 
 impl<'a> Codes<'a> {

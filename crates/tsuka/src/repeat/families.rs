@@ -21,12 +21,20 @@ pub(crate) struct Family<'t, 'a> {
 
 /// Two methods of different classes need one more class, or a function that takes what they read from `this`.
 const MIN_SHARED_BY_CLASSES: usize = 60;
+/// The smallest pairs side by side, such as `goBack` and `goForward`, are easier to read than what they would share.
+const MIN_SHARED_IN_FILE: usize = 33;
 
 impl<'t, 'a> Family<'t, 'a> {
     /// Whether the shared code is worth what it takes to keep it in one place.
     pub(super) fn is_worth_it(&self, codes: &Codes<'_>) -> bool {
         let classes: BTreeSet<_> = self.members().filter_map(|member| codes.class(member)).collect();
-        self.others.len() > 1 || classes.len() < 2 || self.shared >= MIN_SHARED_BY_CLASSES
+        let is_one_file = self.members().all(|member| member.file() == self.center.file());
+        let least = match self.others.len() {
+            1 if classes.len() > 1 => MIN_SHARED_BY_CLASSES,
+            1 if is_one_file => MIN_SHARED_IN_FILE,
+            _ => MIN_SHARED,
+        };
+        self.shared >= least
     }
 
     pub(crate) fn members(&self) -> impl Iterator<Item = &'t Code<'a>> + '_ {
