@@ -82,12 +82,12 @@ impl<'a> Codes<'a> {
 
     /// The class of a method, which code with `this` in it depends on.
     fn class(&self, code: &Code<'_>) -> Option<&SymbolKey> {
-        self.index.owner_of(&code.body.key).map(|class| &class.key)
+        self.index.class_of(code.body).map(|class| &class.key)
     }
 
     /// The class of the project that the class of a method extends.
     fn base(&self, code: &Code<'_>) -> Option<&SymbolKey> {
-        self.index.owner_of(&code.body.key)?.extends.as_ref()
+        self.index.class_of(code.body)?.extends.as_ref()
     }
 
     /// Whether one function could hold the code of two files.

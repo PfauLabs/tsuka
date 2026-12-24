@@ -212,7 +212,7 @@ impl Wording<'_> {
     /// all extend, since the fields and `super` of the members are not there in that one.
     fn class_of(&self, members: &[&Code<'_>]) -> Option<String> {
         let shared = |class: fn(&Class) -> Option<&SymbolKey>| {
-            let of = |code: &&Code<'_>| self.index.owner_of(&code.body.key).and_then(class);
+            let of = |code: &&Code<'_>| self.index.class_of(code.body).and_then(class);
             let first = members.first().and_then(of)?;
             members.iter().all(|code| of(code) == Some(first)).then_some(first)
         };

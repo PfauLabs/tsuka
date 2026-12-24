@@ -131,7 +131,7 @@ Hand-labeled post-fix precision (447 audited findings across the 41-project corp
 | `overwide-contract` | `slop` | 12 | 15 | **80%** | Ref noise −45% after unchecked-index & Drizzle guards |
 | `pass-through` | `slop` | 16 | 20 | **80%** | Local closures & callback `new` factories excluded |
 | `invariant-argument` | `experimental` | 11 | 14 | **79%** | Ambient DI defaults & `T \| undefined` excluded |
-| `repeated-logic` | `experimental` | 47 | 64 | **73%** | Random sample over 16 projects; 15 more were real copies not worth sharing |
+| `repeated-logic` | `experimental` | 43 | 64 | **67%** | Random sample over 16 projects; 19 more were real copies not worth sharing |
 | `stringly-matched-error` | `experimental` | 7 | 7 | **100%** | `v0.3.0` 31-package audit (`zod`, `Roo-Code`, `cline`) |
 | `fake-implementation` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`continue`, `cline`) |
 | `inert-config-field` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`immich`, `cline`) |

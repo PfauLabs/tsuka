@@ -164,6 +164,11 @@ impl<'a> Index<'a> {
         self.owners.get(member).copied()
     }
 
+    /// The class whose `this` a function uses.
+    pub(crate) fn class_of(&self, body: &BodyShape) -> Option<&'a Class> {
+        self.owner_of(&body.key).or_else(|| self.classes.get(body.class.as_ref()?).copied())
+    }
+
     pub(crate) fn in_test(&self, at: &Location) -> bool {
         self.tests.contains(at.file.as_ref())
     }

@@ -954,6 +954,8 @@ pub struct BodyShape {
     pub is_async: bool,
     /// A call gives an iterator.
     pub is_generator: bool,
+    /// The class around it, for a function that is no member itself, such as a callback in a field.
+    pub class: Option<SymbolKey>,
     /// It has several signatures, or other declarations are merged with it.
     pub overloaded: bool,
     pub tree: Option<CodeTree>,

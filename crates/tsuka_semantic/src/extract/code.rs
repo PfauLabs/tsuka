@@ -70,6 +70,7 @@ impl Extractor<'_> {
             deprecated: ast::is_deprecated_declaration(declaration),
             is_async: super::is_async_fn(function),
             is_generator: is_generator(function),
+            class: None,
             overloaded: !others.is_empty(),
             tree: self.code.then_some(builder.tree),
         });
@@ -160,6 +161,7 @@ impl Extractor<'_> {
         };
         let mut builder = Builder::new(function, Vec::new());
         self.function_code(&mut builder, function, 0);
+        let class = ast::get_containing_class(function).and_then(|class| self.decl_key(class));
         self.facts.bodies.push(BodyShape {
             key,
             at,
@@ -171,6 +173,7 @@ impl Extractor<'_> {
             deprecated: field.is_some_and(ast::is_deprecated_declaration),
             is_async: super::is_async_fn(function),
             is_generator: is_generator(function),
+            class,
             overloaded: false,
             tree: Some(builder.tree),
         });

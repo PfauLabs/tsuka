@@ -1,6 +1,6 @@
 # repeated-logic
 
-**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** 73% (47/64)
+**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** 67% (43/64)
 
 Finds code that was copied and then changed. A bug fixed in one copy stays in the others, and a reader has to compare them line by line to learn what differs. Exact copies of whole functions belong to [`semantic-clone`](semantic-clone.md).
 
@@ -24,7 +24,7 @@ warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 place
 
 Names of locals, quotes, parentheses and braces around a single statement do not matter. Everything else is compared by what it resolves to, so the same text that calls two different functions is different code. Methods, accessors, functions in class fields, and callbacks at the top of a file, such as route handlers, are compared too.
 
-The precision is from 64 random findings in 16 open-source projects, judged by reading the source. Of the rest, 15 were real copies that a good engineer would leave alone and 2 were wrong.
+The precision is from 64 random findings in 16 open-source projects, judged by reading the source. Of the rest, 19 were real copies that a good engineer would leave alone and 2 were wrong.
 
 ## When it stays silent
 

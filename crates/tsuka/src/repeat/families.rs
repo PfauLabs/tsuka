@@ -71,12 +71,13 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if other_result && params.iter().all(|param| param.need != Need::Type) {
         params.push(Param::new(Need::Type, "", ""));
     }
+    let same_class = codes.class(left).is_some_and(|class| codes.class(right) == Some(class));
     // Only a class between them and the one that they extend could call `super` for both.
     let same_base = codes.base(left).is_some_and(|base| codes.base(right) == Some(base));
-    if codes.class(left) != codes.class(right) && !same_base && left.calls_super() {
+    if !same_class && !same_base && left.calls_super() {
         return None;
     }
-    if codes.class(left) != codes.class(right) && !same_base {
+    if !same_class && !same_base {
         params.extend(own_members(left, &params));
     }
     if params.iter().any(|param| param.need == Need::Impossible) {
