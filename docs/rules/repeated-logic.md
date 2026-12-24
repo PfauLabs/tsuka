@@ -1,14 +1,15 @@
 # repeated-logic
 
-**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** 67% (43/64)
+**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** 80% (82/102)
 
 Finds code that was copied and then changed. A bug fixed in one copy stays in the others, and a reader has to compare them line by line to learn what differs. Exact copies of whole functions belong to [`semantic-clone`](semantic-clone.md).
 
-The rule reports three things:
+The rule reports four things:
 
 - Functions that are the same but for a few places. It lines up the two bodies and names each difference: a literal, a property, the function that is called, a type, a step that only one has. Three or more such functions are one finding.
 - Code that writes out what an existing function does. The finding shows the call that can replace it.
 - Statements, or an element of JSX, that several functions share.
+- Two files that have at least 80% of their lines of code in common. That is one finding instead of one for each function, and more such pairs in the same two directories join it.
 
 ```text
 warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 places
@@ -24,7 +25,7 @@ warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 place
 
 Names of locals, quotes, parentheses and braces around a single statement do not matter. Everything else is compared by what it resolves to, so the same text that calls two different functions is different code. Methods, accessors, functions in class fields, and callbacks at the top of a file, such as route handlers, are compared too.
 
-The precision is from 64 random findings in 16 open-source projects, judged by reading the source. Of the rest, 19 were real copies that a good engineer would leave alone and 2 were wrong.
+The precision is from 102 findings in 17 open-source projects, judged by reading the source: 64 random ones, and 38 of two kinds that the rule left out at that time. The other 20 were real copies that a good engineer would leave alone. None were wrong.
 
 ## When it stays silent
 
@@ -35,6 +36,7 @@ The precision is from 64 random findings in 16 open-source projects, judged by r
 - Texts of `t("...")` and other translation calls count as a whole, because the tools that collect them need literals.
 - Functions in packages that cannot import from each other and have no workspace package in common.
 - Different algorithms for the same result: the rule compares code.
+- Files whose header says where the code was ported from (`Ported from https://...`), migrations, and functions that code turns into text with `toString()` to run them somewhere else.
 - Test, support, generated, and vendored files. See [`tests/fixtures/repeated-logic/variants/`](../../tests/fixtures/repeated-logic/variants/).
 
 ## Suppressing

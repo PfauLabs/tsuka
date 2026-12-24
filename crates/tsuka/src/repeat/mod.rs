@@ -43,7 +43,7 @@ pub(crate) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Repeats<'t, 'a> {
     let mut families = families::find(codes, &calls);
     let blocks = blocks::find(codes, &families, &calls);
     // Only now, or their statements would be reported instead.
-    families.retain(|family| family.is_worth_it(codes));
+    families.retain(Family::is_worth_it);
     let mut repeats = Repeats { families, calls, blocks, files: Vec::new() };
     repeats.files = files::take(codes, &mut repeats);
     repeats

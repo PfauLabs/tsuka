@@ -29,8 +29,6 @@ impl<'t, 'a> Block<'t, 'a> {
 
 /// Too little code for a function of its own.
 const MIN_SHARED: usize = 40;
-/// When the two places differ, so that the function takes more than the locals.
-const MIN_SHARED_WITH_PARAMS: usize = 50;
 /// Enough when three places or more have it.
 const MIN_SHARED_BY_MANY: usize = 28;
 const MIN_LOGIC: usize = 7;
@@ -126,11 +124,7 @@ pub(super) fn find<'t, 'a>(
                 }
             }
         }
-        let least = match block.others.len() {
-            1 if block.params.is_empty() => MIN_SHARED,
-            1 => MIN_SHARED_WITH_PARAMS,
-            _ => MIN_SHARED_BY_MANY,
-        };
+        let least = if block.others.len() > 1 { MIN_SHARED_BY_MANY } else { MIN_SHARED };
         if !block.others.is_empty() && shared >= least {
             for place in block.places() {
                 taken.entry(place.code).or_default().push(place.clone());
