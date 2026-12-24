@@ -7,6 +7,8 @@ use tsuka_semantic::code::{CodeKind, ITSELF};
 use super::tree::Code;
 
 /// Longer lists of statements are data.
+/// Two functions that need more are too large to line up.
+const MOST_ESTIMATES: usize = 1_000_000;
 const LONGEST_LIST: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -338,7 +340,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
         if a.node(x).shape == b.node(y).shape {
             return a.size(x);
         }
-        if a.kind(x) != b.kind(y) {
+        let (small, large) = (a.size(x).min(b.size(y)), a.size(x).max(b.size(y)));
+        if a.kind(x) != b.kind(y) || small * 2 < large || self.estimates.len() > MOST_ESTIMATES {
             return 0;
         }
         if let Some(&known) = self.estimates.get(&(x, y)) {
@@ -351,7 +354,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         } else {
             kids_a.iter().zip(&kids_b).map(|(&i, &j)| self.estimate(i, j)).sum::<usize>()
         };
-        let shared = if shared * 2 >= a.size(x).max(b.size(y)) { shared } else { 0 };
+        let shared = if shared * 2 >= large { shared } else { 0 };
         self.estimates.insert((x, y), shared);
         shared
     }

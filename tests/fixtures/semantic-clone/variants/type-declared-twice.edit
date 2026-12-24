@@ -5,7 +5,7 @@ Two files that declare the same type of the same name mean one type by it.
 type Level = "low" | "high";
 
 export function levels(names: string[], limit: number): Level[] {
-  const found: Level[] = [];
+  const found = [] as Level[];
   for (const name of names) {
     if (name.trim().length > limit) found.push("high");
     else if (name.includes("-")) found.push("low");
@@ -17,7 +17,7 @@ export function levels(names: string[], limit: number): Level[] {
 type Level = "low" | "high";
 
 export function grades(texts: string[], most: number): Level[] {
-  const all: Level[] = [];
+  const all = [] as Level[];
   for (const text of texts) {
     if (text.trim().length > most) all.push("high");
     else if (text.includes("-")) all.push("low");

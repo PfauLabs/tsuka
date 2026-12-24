@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use tsuka_semantic::code::CodeKind;
 use tsuka_semantic::facts::{Class, Location, SymbolKey};
 
-use super::{Check, callable_key, callable_name, snippet};
+use super::{Check, callable_key, callable_name, distinct_keys, snippet};
 use crate::index::Index;
 use crate::repeat::{self, Block, Code, Codes, Family, Need, Param, Place, Repeat};
 use crate::{Finding, Profile, Rule};
@@ -32,15 +32,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let calls = repeats.calls.iter().filter_map(|repeat| wording.call(repeat));
     let blocks = repeats.blocks.iter().filter_map(|block| wording.block(block));
     let mut findings: Vec<Finding> = families.chain(calls).chain(blocks).collect();
-    // Two functions may share several blocks that start alike. A baseline with one must not hide the others.
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    for finding in &mut findings {
-        let count = seen.entry(finding.key.clone()).or_default();
-        *count += 1;
-        if *count > 1 {
-            finding.key = format!("{}#{count}", finding.key);
-        }
-    }
+    distinct_keys(&mut findings);
     findings
 }
 
@@ -66,13 +58,15 @@ impl Wording<'_> {
         const SHOWN: usize = 4;
         let codes: Vec<_> = codes.collect();
         let named = codes.iter().enumerate().map(|(at, code)| {
-            let (name, file, line) = (self.name(code), &code.body.at.file, code.body.at.line);
-            let is_known = codes.iter().take(at).any(|other| self.name(other) == name);
-            let is_near = codes.first().is_some_and(|first| first.body.at.file == *file);
-            match (is_known, is_near) {
-                (false, _) => format!("`{name}`"),
-                (true, true) => format!("`{name}` on line {line}"),
-                (true, false) => format!("`{name}` in {file}"),
+            let (name, file, line) = (self.name(code), code.file(), code.body.at.line);
+            let is_same = |other: &&&Code<'_>| self.name(other) == name;
+            let same: Vec<&str> = codes.iter().take(at).filter(is_same).map(|other| other.file()).collect();
+            let is_near = codes.first().is_some_and(|first| first.file() == file);
+            match same.contains(&file) {
+                _ if same.is_empty() => format!("`{name}`"),
+                _ if is_near => format!("`{name}` on line {line}"),
+                true => format!("`{name}` in {file}:{line}"),
+                false => format!("`{name}` in {file}"),
             }
         });
         let mut names: Vec<String> = named.take(SHOWN).collect();
@@ -120,7 +114,8 @@ impl Wording<'_> {
             },
             evidence,
             fix: format!(
-                "write the code once, as a function{} {}, and call it from each",
+                "write the code once, as a {}{} {}, and call it from each",
+                self.noun(family.members()),
                 takes(&family.params),
                 self.home(family.members())
             ),
@@ -204,7 +199,7 @@ impl Wording<'_> {
             evidence,
             fix: format!(
                 "extract {them} into a {}{} {}, and use it in each",
-                if block.is_jsx { "component" } else { "function" },
+                if block.is_jsx { "component" } else { self.noun(block.places().map(|place| place.code)) },
                 takes(&block.params),
                 self.home(block.places().map(|place| place.code))
             ),
@@ -213,20 +208,31 @@ impl Wording<'_> {
         })
     }
 
-    /// Where a function for code of all of these can live.
-    fn home<'c>(&self, members: impl Iterator<Item = &'c Code<'c>>) -> String {
-        let members: Vec<_> = members.collect();
-        // What uses `this` stays in the class, or goes to the one that all the classes extend.
-        let shared_class = |class: fn(&Class) -> Option<&SymbolKey>| {
+    /// The class that keeps what uses `this`: that of all the members, or one between them and the class that they
+    /// all extend, since the fields and `super` of the members are not there in that one.
+    fn class_of(&self, members: &[&Code<'_>]) -> Option<String> {
+        let shared = |class: fn(&Class) -> Option<&SymbolKey>| {
             let of = |code: &&Code<'_>| self.index.owner_of(&code.body.key).and_then(class);
             let first = members.first().and_then(of)?;
             members.iter().all(|code| of(code) == Some(first)).then_some(first)
         };
-        if members.iter().any(|code| code.has(0..code.len(), CodeKind::This))
-            && let Some(class) =
-                shared_class(|class| Some(&class.key)).or_else(|| shared_class(|class| class.extends.as_ref()))
-        {
-            return format!("as a method of `{}`", class.name);
+        if !members.iter().any(|code| code.has(0..code.len(), CodeKind::This)) {
+            return None;
+        }
+        let own = shared(|class| Some(&class.key)).map(|class| format!("in class `{}`", class.name));
+        let base = || shared(|class| class.extends.as_ref());
+        own.or_else(|| Some(format!("in a class between them and `{}`", base()?.name)))
+    }
+
+    fn noun<'c>(&self, members: impl Iterator<Item = &'c Code<'c>>) -> &'static str {
+        if self.class_of(&members.collect::<Vec<_>>()).is_some() { "method" } else { "function" }
+    }
+
+    /// Where a function for code of all of these can live.
+    fn home<'c>(&self, members: impl Iterator<Item = &'c Code<'c>>) -> String {
+        let members: Vec<_> = members.collect();
+        if let Some(class) = self.class_of(&members) {
+            return class;
         }
         let files: BTreeSet<&str> = members.iter().map(|code| &*code.body.at.file).collect();
         // In the package that all the others depend on, if one of them is.
@@ -280,6 +286,8 @@ fn takes(params: &[Param]) -> String {
         .map(|param| {
             let text = snippet(if param.a.is_empty() { &param.b } else { &param.a }, MAX_TEXT);
             match param.need {
+                // `t("Save")` stays with its text.
+                Need::Key if text.ends_with(')') => format!("a value for `{text}`"),
                 Need::Value => format!("a value for `{text}`"),
                 Need::Key => format!("a name or function for `{text}`"),
                 Need::Type if text.is_empty() => "a type that fits all of them".to_owned(),

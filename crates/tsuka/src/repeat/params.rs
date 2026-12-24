@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use tsuka_semantic::code::CodeKind;
+use tsuka_semantic::code::{CodeKind, Local};
 
 use super::tree::Code;
 use super::unify::{Hole, Unifier, What};
@@ -73,17 +73,12 @@ pub(crate) fn own_members(code: &Code<'_>, params: &[Param]) -> Vec<Param> {
     let mut needs_object = false;
     for at in code.subtree(0).filter(|&at| code.kind(at) == CodeKind::This && !differs(at)) {
         let member = code.parent(at);
-        let above = code.parent(member);
-        needs_object |=
-            code.kind(member) != CodeKind::Member || code.kind(above) == CodeKind::Assign && above + 1 == member;
+        needs_object |= code.kind(member) != CodeKind::Member || code.is_assigned(member);
         members.insert(if code.kind(member) == CodeKind::Member { code.text(member) } else { "this" }.to_owned());
     }
-    let calls_super = code.subtree(0).any(|at| code.kind(at) == CodeKind::This && code.text(at) == "super");
     let own = |need, text: String| Param::new(need, text.clone(), text);
-    if calls_super {
-        vec![own(Need::Impossible, "super".to_owned())]
-    } else if needs_object || members.len() > MAX_MEMBERS {
-        vec![own(Need::Base, members.into_iter().collect::<Vec<_>>().join("`, `"))]
+    if needs_object || members.len() > MAX_MEMBERS {
+        vec![own(Need::Base, members.into_iter().collect::<Vec<_>>().join(", "))]
     } else {
         // A method that is passed on its own loses its object.
         let is_called = |text: &String| code.subtree(0).any(|at| code.is_callee(at) && code.text(at) == text);
@@ -165,8 +160,16 @@ fn need(a: &Code<'_>, b: &Code<'_>, hole: &Hole, ranges: &(Range<usize>, Range<u
         What::Value => {
             // The code after a test may rely on what it says about a type.
             let narrows = |code: &Code<'_>, at, _: &Range<usize>| {
-                let nullable = |node: usize| code.local_at(node).is_some_and(|local| local.nullable);
-                let is_narrowing = code.is_test(at) && code.subtree(at).any(nullable);
+                let is_union = |node: usize| code.local_at(node).is_some_and(|local| local.is_union);
+                // `event.kind === "click"` tells which event it is.
+                let has_kind = |node: usize| {
+                    let is_object = |local: &Local| !local.nullable && local.kinds.contains("object");
+                    code.kind(node) == CodeKind::Member
+                        && is_union(node + 1)
+                        && code.local_at(node + 1).is_some_and(is_object)
+                };
+                let is_narrowing = code.is_test(at) && code.subtree(at).any(is_union)
+                    || code.test_around(at).is_some_and(|test| code.subtree(test).any(has_kind));
                 if is_narrowing { Need::Impossible } else { Need::Value }
             };
             of(value).max(of(narrows))
@@ -178,7 +181,8 @@ fn need(a: &Code<'_>, b: &Code<'_>, hole: &Hole, ranges: &(Range<usize>, Range<u
             of(value).max(of(method))
         }
         What::Member => match of(value) {
-            Need::Value => Need::Value,
+            // `user.first = name` needs to know which property to set.
+            Need::Value if !sides.clone().any(|(code, at, _)| code.is_assigned(at)) => Need::Value,
             _ => Need::Key,
         },
         What::Operator => Need::Function,

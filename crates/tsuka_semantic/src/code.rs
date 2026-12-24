@@ -74,9 +74,11 @@ pub struct CodeNode {
 pub struct Local {
     /// Equal for locals of the same type, or `None` for one that says nothing definite, such as `any`.
     pub ty: Option<u64>,
-    /// The primitive types that it admits, such as `number | string`.
-    pub primitives: Arc<str>,
+    /// The kinds of values that it admits, such as `number | undefined | object`. Empty when unknown.
+    pub kinds: Arc<str>,
     pub nullable: bool,
+    /// Checks can tell its values apart by type, not only by value like those of `"on" | "off"`.
+    pub is_union: bool,
     /// It admits single texts or numbers only, such as `"on" | "off"`.
     pub literal: bool,
     pub read_only: bool,

@@ -1,1 +1,1 @@
-+ error[semantic-clone]: `loadAny` repeats the logic of `loadPrices` in src/loaders.ts
++ error[repeated-logic]: `loadPrices` and `loadAny` are the same code but for 1 place

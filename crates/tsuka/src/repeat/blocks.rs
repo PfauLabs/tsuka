@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tsuka_semantic::code::{AWAIT_USING, CodeKind, USING};
+use tsuka_semantic::code::CodeKind;
 
 use super::params::{Need, Param, cost, joined, params};
 use super::tree::Code;
 use super::unify::Unifier;
-use super::{Codes, Family, Place, Repeat, near_pairs};
+use super::{Codes, Family, Place, Repeat, are_versions, near_pairs};
 
 /// The same statements, or the same element of JSX, in several places.
 pub(crate) struct Block<'t, 'a> {
@@ -228,12 +228,12 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
 /// How much two runs share and what differs, if a function could hold either.
 fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<(usize, Vec<Param>)> {
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
-    // Two functions that are mostly this are compared as a whole, with their names and signatures.
-    let is_whole = |place: &Place<'_, '_>| {
-        let block = place.code.block();
-        place.code.parent(place.nodes.start) == block && place.nodes.len() * 4 >= place.code.size(block) * 3
-    };
-    if is_whole(&place_a) && is_whole(&place_b) {
+    // Whole functions are compared as such, with their signatures. Guards that prove different types have the same
+    // checks, and versions the same steps, on purpose.
+    let part = |place: &Place<'_, '_>| (place.nodes.len() + 1) * 4 / place.code.size(place.code.block()).max(1);
+    let are_guards = a.code.is_guard() && b.code.is_guard();
+    let both = part(&place_a).min(part(&place_b));
+    if both >= 4 || both == 3 && are_guards || are_versions(&a.code.body.key.name, &b.code.body.key.name) {
         return None;
     }
     let uses_this = a.code.has(place_a.nodes.clone(), CodeKind::This);
@@ -268,14 +268,6 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
     let nodes = || place.nodes.clone();
     let block = code.parent(place.nodes.start);
     let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
-    // It would be disposed of before the code after it runs.
-    let is_short_lived = nodes().any(|at| {
-        let is_disposed = code.kind(at) == CodeKind::Let && matches!(code.node(at).label, USING | AWAIT_USING);
-        is_disposed && code.parent(at) == block && place.nodes.end < code.end(block)
-    });
-    if is_short_lived {
-        return None;
-    }
     // It would return from the shared function only, not from this one.
     if !is_last && code.returns(nodes(), block) || code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {
         return None;
@@ -302,6 +294,7 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
         let changes = written.contains(&local) && !place.binds(local);
         code.kind(node) == CodeKind::Local && changes && code.is_deferred(node, block)
     };
-    let writes_outside = code.written(nodes()).iter().any(|&local| !place.binds(local));
+    let writes_outside = code.written(nodes()).iter().any(|&local| !place.binds(local))
+        || nodes().any(|at| code.kind(at) == CodeKind::Captured && code.is_target(at));
     if writes_outside || nodes().any(is_stale) { None } else { place.outputs() }
 }

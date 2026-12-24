@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use tsuka_semantic::code::{CodeKind, Local};
+use tsuka_semantic::code::{CodeKind, ITSELF, Local};
 
 use super::Place;
 use super::tree::Code;
@@ -12,8 +12,9 @@ use super::unify::same_code;
 struct Uses<'t, 'a> {
     helper: &'t Code<'a>,
     first: usize,
-    last: usize,
     is_only: bool,
+    /// Something runs before the last use, in the helper or for another argument.
+    follows_effects: bool,
 }
 
 /// The arguments, each with the parameter that takes it. All are read before the helper runs.
@@ -21,6 +22,7 @@ pub(super) fn can_pass(helper: &Code<'_>, arguments: &[(u64, usize)], place: &Pl
     let block = helper.block();
     let host = place.code;
     let assigned = helper.written(helper.subtree(block));
+    let has_call = |argument: usize| host.subtree(argument).any(|at| host.kind(at) == CodeKind::Call);
     let mut calls = Vec::new();
     for &(param, argument) in arguments {
         let mut uses =
@@ -29,12 +31,15 @@ pub(super) fn can_pass(helper: &Code<'_>, arguments: &[(u64, usize)], place: &Pl
             return false;
         };
         let last = uses.next_back();
-        let uses = Uses { helper, first, last: last.unwrap_or(first), is_only: last.is_none() };
+        let last = last.unwrap_or(first);
+        let other_calls = arguments.iter().any(|&(other, argument)| other != param && has_call(argument));
+        let follows_effects = helper.acts_before(last) || other_calls;
+        let uses = Uses { helper, first, is_only: first == last, follows_effects };
         if assigned.contains(&param) || !uses.can_move(place, argument) || !takes(helper.local(param), place, argument)
         {
             return false;
         }
-        if host.subtree(argument).any(|at| host.kind(at) == CodeKind::Call) {
+        if has_call(argument) {
             calls.push(first);
         }
     }
@@ -66,17 +71,21 @@ impl Uses<'_, '_> {
                 (is_own || !place.binds(local)) && !written.contains(&local)
             }
             // `user && user.name` does not read the name of a user that is not there.
+            CodeKind::Operator if host.text(at).ends_with(']') => !host.may_be_missing(at + 1) || self.is_reached(),
             CodeKind::Member => {
                 let property = host.property(at);
                 (!host.may_be_missing(at + 1) || self.is_reached())
                     && !changed.contains(property)
-                    && !(self.helper.acts_before(self.last)
-                        && (matches!(property, "length" | "size") || is_handed_over(place, at)))
+                    && !(self.follows_effects && (matches!(property, "length" | "size") || is_handed_over(place, at)))
             }
-            CodeKind::State | CodeKind::Captured => !self.helper.acts_before(self.last),
+            CodeKind::State | CodeKind::Captured => !self.follows_effects,
             CodeKind::Call => self.is_only && self.is_reached() && !self.helper.acts_before(self.first),
             // `{}` twice is two objects.
-            CodeKind::Build => self.is_only || host.text(at).starts_with('`'),
+            CodeKind::Build => host.text(at).starts_with('`') || self.is_only && !self.helper.runs_again(self.first),
+            // `count(n, countDown)` in `countDown` is no simpler than the recursion.
+            CodeKind::Outer => host.node(at).label != ITSELF,
+            CodeKind::This => host.text(at) != "super",
+            CodeKind::Other => !host.text(at).starts_with("..."),
             CodeKind::Await | CodeKind::Yield | CodeKind::Assign | CodeKind::Jump => false,
             _ => true,
         })
@@ -115,7 +124,7 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
             _ if matches!(text, "true" | "false") => "boolean",
             _ => return !param.literal,
         };
-        return !param.literal && (param.ty.is_none() || param.primitives.split(" | ").any(|arm| arm == primitive));
+        return !param.literal && (param.ty.is_none() || param.kinds.split(" | ").any(|kind| kind == primitive));
     }
     let Some(given) = host.local_at(argument) else {
         return true;
@@ -123,19 +132,22 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
     let (Some(wanted), Some(own)) = (param.ty, given.ty) else {
         return true;
     };
-    // The code reads a property without asking whether there is a value, so a check before it has settled that.
+    // A check before the code, or a property that it reads without asking, says that there is a value.
     let label = host.node(argument).label;
-    let is_checked = place.nodes.clone().any(|at| {
+    let top = host.parent(place.nodes.start);
+    let is_read = place.nodes.clone().any(|at| {
         let object = at + 1;
         host.kind(at) == CodeKind::Member
             && host.node(at).label & 1 == 0
             && host.kind(object) == CodeKind::Local
             && host.node(object).label == label
+            && !host.is_conditional(at, top)
+            && !host.leaves(place.nodes.start..at)
     });
-    if given.nullable && !param.nullable && !is_checked || given.read_only && !param.read_only {
-        return false;
-    }
-    let arms: BTreeSet<&str> = param.primitives.split(" | ").collect();
-    wanted == own
-        || !param.literal && !given.primitives.is_empty() && given.primitives.split(" | ").all(|arm| arms.contains(arm))
+    let is_checked =
+        is_read || (0..place.nodes.start).any(|at| host.end(at) <= place.nodes.start && host.settles(at, label));
+    let kinds: BTreeSet<&str> = param.kinds.split(" | ").collect();
+    let mut left = given.kinds.split(" | ").filter(|kind| !is_checked || !matches!(*kind, "null" | "undefined"));
+    let fits = wanted == own || !param.literal && left.all(|kind| kind != "object" && kinds.contains(kind));
+    fits && (!given.read_only || param.read_only)
 }

@@ -1,0 +1,2 @@
+- error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/billing/price.ts
++ error[semantic-clone]: `formatPrice` repeats the logic of `showTotal` in src/cart/total.ts

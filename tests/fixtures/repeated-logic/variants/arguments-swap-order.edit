@@ -14,7 +14,7 @@ export declare function invite(): string;
 export declare function remind(): string;
 
 export function describeTag(second: string, first: string): string {
-  return `sent: ${first} / ${second} (${"-".repeat(8).padEnd(12, "=")})`;
+  return `sent: ${first} / ${second} (${"-".repeat(8).padEnd(12, "=").concat("*".repeat(3))})`;
 }
 --- src/labels.ts
 import { log, type User }
@@ -28,4 +28,4 @@ import { invite, log, remind, type User }
   }
   return label;
 +++
-  return `sent: ${invite()} / ${remind()} (${"-".repeat(8).padEnd(12, "=")})`;
+  return `sent: ${invite()} / ${remind()} (${"-".repeat(8).padEnd(12, "=").concat("*".repeat(3))})`;

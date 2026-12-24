@@ -1,6 +1,6 @@
 use tsuka_semantic::facts::{BodyShape, Callee};
 
-use super::{Check, callable_key, callable_name, list};
+use super::{Check, callable_key, callable_name, distinct_keys, list};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
 
@@ -16,10 +16,7 @@ pub(super) const RULE: Rule = Rule {
 /// Clones in tests and generated code are left alone: that code is not checked.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for mut copies in index.exact_copies() {
-        // Keep the copy that others can reach: the public or exported one, else the first.
-        copies
-            .sort_by_key(|&body| (body.nested, !index.is_public(&body.key), !body.exported, body.deprecated, &body.at));
+    for copies in index.exact_copies() {
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };
@@ -47,6 +44,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             });
         }
     }
+    distinct_keys(&mut findings);
     findings
 }
 

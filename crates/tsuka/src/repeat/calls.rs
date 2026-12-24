@@ -8,7 +8,7 @@ use tsuka_semantic::facts::Callee;
 use super::passing::can_pass;
 use super::tree::Code;
 use super::unify::Unifier;
-use super::{Codes, Place, are_variants};
+use super::{Codes, Place, are_variants, are_versions};
 
 /// The body of `helper` is written out in other functions.
 pub(crate) struct Repeat<'t, 'a> {
@@ -95,7 +95,10 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Repeat<'t, 'a>> {
     // Functions that are the same are each written out in the others: all but one of them should call that one.
     let mut chosen: BTreeMap<&Code<'_>, &Code<'_>> = BTreeMap::new();
     let better = |a: &'t Code<'a>, b: &'t Code<'a>| if (!a.body.exported, a) <= (!b.body.exported, b) { a } else { b };
-    for found in matched.iter().filter(|found| found.is_whole) {
+    let whole: BTreeSet<(&Code<'_>, &Code<'_>)> =
+        matched.iter().filter(|found| found.is_whole).map(|found| (found.helper, found.place.code)).collect();
+    // `formatDefault()` can be `format(60)`, but not the other way round.
+    for found in matched.iter().filter(|found| whole.contains(&(found.place.code, found.helper))) {
         let best = better(found.helper, found.place.code);
         for code in [found.helper, found.place.code] {
             let known = chosen.entry(code).or_insert(best);
@@ -189,7 +192,12 @@ fn may_call(codes: &Codes<'_>, host: &Code<'_>, helper: &Code<'_>) -> bool {
     let is_too_early = from == to && host.body.callee == Callee::Unnamed && host.node(0).start < helper.node(0).start;
     let name = &*helper.body.key.name;
     let is_shadowed = (0..host.len()).any(|at| host.kind(at) == CodeKind::Binding && host.text(at) == name);
-    host != helper && !is_too_early && !is_shadowed && codes.index.reaches(from, to) && !are_variants(from, to)
+    host != helper
+        && !are_versions(&host.body.key.name, name)
+        && !is_too_early
+        && !is_shadowed
+        && codes.index.reaches(from, to)
+        && !are_variants(from, to)
 }
 
 /// The helper's body around the node `at` of the host, which has the shape of the node `anchor` of the helper.
@@ -227,16 +235,21 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
         }
         place
     } else {
+        // The value of `list[0].run` is not what `list[0].run = go` sets or `list[0].run()` calls.
+        if b.is_assigned(at) || b.is_callee(at) && b.kind(at) == CodeKind::Member {
+            return None;
+        }
         unifier.unify(item, at);
         Place { code: b, nodes: b.subtree(at), last: at }
     };
     let arguments = unifier.into_arguments()?;
     // A type parameter that only the parameters use is inferred.
     let types: Vec<usize> = helper.types.iter().filter_map(|param| arguments.get(param).copied()).collect();
+    let types = if types.len() == helper.types.len() { types } else { Vec::new() };
     let arguments: Vec<(u64, usize)> =
         helper.params.iter().map(|param| Some((*param, *arguments.get(param)?))).collect::<Option<_>>()?;
     // A whole function that only does this and is as small as the helper: the copy of a pair is reported once.
-    let is_whole = place.nodes.len() + 2 >= b.size(b.block());
+    let is_whole = place.is_whole();
     if is_whole && (a.body.contract != b.body.contract || a.body.hash.is_some() && a.body.hash == b.body.hash) {
         return None;
     }
@@ -245,9 +258,13 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
     let waits = a.subtree(block).any(|at| a.kind(at) == CodeKind::Await && !a.is_deferred(at, block))
         || matches!(b.kind(b.parent(place.nodes.start)), CodeKind::Await | CodeKind::Return)
         || b.kind(place.last) == CodeKind::Return;
-    let gives_promise = a.body.is_async && !(b.body.is_async && waits);
+    let gives_promise = a.body.is_async && !(b.is_async_at(place.nodes.start) && waits);
     // The host goes on using a local that would now be the helper's own.
-    let kept = result(b, place.last).map(|value| value - 1).filter(|&name| b.kind(name) == CodeKind::Binding);
+    let gives = helper.body.last().is_some_and(|&last| a.kind(last) == CodeKind::Return);
+    let kept = result(b, place.last)
+        .filter(|_| gives)
+        .map(|value| value - 1)
+        .filter(|&name| b.kind(name) == CodeKind::Binding);
     let is_lost = place.outputs()?.iter().any(|&local| kept.is_none_or(|name| b.node(name).label != local));
     let fits = can_pass(a, &arguments, &place);
     (fits && !gives_promise && !is_lost).then(|| Match {

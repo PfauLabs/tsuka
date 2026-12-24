@@ -124,14 +124,20 @@ impl<'a> Index<'a> {
     }
 
     /// Groups of two or more functions with the same code.
-    pub(crate) fn exact_copies(&self) -> impl Iterator<Item = Vec<&'a BodyShape>> + use<'a> {
+    pub(crate) fn exact_copies(&self) -> impl Iterator<Item = Vec<&'a BodyShape>> {
         let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
         for body in self.production_files().flat_map(|file| &file.bodies) {
             if let Some(hash) = body.hash {
                 groups.entry(hash).or_default().push(body);
             }
         }
-        groups.into_values().flat_map(by_contract).filter(|copies| copies.len() > 1)
+        let groups = groups.into_values().flat_map(by_contract).filter(|copies| copies.len() > 1);
+        groups.map(|mut copies| {
+            copies.sort_by_key(|&body| {
+                (body.nested, !self.is_public(&body.key), !body.exported, body.deprecated, &body.at)
+            });
+            copies
+        })
     }
 
     pub(crate) fn calls_of(&self, key: &SymbolKey) -> &[&'a Call] {
@@ -277,20 +283,20 @@ impl<'a> Index<'a> {
 /// Splits copies that promise different things: a caller of one cannot call the other. A copy that promises nothing
 /// beyond its code goes with the first.
 fn by_contract(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
-    let mut declared: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
-    let mut inferred = Vec::new();
-    for copy in copies {
-        match copy.contract {
-            Some(contract) => declared.entry(contract).or_default().push(copy),
-            None => inferred.push(copy),
+    let mut groups: Vec<(Option<u64>, Vec<&BodyShape>)> = Vec::new();
+    // Those that promise something first, so that the others can go with them.
+    let (declared, inferred): (Vec<_>, Vec<_>) = copies.into_iter().partition(|copy| copy.contract.is_some());
+    for copy in declared {
+        match groups.iter_mut().find(|(contract, _)| *contract == copy.contract) {
+            Some((_, group)) => group.push(copy),
+            None => groups.push((copy.contract, vec![copy])),
         }
     }
-    let mut groups: Vec<_> = declared.into_values().collect();
     match groups.first_mut() {
-        Some(first) => first.extend(inferred),
-        None => groups.push(inferred),
+        Some((_, first)) => first.extend(inferred),
+        None => groups.push((None, inferred)),
     }
-    groups
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 fn refs_by_target(facts: &ProgramFacts) -> BTreeMap<&SymbolKey, Vec<&Ref>> {

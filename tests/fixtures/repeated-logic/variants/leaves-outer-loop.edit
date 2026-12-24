@@ -21,6 +21,7 @@ export function countReport(users: User[]): number {
     log("next", user.id, user.name.trim(), rows.length);
     if (user.tags.length > 3) {
       log("many tags", user.tags.join(", "), user.tags.length);
+      log("last", user.name.toUpperCase().slice(0, 12), user.id * 2 + 1);
       break;
     }
   }
@@ -41,6 +42,7 @@ export function countReport(users: User[]): number {
     log("next", user.id, user.name.trim(), lines.length);
     if (user.tags.length > 3) {
       log("many tags", user.tags.join(", "), user.tags.length);
+      log("last", user.name.toUpperCase().slice(0, 12), user.id * 2 + 1);
       break;
     }
   } while (lines.length < 20);

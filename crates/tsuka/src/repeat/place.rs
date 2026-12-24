@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use tsuka_semantic::code::CodeKind;
+use tsuka_semantic::code::{AWAIT_USING, CodeKind, USING};
 
 use super::tree::Code;
 
@@ -18,6 +18,11 @@ pub(crate) struct Place<'t, 'a> {
 impl Place<'_, '_> {
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         self.code == other.code && self.nodes.start < other.nodes.end && other.nodes.start < self.nodes.end
+    }
+
+    /// Whether the function has nothing else.
+    pub(super) fn is_whole(&self) -> bool {
+        self.nodes.len() + 2 >= self.code.size(self.code.block())
     }
 
     /// Whether it declares the local.
@@ -42,16 +47,16 @@ impl Place<'_, '_> {
             self.nodes.clone().filter(|&at| code.kind(at) == CodeKind::Assign && code.is_deferred(at, block));
         let changes_later =
             deferred.flat_map(|at| code.written(code.subtree(at))).any(|local| outputs.contains(&local));
-        // `if (user === undefined) return;` tells the code after it that there is a user.
-        let settles = |at: usize| {
-            code.kind(at) == CodeKind::Statement
-                && code.leaves(code.subtree(at))
-                && code.subtree(at).any(|node| {
-                    let local = code.node(node).label;
-                    let is_open = code.local_at(node).is_some_and(|local| local.nullable) && !bound.contains(&local);
-                    is_open && code.is_test_part(node, at) && after.contains(&local)
-                })
-        };
-        (!is_early && !changes_later && !self.nodes.clone().any(settles)).then_some(outputs)
+        let open = after.iter().filter(|&&local| code.local(local).is_some_and(|local| local.is_union));
+        let open: Vec<u64> = open.copied().filter(|local| !bound.contains(local)).collect();
+        let settles = |at: usize| open.iter().any(|&local| code.settles(at, local));
+        // It would be disposed of before the code after it runs.
+        let is_short_lived = self.nodes.end < code.end(block)
+            && self.nodes.clone().any(|at| {
+                let is_disposed = matches!(code.node(at).label, USING | AWAIT_USING);
+                code.kind(at) == CodeKind::Let && is_disposed && code.parent(at) == block
+            });
+        let is_lost = is_early || changes_later || is_short_lived || self.nodes.clone().any(settles);
+        (!is_lost).then_some(outputs)
     }
 }

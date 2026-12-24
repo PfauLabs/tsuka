@@ -51,8 +51,8 @@ impl<'a> Codes<'a> {
             all.extend(bodies.filter_map(|body| Some(Code::new(body, body.tree.as_ref()?, &file.source))));
         }
         all.retain(Code::is_shallow);
-        {}
         all.sort_by(|a, b| a.body.key.cmp(&b.body.key));
+        let starts: BTreeSet<(&str, u32)> = all.iter().map(|code| (code.file(), code.node(0).start)).collect();
         // `semantic-clone` reports the copies.
         let copies: BTreeSet<&SymbolKey> = index
             .exact_copies()
@@ -73,7 +73,6 @@ impl<'a> Codes<'a> {
             }
             !is_copy
         });
-        let starts: BTreeSet<(&str, u32)> = all.iter().map(|code| (&*code.body.at.file, code.node(0).start)).collect();
         for (id, code) in all.iter_mut().enumerate() {
             let file = &*code.body.at.file;
             code.enlist(id, |start| starts.contains(&(file, start)));
@@ -131,16 +130,17 @@ fn are_variants(a: &str, b: &str) -> bool {
     parts(a).zip(parts(b)).any(|(x, y)| are_versions(x, y))
 }
 
-/// Every two items of a list, in its order. In a long one each goes with the next and with the first, which is enough
-/// to find a group of functions that are all alike.
+/// Every two items of a list, in its order. In a long one each goes with the next and with the first few, which is
+/// enough to find a group of functions that are all alike.
 fn near_pairs<T>(list: &[T]) -> impl Iterator<Item = (&T, &T)> {
     const COMMON: usize = 24;
     let is_long = list.len() > COMMON;
     let reach = if is_long { 1 } else { COMMON };
     let near = list.iter().enumerate();
     let near = near.flat_map(move |(at, a)| list.iter().skip(at + 1).take(reach).map(move |b| (a, b)));
-    let with_first = list.iter().skip(2).filter(move |_| is_long).filter_map(|b| Some((list.first()?, b)));
-    near.chain(with_first)
+    const FIRST: usize = 3;
+    let first = list.iter().take(if is_long { FIRST } else { 0 }).enumerate();
+    near.chain(first.flat_map(move |(at, a)| list.iter().skip(at + 2).map(move |b| (a, b))))
 }
 
 /// Whether two names differ in a version at the end, such as `v1` and `v2`.

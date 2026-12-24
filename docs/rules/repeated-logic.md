@@ -30,7 +30,7 @@ The precision is from 64 random findings in 16 open-source projects, judged by r
 
 - Short code, and functions with so many differences that a shared one would be harder to read than the copies. Each difference has a price: a value costs the least, a step that only one copy has costs the most.
 - Code whose behavior the fix would change: an argument that would be read before something it depends on, a property of a value that may be missing, a `return` or `break` that has to leave the code around it, an assignment to a variable of the caller, a local that later code still uses.
-- An async function and its synchronous twin, type guards that prove different types, methods that call `super` in different classes, and deprecated functions.
+- An async function and its synchronous twin, unless the async one can call the other, type guards that prove different types, methods that call `super` in classes that extend different ones, and deprecated functions.
 - `v1/parse.ts` beside `v2/parse.ts`, `toAssetV1` beside `toAssetV2`, `Page.production.tsx` beside `Page.tsx`, and files of different locales.
 - Texts of `t("...")` and other translation calls count as a whole, because the tools that collect them need literals.
 - Functions in packages that cannot import from each other and have no workspace package in common.

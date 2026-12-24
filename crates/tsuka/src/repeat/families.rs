@@ -71,7 +71,12 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if other_result && params.iter().all(|param| param.need != Need::Type) {
         params.push(Param::new(Need::Type, "", ""));
     }
-    if codes.class(left) != codes.class(right) && codes.base(left).is_none_or(|base| codes.base(right) != Some(base)) {
+    // Only a class between them and the one that they extend could call `super` for both.
+    let same_base = codes.base(left).is_some_and(|base| codes.base(right) == Some(base));
+    if codes.class(left) != codes.class(right) && !same_base && left.calls_super() {
+        return None;
+    }
+    if codes.class(left) != codes.class(right) && !same_base {
         params.extend(own_members(left, &params));
     }
     if params.iter().any(|param| param.need == Need::Impossible) {
@@ -86,16 +91,24 @@ fn is_worth_it(shared: usize, params: &[Param], members: usize) -> bool {
     values <= MAX_PARAMS && shared >= per_cost * cost(params)
 }
 
-/// `calls` are the functions that write out what another one does: they should call it.
-pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls: &[Repeat<'t, 'a>]) -> Vec<Family<'t, 'a>> {
-    let calls: BTreeSet<(&Code<'_>, &Code<'_>)> = calls
+/// `calls_of` are the functions that write out what another one does: they should call it.
+pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls_of: &[Repeat<'t, 'a>]) -> Vec<Family<'t, 'a>> {
+    let calls: BTreeSet<(&Code<'_>, &Code<'_>)> = calls_of
         .iter()
         .flat_map(|repeat| repeat.hosts.iter().map(|(place, _)| (repeat.helper, place.code)))
         .flat_map(|(helper, host)| [(helper, host), (host, helper)])
         .collect();
+    let mut called: BTreeMap<&Code<'_>, BTreeSet<&Code<'_>>> = BTreeMap::new();
+    for repeat in calls_of {
+        for (place, _) in repeat.hosts.iter().filter(|(place, _)| place.is_whole()) {
+            called.entry(place.code).or_default().insert(repeat.helper);
+        }
+    }
+    let call_the_same =
+        |a, b| called.get(a).zip(called.get(b)).is_some_and(|(a, b): (&BTreeSet<_>, &BTreeSet<_>)| !a.is_disjoint(b));
     let mut alike: BTreeMap<&Code<'_>, BTreeMap<&Code<'_>, Likeness>> = BTreeMap::new();
     for (a, b) in pairs(codes) {
-        if calls.contains(&(a, b)) {
+        if calls.contains(&(a, b)) || call_the_same(a, b) {
             continue;
         }
         // The places of the differences are those of the first, so each way is its own comparison.

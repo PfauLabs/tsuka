@@ -1,0 +1,1 @@
++ error[repeated-logic]: `formatHour` writes out what `formatSeconds` in src/checks.ts does

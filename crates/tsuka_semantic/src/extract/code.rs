@@ -83,7 +83,9 @@ impl Extractor<'_> {
         {
             return Some(self.type_node_code(annotation, function, builder));
         }
-        let annotation = function.type_node()?;
+        let Some(annotation) = function.type_node() else {
+            return self.returns_anything(body).then(|| label(&"any"));
+        };
         if annotation.kind() == Kind::TypePredicate || self.returns_anything(body) {
             return Some(self.type_node_code(annotation, function, builder));
         }
@@ -166,7 +168,7 @@ impl Extractor<'_> {
             callee: Callee::Unnamed,
             exported: false,
             nested: false,
-            deprecated: false,
+            deprecated: field.is_some_and(ast::is_deprecated_declaration),
             is_async: super::is_async_fn(function),
             is_generator: is_generator(function),
             overloaded: false,
@@ -228,7 +230,8 @@ impl Extractor<'_> {
             let symbol = self.checker.get_symbol_at_location_exported(name);
             let declaration = symbol.and_then(|symbol| symbol.declarations().first().copied());
             let is_known = declaration.is_some_and(|declaration| self.decl_key(declaration).is_some());
-            let at = builder.open(CodeKind::Type, label(&kind), 0, node);
+            let own = label(&(kind, node.as_import_type_node().is_type_of));
+            let at = builder.open(CodeKind::Type, own, 0, node);
             if !is_known {
                 self.code_node(builder, node.as_import_type_node().argument);
             }
@@ -243,7 +246,19 @@ impl Extractor<'_> {
             self.parts(builder, CodeKind::Type, label(&(kind, node.as_type_operator_node().operator)), 0, node);
             return;
         }
-        if ast::is_type_node(node) || kind == Kind::TypeParameter {
+        if kind == Kind::TypeParameter {
+            let parameter = node.as_type_parameter_declaration();
+            let own = label(&(kind, parameter.constraint.is_some(), parameter.default_type.is_some()));
+            self.parts(builder, CodeKind::Type, own, 0, node);
+            return;
+        }
+        if kind == Kind::MappedType {
+            let mapped = node.as_mapped_type_node();
+            let marks = [mapped.readonly_token, mapped.question_token].map(|token| token.map(|token| token.kind()));
+            self.parts(builder, CodeKind::Type, label(&(kind, marks)), 0, node);
+            return;
+        }
+        if ast::is_type_node(node) {
             self.parts(builder, CodeKind::Type, label(&kind), 0, node);
             return;
         }
@@ -277,11 +292,21 @@ impl Extractor<'_> {
             Kind::VariableDeclarationList | Kind::ExpressionStatement | Kind::JsxExpression | Kind::CaseBlock => {
                 self.children(builder, node);
             }
+            Kind::HeritageClause => {
+                let own = label(&(kind, node.as_heritage_clause().token));
+                self.parts(builder, CodeKind::Other, own, own, node);
+            }
             Kind::VariableDeclaration => {
                 let at = builder.open(CodeKind::Let, declared_with(node), 0, statement_of(node).unwrap_or(node));
                 builder.ends_at(at, node);
                 for part in node.name().into_iter().chain(node.initializer()) {
                     self.code_node(builder, part);
+                }
+                // `const user: User = JSON.parse(text)`: nothing else says what it is.
+                if let (Some(annotation), Some(value)) = (node.type_node(), node.initializer())
+                    && self.checker.get_type_at_location(value).flags().contains(TypeFlags::Any)
+                {
+                    self.code_node(builder, annotation);
                 }
                 builder.close(at);
             }
@@ -320,9 +345,10 @@ impl Extractor<'_> {
             Kind::BindingElement => {
                 // `{ name }` and `{ title }` read different properties, whatever the locals are called.
                 let in_object = node.parent().is_some_and(|parent| parent.kind() == Kind::ObjectBindingPattern);
-                let name = node.property_name_or_name().filter(|_| in_object);
+                let is_rest = node.as_binding_element().dot_dot_dot_token().is_some();
+                let name = node.property_name_or_name().filter(|_| in_object && !is_rest);
                 let property = name.and_then(plain_name);
-                let own = label(&(property, node.as_binding_element().dot_dot_dot_token().is_some()));
+                let own = label(&(property, is_rest));
                 let at = builder.open(CodeKind::Field, own, own, node);
                 self.computed_name(builder, name);
                 for part in node.name().into_iter().chain(node.initializer()) {
@@ -486,8 +512,9 @@ impl Extractor<'_> {
 
     fn property(&mut self, builder: &Builder, access: P<Node>, name: P<Node>) -> Option<u64> {
         let text = name.text();
-        let declaration =
-            self.resolve_decl(name).filter(|&found| !ast::is_node_descendant_of(found, builder.function))?;
+        let declaration = self
+            .resolve_decl(name)
+            .filter(|&found| found == builder.function || !ast::is_node_descendant_of(found, builder.function))?;
         if this_property_access(name).is_some() && is_instance_field_decl(declaration) {
             let field = self.checker.get_type_at_location(access);
             if let Some(ty) = self.type_name(field) {
@@ -496,7 +523,7 @@ impl Extractor<'_> {
         }
         let owner = declaration.parent();
         let interface = owner.filter(|owner| owner.kind() == Kind::InterfaceDeclaration);
-        if let Some(code) = interface.and_then(|interface| self.type_code(interface)) {
+        if let Some(code) = interface.filter(|_| !builder.is_type).and_then(|interface| self.type_code(interface)) {
             return Some(label(&(5u8, text, code)));
         }
         if let Some(key) = self.decl_key(declaration) {
@@ -533,7 +560,9 @@ impl Extractor<'_> {
             builder.leaf(CodeKind::Outer, foreign, loose, name);
             return;
         };
-        let inside = ast::is_node_descendant_of(declaration, builder.function);
+        // A type goes by its name inside its own code, a function that calls itself does not.
+        let is_itself = declaration == builder.function && !builder.is_type;
+        let inside = !is_itself && ast::is_node_descendant_of(declaration, builder.function);
         if inside && symbol.flags().intersects(LOCALS) {
             let known = builder.locals.iter().position(|&local| local == symbol);
             let index = known.unwrap_or(builder.locals.len());
@@ -558,8 +587,9 @@ impl Extractor<'_> {
             (None, Some(key)) => builder.declared(&key),
             (None, None) => foreign,
         };
-        let is_variable = declaration.kind() == Kind::VariableDeclaration
-            && !ast::get_combined_node_flags(declaration).intersects(NodeFlags::Constant);
+        let variable = ast::get_root_declaration(declaration);
+        let is_variable = variable.kind() == Kind::VariableDeclaration
+            && !ast::get_combined_node_flags(variable).intersects(NodeFlags::Constant);
         let kind = if symbol.flags().intersects(LOCALS) && is_local_declaration(declaration) {
             CodeKind::Captured
         } else if is_variable {
@@ -595,14 +625,15 @@ impl Extractor<'_> {
     }
 
     fn local(&mut self, name: P<Node>) -> Local {
-        let unknown = Local { ty: None, primitives: "".into(), nullable: true, literal: false, read_only: false };
+        let unknown =
+            Local { ty: None, kinds: "".into(), nullable: true, is_union: true, literal: false, read_only: false };
         if !self.code {
             return unknown;
         }
         let ty = self.checker.get_type_at_location(name);
         let arms = if ty.flags().contains(TypeFlags::Union) { ty.types() } else { &[ty][..] };
-        let mut primitives = BTreeSet::new();
-        let (mut nullable, mut literal) = (false, false);
+        let mut kinds = BTreeSet::new();
+        let (mut nullable, mut literal, mut objects) = (false, false, 0);
         for arm in arms {
             let flags = arm.flags();
             if flags.intersects(TypeFlags::Instantiable | TypeFlags::AnyOrUnknown) {
@@ -616,14 +647,19 @@ impl Extractor<'_> {
                 (TypeFlags::BooleanLike, "boolean"),
                 (TypeFlags::BigIntLike, "bigint"),
                 (TypeFlags::ESSymbolLike, "symbol"),
+                (TypeFlags::Undefined, "undefined"),
+                (TypeFlags::Null, "null"),
             ];
-            primitives.extend(names.iter().filter(|(kind, _)| flags.intersects(*kind)).map(|&(_, name)| name));
+            let kind = names.iter().find(|(kind, _)| flags.intersects(*kind)).map_or("object", |&(_, name)| name);
+            objects += usize::from(kind == "object");
+            kinds.insert(kind);
         }
         let name = self.type_name(ty).map(|name| name.qualified);
         let writable = name.as_deref().map(|name| name.strip_prefix("readonly ").unwrap_or(name));
         Local {
             ty: writable.map(label),
-            primitives: intern(&primitives.into_iter().collect::<Vec<_>>().join(" | ")),
+            is_union: kinds.len() > 1 || objects > 1,
+            kinds: intern(&kinds.into_iter().collect::<Vec<_>>().join(" | ")),
             nullable,
             literal,
             read_only: writable != name.as_deref(),
@@ -643,15 +679,24 @@ fn skip_erased(mut node: P<Node>) -> P<Node> {
             return node;
         };
         // `(user?.address).city` fails without a user, and `user?.address.city` does not.
-        let ends_chain = node.kind() == Kind::ParenthesizedExpression
-            && inner.flags().contains(NodeFlags::OptionalChain)
-            && node.parent().is_some_and(|parent| {
+        let ends_chain = || {
+            let (mut below, mut above) = (node, node.parent());
+            while let Some(erased) =
+                above.filter(|above| matches!(above.kind(), Kind::ParenthesizedExpression | Kind::NonNullExpression))
+            {
+                (below, above) = (erased, erased.parent());
+            }
+            above.is_some_and(|above| {
                 matches!(
-                    parent.kind(),
+                    above.kind(),
                     Kind::PropertyAccessExpression | Kind::ElementAccessExpression | Kind::CallExpression
-                ) && parent.expression() == Some(node)
-            });
-        if ends_chain {
+                ) && above.expression() == Some(below)
+            })
+        };
+        if node.kind() == Kind::ParenthesizedExpression
+            && inner.flags().contains(NodeFlags::OptionalChain)
+            && ends_chain()
+        {
             return node;
         }
         node = inner;
@@ -697,6 +742,14 @@ fn imported(symbol: P<Symbol>) -> Option<(String, &'static str)> {
         Kind::ImportSpecifier => import.property_name_or_name()?.text(),
         Kind::ImportClause => "default",
         Kind::NamespaceImport => "*",
+        // `import yaml = require("yaml")`.
+        Kind::ImportEqualsDeclaration => {
+            let reference = import.as_import_equals_declaration().module_reference;
+            // And not `import Position = editor.Position`.
+            let reference = Some(reference).filter(|node| node.kind() == Kind::ExternalModuleReference)?;
+            let specifier = string_literal(reference.expression()?)?;
+            return Some((module_path(import, specifier), "="));
+        }
         _ => return None,
     };
     let declaration = ast::find_ancestor(import, |node| node.kind() == Kind::ImportDeclaration)?;

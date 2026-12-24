@@ -1,0 +1,24 @@
+The call that gives the argument runs once, and before anything else in the function does.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export function describeTags(value: string, limit: number): string {
+  return `${value}: ${"-".repeat(limit).padEnd(12, "=").concat("*".repeat(limit))}`;
+}
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+  return `${user.tags.join(", ")}: ${"-".repeat(7).padEnd(12, "=").concat("*".repeat(7))}`;

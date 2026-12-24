@@ -3,5 +3,6 @@ The early return leaves the helper only, and the code after it would still run.
 --- src/labels.ts
   return label;
 +++
-  log("short", label);
-  return label;
+  const short = label;
+  log("short", short);
+  return short;

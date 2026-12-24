@@ -257,11 +257,24 @@ impl<'a> Code<'a> {
         self.kind(at) == CodeKind::Call && self.text(at).ends_with('`')
     }
 
+    /// Whether it proves a type, as `value is User` says.
+    pub(crate) fn is_guard(&self) -> bool {
+        let is_proof = |&at: &usize| self.kind(at) == CodeKind::Type && self.kind(at + 1) != CodeKind::Binding;
+        self.kids(0).iter().any(is_proof)
+    }
+
+    pub(crate) fn calls_super(&self) -> bool {
+        self.subtree(0).any(|at| self.kind(at) == CodeKind::This && self.text(at) == "super")
+    }
+
+    pub(crate) fn is_assigned(&self, at: usize) -> bool {
+        let above = self.parent(at);
+        self.kind(above) == CodeKind::Assign && above + 1 == at
+    }
+
     /// Whether `at` is a variable that is assigned.
     pub(crate) fn is_target(&self, at: usize) -> bool {
-        let above = self.parent(at);
-        self.kind(above) == CodeKind::Assign
-            && above + 1 == at
+        self.is_assigned(at)
             && matches!(self.kind(at), CodeKind::Local | CodeKind::Captured | CodeKind::State | CodeKind::Outer)
     }
 
@@ -273,8 +286,13 @@ impl<'a> Code<'a> {
                 CodeKind::Function => true,
                 // `a && b` and `a ? b : c` always run `a`.
                 CodeKind::Operator => above + 1 != below,
-                // The condition of an `if` and the list of a loop always run.
-                CodeKind::Statement => self.kind(below) == CodeKind::Block,
+                // The condition of an `if` and the list of a loop run once, that of `while` each time.
+                CodeKind::Statement => {
+                    let has_steps = self.text(above).starts_with("for") && self.kind(above + 1) == CodeKind::Other;
+                    let repeats = has_steps || ["while", "do"].iter().any(|word| self.text(above).starts_with(word));
+                    let is_part = matches!(self.kind(below), CodeKind::Block | CodeKind::Other | CodeKind::Statement);
+                    is_part || repeats && self.kind(below) != CodeKind::Let
+                }
                 _ => false,
             };
             if may_skip {
@@ -283,6 +301,41 @@ impl<'a> Code<'a> {
             (below, above) = (above, self.parent(above));
         }
         false
+    }
+
+    /// Whether a loop or a callback in the function holds `at`.
+    pub(crate) fn runs_again(&self, at: usize) -> bool {
+        let block = self.block();
+        let mut above = self.parent(at);
+        while above > block {
+            let is_loop = ["for", "while", "do"].iter().any(|word| self.text(above).starts_with(word));
+            if self.kind(above) == CodeKind::Function || self.kind(above) == CodeKind::Statement && is_loop {
+                return true;
+            }
+            above = self.parent(above);
+        }
+        false
+    }
+
+    /// Whether the function that holds `at` directly is async.
+    pub(crate) fn is_async_at(&self, at: usize) -> bool {
+        let mut above = self.parent(at);
+        while above > 0 && self.kind(above) != CodeKind::Function {
+            above = self.parent(above);
+        }
+        if above == 0 { self.body.is_async } else { self.text(above).starts_with("async") }
+    }
+
+    /// The condition of the `if` that `at` is a part of.
+    pub(crate) fn test_around(&self, at: usize) -> Option<usize> {
+        let mut part = at;
+        while part > 0 && !matches!(self.kind(part), CodeKind::Statement | CodeKind::Block | CodeKind::Function) {
+            if self.is_test(part) {
+                return Some(part);
+            }
+            part = self.parent(part);
+        }
+        None
     }
 
     /// Whether code that ends before `at` can change what other code reads.
@@ -297,15 +350,24 @@ impl<'a> Code<'a> {
 
     /// Whether the nodes can end the function, or the loop around them, before the code after them.
     pub(crate) fn leaves(&self, mut nodes: Range<usize>) -> bool {
-        let top = nodes.start;
+        let (top, end) = (nodes.start, nodes.end);
         nodes.any(|at| {
             let is_exit = match self.kind(at) {
                 CodeKind::Return | CodeKind::Jump => true,
                 CodeKind::Statement => self.text(at).starts_with("throw"),
                 _ => false,
             };
-            is_exit && !self.is_deferred(at, top)
+            // `return f(value)` gets to `value` first.
+            is_exit && self.end(at) <= end && !self.is_deferred(at, top)
         })
+    }
+
+    /// Whether `at` is like `if (user === undefined) return;`, which tells the code after it what the local is.
+    pub(crate) fn settles(&self, at: usize, local: u64) -> bool {
+        let names = |node: usize| self.kind(node) == CodeKind::Local && self.node(node).label == local;
+        self.kind(at) == CodeKind::Statement
+            && self.subtree(at).any(|node| names(node) && self.is_test_part(node, at))
+            && self.leaves(self.subtree(at))
     }
 
     /// The name of the property that a member reads.
