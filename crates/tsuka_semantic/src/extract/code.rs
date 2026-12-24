@@ -83,8 +83,8 @@ impl Extractor<'_> {
         {
             return Some(self.type_node_code(annotation, function, builder));
         }
-        let annotation = function.type_node().filter(|node| node.kind() != Kind::TypePredicate)?;
-        if self.returns_anything(body) {
+        let annotation = function.type_node()?;
+        if annotation.kind() == Kind::TypePredicate || self.returns_anything(body) {
             return Some(self.type_node_code(annotation, function, builder));
         }
         let ty = self.checker.get_type_from_type_node_exported(annotation);
@@ -224,8 +224,14 @@ impl Extractor<'_> {
         if kind == Kind::ImportType
             && let Some(name) = node.as_import_type_node().qualifier
         {
-            // The path of the module depends on the file that names it.
+            // What the project declares goes by itself: the path depends on the file that names it.
+            let symbol = self.checker.get_symbol_at_location_exported(name);
+            let declaration = symbol.and_then(|symbol| symbol.declarations().first().copied());
+            let is_known = declaration.is_some_and(|declaration| self.decl_key(declaration).is_some());
             let at = builder.open(CodeKind::Type, label(&kind), 0, node);
+            if !is_known {
+                self.code_node(builder, node.as_import_type_node().argument);
+            }
             self.code_node(builder, name);
             for &argument in node.type_arguments() {
                 self.code_node(builder, argument);
@@ -543,7 +549,7 @@ impl Extractor<'_> {
             builder.leaf(CodeKind::Outer, foreign, loose, name);
             return;
         }
-        let value = match primitive_const_hash(declaration) {
+        let value = match primitive_const_hash(declaration).filter(|_| !moves_regex(name, declaration)) {
             None if !builder.is_type => self.type_code(declaration),
             value => value,
         };
@@ -817,6 +823,15 @@ fn is_instance_field_decl(declaration: P<Node>) -> bool {
         }),
         _ => false,
     }
+}
+
+/// Whether the regular expression remembers where this use of it stopped: `/a/g` in `pattern.exec(text)`.
+fn moves_regex(name: P<Node>, declaration: P<Node>) -> bool {
+    let access = name.parent().filter(|parent| parent.kind() == Kind::PropertyAccessExpression);
+    let is_moved = access.and_then(|access| access.name()).is_some_and(|name| matches!(name.text(), "exec" | "test"));
+    let regex = declaration.initializer().filter(|value| value.kind() == Kind::RegularExpressionLiteral);
+    let flags = regex.and_then(|regex| source_text(regex).rsplit('/').next());
+    is_moved && flags.is_some_and(|flags| flags.contains(['g', 'y']))
 }
 
 fn primitive_const_hash(declaration: P<Node>) -> Option<u64> {

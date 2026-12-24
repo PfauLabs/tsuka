@@ -240,7 +240,12 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
     if is_whole && (a.body.contract != b.body.contract || a.body.hash.is_some() && a.body.hash == b.body.hash) {
         return None;
     }
-    let gives_promise = a.body.is_async && !b.body.is_async;
+    // `await format(value)` lets other code run in between, so the host has to wait there already.
+    let block = a.block();
+    let waits = a.subtree(block).any(|at| a.kind(at) == CodeKind::Await && !a.is_deferred(at, block))
+        || matches!(b.kind(b.parent(place.nodes.start)), CodeKind::Await | CodeKind::Return)
+        || b.kind(place.last) == CodeKind::Return;
+    let gives_promise = a.body.is_async && !(b.body.is_async && waits);
     // The host goes on using a local that would now be the helper's own.
     let kept = result(b, place.last).map(|value| value - 1).filter(|&name| b.kind(name) == CodeKind::Binding);
     let is_lost = place.outputs()?.iter().any(|&local| kept.is_none_or(|name| b.node(name).label != local));

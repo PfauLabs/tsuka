@@ -228,9 +228,11 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
 /// How much two runs share and what differs, if a function could hold either.
 fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<(usize, Vec<Param>)> {
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
-    // Whole functions are compared as such, with their signatures.
-    let is_whole =
-        |place: &Place<'_, '_>| place.nodes.start == place.code.block() + 1 && place.nodes.end == place.code.len();
+    // Two functions that are mostly this are compared as a whole, with their names and signatures.
+    let is_whole = |place: &Place<'_, '_>| {
+        let block = place.code.block();
+        place.code.parent(place.nodes.start) == block && place.nodes.len() * 4 >= place.code.size(block) * 3
+    };
     if is_whole(&place_a) && is_whole(&place_b) {
         return None;
     }
@@ -282,7 +284,7 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
         let mut above = code.parent(jump);
         // A labelled jump, or one whose loop is around the statements.
         while place.nodes.contains(&above) {
-            if code.is_loop(above) {
+            if code.is_target_of(above, jump) {
                 return code.text(jump).split_whitespace().count() > 1;
             }
             above = code.parent(above);

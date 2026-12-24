@@ -194,10 +194,11 @@ impl<'a> Code<'a> {
         range.any(|at| self.kind(at) == kind)
     }
 
-    /// Whether a plain `break` or `continue` below ends here.
-    pub(crate) fn is_loop(&self, at: usize) -> bool {
+    /// Whether the `break` or `continue` below, if it has no label, goes here.
+    pub(crate) fn is_target_of(&self, at: usize, jump: usize) -> bool {
         let starts = |word: &str| self.text(at).starts_with(word);
-        self.kind(at) == CodeKind::Statement && ["for", "while", "do", "switch"].into_iter().any(starts)
+        let is_loop = ["for", "while", "do"].into_iter().any(starts);
+        self.kind(at) == CodeKind::Statement && (is_loop || starts("switch") && self.text(jump).starts_with("break"))
     }
 
     /// The local that a node names.
@@ -309,7 +310,8 @@ impl<'a> Code<'a> {
 
     /// The name of the property that a member reads.
     pub(crate) fn property(&self, member: usize) -> &'a str {
-        self.text(member).rsplit('.').next().unwrap_or("").trim()
+        let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#');
+        self.text(member).rsplit(|c| !is_part(c)).next().unwrap_or("")
     }
 
     /// The locals that the nodes assign.

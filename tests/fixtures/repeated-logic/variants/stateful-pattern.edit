@@ -1,0 +1,36 @@
+Each pattern remembers where its own last search stopped.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+const word = /\w+/g;
+
+export function describeTag(value: string): string {
+  const found = word.exec(value);
+  log("tag", found?.index, word.lastIndex);
+  return `${found?.[0].trim().toLowerCase()}...`;
+}
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+const part = /\w+/g;
+
+export function printUser(user: User): string {
+  log("print", user.id);
+  const found = part.exec(user.name);
+  log("tag", found?.index, part.lastIndex);
+  return `${found?.[0].trim().toLowerCase()}...`;

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::code::CodeKind;
 use tsuka_semantic::facts::{Class, Location, SymbolKey};
@@ -31,7 +31,17 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let families = repeats.families.iter().filter_map(|family| wording.family(family));
     let calls = repeats.calls.iter().filter_map(|repeat| wording.call(repeat));
     let blocks = repeats.blocks.iter().filter_map(|block| wording.block(block));
-    families.chain(calls).chain(blocks).collect()
+    let mut findings: Vec<Finding> = families.chain(calls).chain(blocks).collect();
+    // Two functions may share several blocks that start alike. A baseline with one must not hide the others.
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for finding in &mut findings {
+        let count = seen.entry(finding.key.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            finding.key = format!("{}#{count}", finding.key);
+        }
+    }
+    findings
 }
 
 struct Wording<'a> {

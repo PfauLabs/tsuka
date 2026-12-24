@@ -6,6 +6,7 @@ use tsuka_semantic::code::{CodeKind, Local};
 
 use super::Place;
 use super::tree::Code;
+use super::unify::same_code;
 
 /// The uses of a parameter in the function that would be called, and what happens before them.
 struct Uses<'t, 'a> {
@@ -69,10 +70,13 @@ impl Uses<'_, '_> {
                 let property = host.property(at);
                 (!host.may_be_missing(at + 1) || self.is_reached())
                     && !changed.contains(property)
-                    && (!matches!(property, "length" | "size") || !self.helper.acts_before(self.last))
+                    && !(self.helper.acts_before(self.last)
+                        && (matches!(property, "length" | "size") || is_handed_over(place, at)))
             }
             CodeKind::State | CodeKind::Captured => !self.helper.acts_before(self.last),
             CodeKind::Call => self.is_only && self.is_reached() && !self.helper.acts_before(self.first),
+            // `{}` twice is two objects.
+            CodeKind::Build => self.is_only || host.text(at).starts_with('`'),
             CodeKind::Await | CodeKind::Yield | CodeKind::Assign | CodeKind::Jump => false,
             _ => true,
         })
@@ -85,6 +89,16 @@ impl Uses<'_, '_> {
     }
 }
 
+/// Whether the code gives the object that a member belongs to to a call, which can change it.
+fn is_handed_over(place: &Place<'_, '_>, member: usize) -> bool {
+    let code = place.code;
+    let same = |at: usize| code.kind(at) != CodeKind::Outer && same_code(code, member + 1, code, at);
+    place.nodes.clone().filter(|&at| code.kind(at) == CodeKind::Call).any(|call| {
+        let is_method = code.kind(call + 1) == CodeKind::Member && same(call + 2);
+        is_method || code.kids(call).into_iter().skip(1).any(same)
+    })
+}
+
 /// Whether the parameter takes a value of the argument's type. Without the compiler this only knows that types are the
 /// same or have the same primitives; for the rest, a property that both read has to be of one declaration.
 fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool {
@@ -93,7 +107,15 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
         return true;
     };
     if host.kind(argument) == CodeKind::Literal {
-        return !param.literal;
+        let text = host.text(argument);
+        let primitive = match text.chars().next() {
+            Some('"' | '\'' | '`') => "string",
+            Some('0'..='9') if text.ends_with('n') => "bigint",
+            Some('0'..='9') => "number",
+            _ if matches!(text, "true" | "false") => "boolean",
+            _ => return !param.literal,
+        };
+        return !param.literal && (param.ty.is_none() || param.primitives.split(" | ").any(|arm| arm == primitive));
     }
     let Some(given) = host.local_at(argument) else {
         return true;

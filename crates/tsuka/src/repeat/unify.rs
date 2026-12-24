@@ -411,7 +411,7 @@ fn binds(code: &Code<'_>, at: usize) -> bool {
 /// Whether two subtrees are the same code, with the locals of each by their numbers.
 pub(super) fn same_code(a: &Code<'_>, x: usize, b: &Code<'_>, y: usize) -> bool {
     let nodes = |code: &Code<'_>, at| -> Vec<_> {
-        code.subtree(at).map(|node| (code.kind(node), code.node(node).label)).collect()
+        code.subtree(at).map(|node| (code.kind(node), code.node(node).label, code.size(node))).collect()
     };
     nodes(a, x) == nodes(b, y)
 }

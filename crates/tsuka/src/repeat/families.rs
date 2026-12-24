@@ -74,6 +74,9 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if codes.class(left) != codes.class(right) && codes.base(left).is_none_or(|base| codes.base(right) != Some(base)) {
         params.extend(own_members(left, &params));
     }
+    if params.iter().any(|param| param.need == Need::Impossible) {
+        return None;
+    }
     (size >= PER_COST_GROUP * cost(&params)).then_some((size, params))
 }
 
