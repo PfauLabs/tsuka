@@ -1,0 +1,31 @@
+The call would send the reminder before the invitation.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export declare function invite(): string;
+export declare function remind(): string;
+
+export function describeTag(second: string, first: string): string {
+  return `sent: ${first} / ${second} (${"-".repeat(8).padEnd(12, "=")})`;
+}
+--- src/labels.ts
+import { log, type User }
++++
+import { invite, log, remind, type User }
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+  return `sent: ${invite()} / ${remind()} (${"-".repeat(8).padEnd(12, "=")})`;

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tsuka_semantic::code::CodeKind;
+use tsuka_semantic::code::{AWAIT_USING, CodeKind, USING};
 
 use super::params::{Need, Param, cost, joined, params};
 use super::tree::Code;
@@ -40,6 +40,8 @@ const MIN_SEED: usize = 14;
 /// What it may give back: more than one value takes an object to return and to take apart.
 const MAX_OUTPUTS: usize = 2;
 const COST_OF_OUTPUT: usize = 2;
+/// A longer list of statements is data.
+const LONGEST_LIST: usize = 1000;
 /// Longer runs are only tried as a whole.
 const LONGEST: usize = 16;
 
@@ -102,6 +104,7 @@ pub(super) fn find<'t, 'a>(
         let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
         let mut shared = usize::MAX;
+        let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
         let shape = run.a.shape();
         let starts = seeds.range((shape, 0)..=(shape, u64::MAX)).flat_map(|(_, places)| places);
@@ -109,12 +112,12 @@ pub(super) fn find<'t, 'a>(
             let Some(place) = other.place(run.length).filter(&is_free) else {
                 continue;
             };
-            if block.places().any(|known| known.overlaps(&place) || !codes.may_share(known.code, other.code)) {
+            if block.places().any(|known| known.overlaps(&place)) {
                 continue;
             }
             if let Some((size, params)) = compare(codes, run.a, other, run.length) {
                 let all = joined(&block.params, &params);
-                if is_worth_it(size, &all) {
+                if is_worth_it(size, &all) && codes.joins(&mut files, other.code) {
                     block.params = all;
                     shared = shared.min(size);
                     block.others.push((place, params));
@@ -143,7 +146,7 @@ fn lists<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, Vec<usize>)> {
             _ => None,
         })
     };
-    codes.all.iter().flat_map(of).collect()
+    codes.all.iter().flat_map(of).filter(|(_, list)| list.len() <= LONGEST_LIST).collect()
 }
 
 /// The places of each two shapes that follow one another, and of each large statement.
@@ -227,8 +230,8 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
     let uses_this = a.code.has(place_a.nodes.clone(), CodeKind::This);
     if a.code.logic(place_a.nodes.clone()) < MIN_LOGIC
-        || !codes.may_share(a.code, b.code)
-        || uses_this && codes.class(a.code) != codes.class(b.code)
+        || !codes.may_share(a.code.file(), b.code.file())
+        || uses_this && codes.class(a.code).is_none_or(|class| codes.class(b.code) != Some(class))
     {
         return None;
     }
@@ -257,6 +260,14 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
     let nodes = || place.nodes.clone();
     let block = code.parent(place.nodes.start);
     let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
+    // It would be disposed of before the code after it runs.
+    let is_short_lived = nodes().any(|at| {
+        let is_disposed = code.kind(at) == CodeKind::Let && matches!(code.node(at).label, USING | AWAIT_USING);
+        is_disposed && code.parent(at) == block && place.nodes.end < code.end(block)
+    });
+    if is_short_lived {
+        return None;
+    }
     // It would return from the shared function only, not from this one.
     if !is_last && code.returns(nodes(), block) || code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {
         return None;
@@ -284,5 +295,5 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
         code.kind(node) == CodeKind::Local && changes && code.is_deferred(node, block)
     };
     let writes_outside = code.written(nodes()).iter().any(|&local| !place.binds(local));
-    (!writes_outside && !nodes().any(is_stale)).then(|| place.outputs())
+    if writes_outside || nodes().any(is_stale) { None } else { place.outputs() }
 }

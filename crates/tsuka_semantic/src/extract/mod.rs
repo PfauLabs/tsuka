@@ -432,6 +432,10 @@ impl Extractor<'_> {
                 }
             }
             Kind::Constructor | Kind::GetAccessor | Kind::SetAccessor if prod => {
+                if self.code && node.kind() != Kind::Constructor && self.enclosing.is_none() && !self.in_unnamed {
+                    self.unnamed_shape(node);
+                    self.in_unnamed = true;
+                }
                 entered_async = Some(false);
                 entered_anon_async = Some(None);
             }

@@ -5,13 +5,17 @@ use std::sync::Arc;
 
 use crate::facts::Location;
 
+pub const USING: u64 = 2;
+pub const AWAIT_USING: u64 = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CodeKind {
     /// A function: its type parameters, its parameters and its body, which is a `Block`.
     Function,
     /// A list of statements.
     Block,
-    /// One declared variable: its name or pattern, and its initializer.
+    /// One declared variable: its name or pattern, and its initializer. The label is `USING` or `AWAIT_USING` when it
+    /// is disposed of at the end of its block.
     Let,
     Statement,
     Return,
@@ -23,9 +27,11 @@ pub enum CodeKind {
     Local,
     /// A use of a local of a function around this one.
     Captured,
+    /// A use of a module variable that can change.
+    State,
     /// A use of anything else that has a name.
     Outer,
-    /// `object.name`, with the object below it.
+    /// `object.name`, with the object below it. The last bit of the label tells `?.` from `.`.
     Member,
     /// A property of an object literal or of a pattern.
     Field,
@@ -62,10 +68,14 @@ pub struct CodeNode {
 
 #[derive(Debug, Clone)]
 pub struct Local {
-    /// The primitive types that it admits, `null` and `undefined` aside, such as `number | string`. Empty when it only
-    /// admits objects, and `None` when its type says nothing definite.
-    pub primitives: Option<Arc<str>>,
+    /// Equal for locals of the same type, or `None` for one that says nothing definite, such as `any`.
+    pub ty: Option<u64>,
+    /// The primitive types that it admits, such as `number | string`.
+    pub primitives: Arc<str>,
     pub nullable: bool,
+    /// It admits single texts or numbers only, such as `"on" | "off"`.
+    pub literal: bool,
+    pub read_only: bool,
 }
 
 /// Nodes in the order of the source: each is followed by what is below it.

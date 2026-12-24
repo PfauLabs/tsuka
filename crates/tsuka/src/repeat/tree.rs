@@ -12,10 +12,21 @@ pub(crate) struct Code<'a> {
     tree: &'a CodeTree,
     source: &'a str,
     parents: Vec<u32>,
+    /// How deep the nodes are nested.
+    depth: usize,
     /// Its place in the list of all functions.
     id: usize,
     /// The nodes of functions inside this one that are in the list themselves.
     inner: Vec<Range<usize>>,
+}
+
+/// A parameter, or a property that one takes apart.
+pub(super) struct Parameter {
+    pub(super) part: usize,
+    /// The declared type of the whole parameter.
+    pub(super) ty: Option<usize>,
+    pub(super) default: Option<usize>,
+    pub(super) is_rest: bool,
 }
 
 /// What is around the root and after the last node.
@@ -45,14 +56,16 @@ impl<'a> Code<'a> {
     pub(crate) fn new(body: &'a BodyShape, tree: &'a CodeTree, source: &'a str) -> Self {
         let mut parents: Vec<u32> = Vec::with_capacity(tree.nodes.len());
         let mut open: Vec<(u32, u32)> = Vec::new();
+        let mut depth = 0;
         for (at, node) in (0u32..).zip(&tree.nodes) {
             while open.last().is_some_and(|&(_, end)| end <= at) {
                 open.pop();
             }
             parents.push(open.last().map_or(0, |&(parent, _)| parent));
             open.push((at, node.end));
+            depth = depth.max(open.len());
         }
-        Self { body, tree, source, parents, id: 0, inner: Vec::new() }
+        Self { body, tree, source, parents, depth, id: 0, inner: Vec::new() }
     }
 
     /// Gives the function its place in the list. `is_listed` tells which functions inside it are there too.
@@ -60,6 +73,16 @@ impl<'a> Code<'a> {
         self.id = id;
         let functions = (1..self.len()).filter(|&at| self.kind(at) == CodeKind::Function);
         self.inner = functions.filter(|&at| is_listed(self.node(at).start)).map(|at| self.subtree(at)).collect();
+    }
+
+    /// Whether the comparison, which calls itself for each level, can go all the way down.
+    pub(super) fn is_shallow(&self) -> bool {
+        const DEEPEST: usize = 400;
+        self.depth <= DEEPEST
+    }
+
+    pub(crate) fn file(&self) -> &'a str {
+        &self.body.at.file
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -122,16 +145,19 @@ impl<'a> Code<'a> {
         (0..self.block()).any(|at| self.kind(at) == CodeKind::Binding && self.node(at).label == local)
     }
 
-    /// The declared type and the default value of a parameter, of a property that it takes apart, or the constraint of
-    /// a type parameter.
-    pub(super) fn declared(&self, local: u64) -> (Option<usize>, Option<usize>) {
+    /// Where a parameter gets its name.
+    pub(super) fn parameter(&self, local: u64) -> Option<Parameter> {
         let names = |&at: &usize| self.kind(at) == CodeKind::Binding && self.node(at).label == local;
-        let Some(name) = (0..self.block()).find(names) else {
-            return (None, None);
-        };
-        let after = self.kids(self.parent(name)).into_iter().filter(|&at| at > name);
-        let (types, values): (Vec<_>, Vec<_>) = after.partition(|&at| self.kind(at) == CodeKind::Type);
-        (types.first().copied(), values.first().copied())
+        let name = (0..self.block()).find(names)?;
+        let part = self.parent(name);
+        let whole = self.kids(0).into_iter().find(|&at| self.subtree(at).contains(&name))?;
+        let value = |&at: &usize| at > name && self.kind(at) != CodeKind::Type;
+        Some(Parameter {
+            part,
+            ty: self.kids(whole).into_iter().find(|&at| self.kind(at) == CodeKind::Type),
+            default: self.kids(part).into_iter().find(value),
+            is_rest: self.text(whole).starts_with("..."),
+        })
     }
 
     pub(crate) fn text(&self, at: usize) -> &'a str {
@@ -191,15 +217,23 @@ impl<'a> Code<'a> {
         self.kind(above) == CodeKind::Statement && above + 1 == at && self.text(above).starts_with("if")
     }
 
+    /// Whether `node` is in the condition of the `if` at `at`.
+    pub(crate) fn is_test_part(&self, node: usize, at: usize) -> bool {
+        self.is_test(at + 1) && self.subtree(at + 1).contains(&node)
+    }
+
     /// Whether reading a property of the value at `at` fails when a check of the code around it does not hold: it is
     /// a local that may be `null`, or a property of another value.
     pub(crate) fn may_be_missing(&self, at: usize) -> bool {
         match self.kind(at) {
             CodeKind::Local => self.local_at(at).is_some_and(|local| local.nullable),
+            // `Color.Red.name` is always there.
             CodeKind::Member => {
                 let root = (at..self.end(at)).find(|&node| self.kind(node) != CodeKind::Member);
                 root.is_some_and(|root| self.kind(root) != CodeKind::Outer)
             }
+            // `users[0]`, and what a call gives.
+            CodeKind::Operator | CodeKind::Call => true,
             _ => false,
         }
     }
@@ -221,25 +255,55 @@ impl<'a> Code<'a> {
         let above = self.parent(at);
         self.kind(above) == CodeKind::Assign
             && above + 1 == at
-            && matches!(self.kind(at), CodeKind::Local | CodeKind::Captured | CodeKind::Outer)
+            && matches!(self.kind(at), CodeKind::Local | CodeKind::Captured | CodeKind::State | CodeKind::Outer)
     }
 
     /// Whether the code may not run every time that the code of `top` around it does.
     pub(crate) fn is_conditional(&self, at: usize, top: usize) -> bool {
         let (mut below, mut above) = (at, self.parent(at));
         while below > top {
-            let is_first = above + 1 == below;
-            let kind = self.kind(above);
-            // `a && b` and `a ? b : c` always run `a`, and `for (x of list)` reads the list.
-            let is_list = kind == CodeKind::Statement && self.kind(below) != CodeKind::Block;
-            if kind == CodeKind::Function
-                || matches!(kind, CodeKind::Statement | CodeKind::Operator) && !is_first && !is_list
-            {
+            let may_skip = match self.kind(above) {
+                CodeKind::Function => true,
+                // `a && b` and `a ? b : c` always run `a`.
+                CodeKind::Operator => above + 1 != below,
+                // The condition of an `if` and the list of a loop always run.
+                CodeKind::Statement => self.kind(below) == CodeKind::Block,
+                _ => false,
+            };
+            if may_skip {
                 return true;
             }
             (below, above) = (above, self.parent(above));
         }
         false
+    }
+
+    /// Whether code that ends before `at` can change what other code reads.
+    pub(crate) fn acts_before(&self, at: usize) -> bool {
+        let block = self.block();
+        (block..at).any(|node| {
+            matches!(self.kind(node), CodeKind::Call | CodeKind::Assign | CodeKind::Await)
+                && self.end(node) <= at
+                && !self.is_deferred(node, block)
+        })
+    }
+
+    /// Whether the nodes can end the function, or the loop around them, before the code after them.
+    pub(crate) fn leaves(&self, mut nodes: Range<usize>) -> bool {
+        let top = nodes.start;
+        nodes.any(|at| {
+            let is_exit = match self.kind(at) {
+                CodeKind::Return | CodeKind::Jump => true,
+                CodeKind::Statement => self.text(at).starts_with("throw"),
+                _ => false,
+            };
+            is_exit && !self.is_deferred(at, top)
+        })
+    }
+
+    /// The name of the property that a member reads.
+    pub(crate) fn property(&self, member: usize) -> &'a str {
+        self.text(member).rsplit('.').next().unwrap_or("").trim()
     }
 
     /// The locals that the nodes assign.

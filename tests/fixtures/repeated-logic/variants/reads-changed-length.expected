@@ -1,0 +1,1 @@
+- error[repeated-logic]: `printUser` writes out what `describeTag` in src/lib.ts does

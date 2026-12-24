@@ -18,7 +18,8 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for mut copies in index.exact_copies() {
         // Keep the copy that others can reach: the public or exported one, else the first.
-        copies.sort_by_key(|&body| (body.nested, !index.is_public(&body.key), !body.exported, &body.at));
+        copies
+            .sort_by_key(|&body| (body.nested, body.deprecated, !index.is_public(&body.key), !body.exported, &body.at));
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };

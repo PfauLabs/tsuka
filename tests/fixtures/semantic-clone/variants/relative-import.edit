@@ -1,0 +1,10 @@
+A path from another directory is another module.
+
+--- src/billing/price.ts
+  return `${currency} ${grouped}.${cents}`;
++++
+  return `${currency} ${grouped}.${cents} ${import.meta.url.length}`;
+--- src/cart/total.ts
+  return `${unit} ${grouped}.${cents}`;
++++
+  return `${unit} ${grouped}.${cents} ${import.meta.url.length}`;

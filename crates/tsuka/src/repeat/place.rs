@@ -26,12 +26,32 @@ impl Place<'_, '_> {
         self.nodes.clone().any(|at| code.kind(at) == CodeKind::Binding && code.node(at).label == local)
     }
 
-    /// The locals that it declares and the code after it uses.
-    pub(super) fn outputs(&self) -> BTreeSet<u64> {
+    /// The locals that it declares and other code uses. `None` when that code needs more than their values: it stands
+    /// before them, or a function here changes them later.
+    pub(super) fn outputs(&self) -> Option<BTreeSet<u64>> {
         let code = self.code;
-        let bound: BTreeSet<u64> =
-            self.nodes.clone().filter(|&at| code.kind(at) == CodeKind::Binding).map(|at| code.node(at).label).collect();
-        let after = (self.nodes.end..code.len()).filter(|&at| code.kind(at) == CodeKind::Local);
-        after.map(|at| code.node(at).label).filter(|local| bound.contains(local)).collect()
+        let locals = |kind: CodeKind, nodes: Range<usize>| {
+            nodes.filter(move |&at| code.kind(at) == kind).map(|at| code.node(at).label)
+        };
+        let bound: BTreeSet<u64> = locals(CodeKind::Binding, self.nodes.clone()).collect();
+        let is_early = locals(CodeKind::Local, 0..self.nodes.start).any(|local| bound.contains(&local));
+        let after: BTreeSet<u64> = locals(CodeKind::Local, self.nodes.end..code.len()).collect();
+        let outputs: BTreeSet<u64> = bound.intersection(&after).copied().collect();
+        let block = code.parent(self.nodes.start);
+        let deferred =
+            self.nodes.clone().filter(|&at| code.kind(at) == CodeKind::Assign && code.is_deferred(at, block));
+        let changes_later =
+            deferred.flat_map(|at| code.written(code.subtree(at))).any(|local| outputs.contains(&local));
+        // `if (user === undefined) return;` tells the code after it that there is a user.
+        let settles = |at: usize| {
+            code.kind(at) == CodeKind::Statement
+                && code.leaves(code.subtree(at))
+                && code.subtree(at).any(|node| {
+                    let local = code.node(node).label;
+                    let is_open = code.local_at(node).is_some_and(|local| local.nullable) && !bound.contains(&local);
+                    is_open && code.is_test_part(node, at) && after.contains(&local)
+                })
+        };
+        (!is_early && !changes_later && !self.nodes.clone().any(settles)).then_some(outputs)
     }
 }

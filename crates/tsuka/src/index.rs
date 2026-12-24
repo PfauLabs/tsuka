@@ -131,7 +131,7 @@ impl<'a> Index<'a> {
                 groups.entry(hash).or_default().push(body);
             }
         }
-        groups.into_values().flat_map(by_return_type).filter(|copies| copies.len() > 1)
+        groups.into_values().flat_map(by_contract).filter(|copies| copies.len() > 1)
     }
 
     pub(crate) fn calls_of(&self, key: &SymbolKey) -> &[&'a Call] {
@@ -274,14 +274,14 @@ impl<'a> Index<'a> {
     }
 }
 
-/// Splits copies that declare different return types: `return JSON.parse(text)` fits any of them, but a caller of one
-/// cannot call the other. A copy that declares none goes with the first.
-fn by_return_type(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
+/// Splits copies that promise different things: a caller of one cannot call the other. A copy that promises nothing
+/// beyond its code goes with the first.
+fn by_contract(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
     let mut declared: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
     let mut inferred = Vec::new();
     for copy in copies {
-        match copy.returns {
-            Some(returns) => declared.entry(returns).or_default().push(copy),
+        match copy.contract {
+            Some(contract) => declared.entry(contract).or_default().push(copy),
             None => inferred.push(copy),
         }
     }

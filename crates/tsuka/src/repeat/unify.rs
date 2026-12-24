@@ -72,8 +72,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
     /// `a - b` in the other differs there, and not wherever else the parameters are.
     pub(crate) fn functions_in_order(mut self) -> Self {
         let names = |code: &Code<'_>| -> Vec<u64> {
-            let parts =
-                code.kids(0).into_iter().filter(|&at| at != code.block() && code.kind(at + 1) == CodeKind::Binding);
+            let is_named = |&at: &usize| code.kind(at) == CodeKind::Other && code.kind(at + 1) == CodeKind::Binding;
+            let parts = code.kids(0).into_iter().filter(is_named);
             parts.map(|at| code.node(at + 1).label).collect()
         };
         self.locals = names(self.a).into_iter().zip(names(self.b)).collect();
@@ -87,17 +87,33 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let mut next = 0;
         while let Some(&(x, y)) = self.locals.get(next) {
             next += 1;
-            let ((type_a, value_a), (type_b, value_b)) = (a.declared(x), b.declared(y));
-            if let (Some(x), Some(y)) = (type_a, type_b) {
+            let (Some(x), Some(y)) = (a.parameter(x), b.parameter(y)) else {
+                continue;
+            };
+            if let (Some(x), Some(y)) = (x.ty, y.ty) {
                 self.unify(x, y);
             }
-            match (value_a, value_b) {
+            // `{ width }` and `{ height }`.
+            if a.kind(x.part) == CodeKind::Field
+                && b.kind(y.part) == CodeKind::Field
+                && a.node(x.part).label != b.node(y.part).label
+            {
+                self.holes.push(Hole { what: What::Value, a: Some(x.part), b: Some(y.part) });
+            }
+            if x.is_rest != y.is_rest {
+                self.holes.push(Hole { what: What::Type, a: Some(x.part), b: Some(y.part) });
+            }
+            match (x.default, y.default) {
                 (Some(x), Some(y)) => self.unify(x, y),
                 (None, None) => {}
                 (a, b) => self.holes.push(Hole { what: What::Value, a, b }),
             }
         }
-        let guard = |code: &Code<'_>| code.kids(0).into_iter().find(|&at| code.kind(at) == CodeKind::Type);
+        let guard = |code: &Code<'_>| {
+            code.kids(0)
+                .into_iter()
+                .find(|&at| code.kind(at) == CodeKind::Type && code.kind(at + 1) != CodeKind::Binding)
+        };
         // A guard for a type parameter would claim more than it checks.
         if let (Some(x), Some(y)) = (guard(a), guard(b))
             && !same_code(a, x, b, y)
@@ -175,13 +191,14 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let (left, right) = (a.node(x), b.node(y));
         let (kids_a, kids_b) = (a.kids(x), b.kids(y));
         let before = self.state();
-        // Two functions that call themselves do the same.
-        let calls_itself =
-            |code: &Code<'_>, at| code.kind(at) == CodeKind::Outer && code.text(at) == &*code.body.key.name;
-        if left.label != right.label && !(calls_itself(a, x) && calls_itself(b, y)) {
+        if left.label != right.label {
+            if left.kind == CodeKind::Member && (left.label ^ right.label) & 1 != 0 {
+                self.hole(What::Operator, x, y);
+            }
             match left.kind {
                 // `user.name` and `order.name`: the same code for two types.
-                CodeKind::Member if property(a, x) == property(b, y) => self.other_types = true,
+                CodeKind::Member if left.label & !1 == right.label & !1 => {}
+                CodeKind::Member if a.property(x) == b.property(y) => self.other_types = true,
                 CodeKind::Member => self.hole(What::Member, x, y),
                 CodeKind::Operator | CodeKind::Assign if kids_a.len() == kids_b.len() => {
                     self.hole(What::Operator, x, y);
@@ -357,11 +374,6 @@ struct State {
     holes: usize,
     locals: usize,
     other_types: bool,
-}
-
-/// The name after the last dot of `object.name`.
-fn property<'a>(code: &Code<'a>, member: usize) -> &'a str {
-    code.text(member).rsplit('.').next().unwrap_or("").trim()
 }
 
 fn is_step(kind: CodeKind) -> bool {

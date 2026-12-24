@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::params::{Need, Param, cost, joined, own_members, params};
 use super::unify::Unifier;
-use super::{Code, Codes, pairs};
+use super::{Code, Codes, Repeat, pairs};
 
 /// Functions that are the same code but for a few places.
 pub(crate) struct Family<'t, 'a> {
@@ -44,7 +44,9 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
         return None;
     }
     // The other one is too small to hold most of this one.
-    if left.size(left.block()).min(right.size(right.block())) * 4 < larger * 3 || !codes.may_share(left, right) {
+    if left.size(left.block()).min(right.size(right.block())) * 4 < larger * 3
+        || !codes.may_share(left.file(), right.file())
+    {
         return None;
     }
     let ranges = (left.subtree(left.block()), right.subtree(right.block()));
@@ -61,9 +63,9 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     }
     let (size, mut params) = readings.into_iter().flatten().min_by_key(|(_, params)| cost(params))?;
     // `return JSON.parse(text)` is anything, so only the declared types tell two loaders apart.
-    let other_result = left.body.returns.zip(right.body.returns).is_some_and(|(x, y)| x != y);
+    let other_result = left.body.contract.zip(right.body.contract).is_some_and(|(x, y)| x != y);
     if other_result && params.iter().all(|param| param.need != Need::Type) {
-        params.push(Param { need: Need::Type, a: String::new(), b: String::new() });
+        params.push(Param::new(Need::Type, "", ""));
     }
     if codes.class(left) != codes.class(right) && codes.base(left).is_none_or(|base| codes.base(right) != Some(base)) {
         params.extend(own_members(left));
@@ -77,13 +79,22 @@ fn is_worth_it(shared: usize, params: &[Param], members: usize) -> bool {
     values <= MAX_PARAMS && shared >= per_cost * cost(params)
 }
 
-pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Family<'t, 'a>> {
+/// `calls` are the functions that write out what another one does: they should call it.
+pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls: &[Repeat<'t, 'a>]) -> Vec<Family<'t, 'a>> {
+    let calls: BTreeSet<(&Code<'_>, &Code<'_>)> = calls
+        .iter()
+        .flat_map(|repeat| repeat.hosts.iter().map(|(place, _)| (repeat.helper, place.code)))
+        .flat_map(|(helper, host)| [(helper, host), (host, helper)])
+        .collect();
     let mut alike: BTreeMap<&Code<'_>, BTreeMap<&Code<'_>, Likeness>> = BTreeMap::new();
     for (a, b) in pairs(codes) {
-        if let Some(found) = likeness(codes, a, b) {
-            let turned = found.1.iter().map(|param| Param { need: param.need, a: param.b.clone(), b: param.a.clone() });
-            alike.entry(b).or_default().insert(a, (found.0, turned.collect()));
+        if calls.contains(&(a, b)) {
+            continue;
+        }
+        // The places of the differences are those of the first, so each way is its own comparison.
+        if let (Some(found), Some(turned)) = (likeness(codes, a, b), likeness(codes, b, a)) {
             alike.entry(a).or_default().insert(b, found);
+            alike.entry(b).or_default().insert(a, turned);
         }
     }
     let mut families = Vec::new();
@@ -92,12 +103,11 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Family<'t, 'a>> {
         let mut near: Vec<_> = near.iter().collect();
         near.sort_by_key(|&(&other, (_, params))| (cost(params), other));
         let mut family = Family { center, others: Vec::new(), params: Vec::new(), shared: usize::MAX };
+        let mut files = BTreeSet::from([center.file()]);
         for (&other, (shared, params)) in near {
             let all = joined(&family.params, params);
             let shared = family.shared.min(*shared);
-            if is_worth_it(shared, &all, family.others.len() + 2)
-                && family.members().all(|member| codes.may_share(member, other))
-            {
+            if is_worth_it(shared, &all, family.others.len() + 2) && codes.joins(&mut files, other) {
                 family.others.push((other, params.clone()));
                 (family.params, family.shared) = (all, shared);
             }

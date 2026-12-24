@@ -6,14 +6,14 @@ error[repeated-logic]: `minutes` and `hours` are the same code but for 2 places
    = legit if: the functions are alike by chance and each will change for reasons of its own
 
 error[repeated-logic]: `printUser` writes out what `describeTag` in src/lib.ts does
-  --> src/labels.ts:5:9
+  --> src/labels.ts:5:3
    = evidence: each place has the body of `describeTag`, which is at src/lib.ts:11:17
    = evidence: src/labels.ts:5-10: `describeTag(user.name, 12)` in `printUser`
    = fix: import `describeTag` from `src/lib.ts` and call it instead
    = legit if: this code should not follow when `describeTag` changes
 
-error[repeated-logic]: `mailReport`, `countReport` share 3 statements
-  --> src/reports.ts:5:9
+error[repeated-logic]: `mailReport` and `countReport` share 3 statements
+  --> src/reports.ts:5:3
    = evidence: src/reports.ts:5-13: `mailReport`
    = evidence: src/reports.ts:18-26: `countReport`
    = fix: extract them into a function in this file, and use it in each

@@ -5,11 +5,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use tsrs_ast::{self as ast, FunctionFlags, Kind, ModifierFlags, Node, NodeFlags, Symbol, SymbolFlags};
-use tsrs_checker::types::TypeFlags;
-use tsrs_core::P;
+use tsrs_checker::Type;
+use tsrs_checker::types::{TypeFlags, TypeFormatFlags};
+use tsrs_core::{P, tspath};
 
 use super::{Extractor, intern, is_const_type_reference, key_name, literal, node_end, source_text, token_pos_in};
-use crate::code::{CodeKind, CodeNode, CodeTree, Local};
+use crate::code::{AWAIT_USING, CodeKind, CodeNode, CodeTree, Local, USING};
 use crate::facts::{BodyShape, Callee, SymbolKey};
 
 /// Symbols that a function body declares and that renaming leaves the same.
@@ -41,9 +42,17 @@ impl Extractor<'_> {
         let Some(key) = self.decl_key(declaration) else {
             return;
         };
-        let mut builder = Builder::new(function, Vec::new());
+        let mut builder = Builder { own: Some(key.clone()), ..Builder::new(function, Vec::new()) };
         self.function_code(&mut builder, function, 0);
-        let returns = if self.returns_anything(body) { self.declared_result(function, &builder) } else { None };
+        // A variable has one signature, that of the function it holds.
+        let symbol = declaration.symbol().filter(|_| declaration.kind() != Kind::VariableDeclaration);
+        let declarations = symbol.map_or(&[][..], |symbol| symbol.get().declarations());
+        let others: Vec<P<Node>> = declarations.iter().copied().filter(|&other| other != declaration).collect();
+        let contract = if others.is_empty() {
+            self.contract(declaration, function, body, &builder)
+        } else {
+            Some(self.signatures_code(&others))
+        };
         let statement = declaration.parent().and_then(|list| list.parent());
         let exported = !is_method
             && (ast::has_syntactic_modifier(declaration, ModifierFlags::Export)
@@ -54,23 +63,59 @@ impl Extractor<'_> {
             key,
             at: self.name_loc(declaration),
             hash: (count >= min_copy).then(|| builder.tree.hash()),
-            returns,
+            contract,
             callee: if is_method { Callee::Method } else { Callee::Function },
             exported,
             nested: ast::get_containing_function(declaration).is_some(),
             deprecated: ast::is_deprecated_declaration(declaration),
             is_async: super::is_async_fn(function),
             is_generator: is_generator(function),
+            overloaded: !others.is_empty(),
             tree: self.code.then_some(builder.tree),
         });
     }
 
-    /// The code of the declared return type, unless it is a type guard, which the tree of the function holds.
-    fn declared_result(&mut self, function: P<Node>, builder: &Builder) -> Option<u64> {
+    /// What the function promises beyond what its code shows: the type of the variable that holds it, or a declared
+    /// return type that the body fits without being it, such as `"a" | "b"` or the type for a parsed JSON text.
+    fn contract(&mut self, declaration: P<Node>, function: P<Node>, body: P<Node>, builder: &Builder) -> Option<u64> {
+        if declaration.kind() == Kind::VariableDeclaration
+            && let Some(annotation) = declaration.type_node()
+        {
+            return Some(self.type_node_code(annotation, function, builder));
+        }
         let annotation = function.type_node().filter(|node| node.kind() != Kind::TypePredicate)?;
+        if self.returns_anything(body) {
+            return Some(self.type_node_code(annotation, function, builder));
+        }
+        let ty = self.checker.get_type_from_type_node_exported(annotation);
+        let arms = if ty.flags().contains(TypeFlags::Union) { ty.types() } else { &[ty][..] };
+        let is_primitive = |arm: &P<Type>| !arm.flags().intersects(TypeFlags::Object | TypeFlags::Instantiable);
+        // Written out, whatever an alias for it is called.
+        let flags = TypeFormatFlags::InTypeAlias | TypeFormatFlags::NoTruncation;
+        arms.iter().all(is_primitive).then(|| label(&self.checker.type_to_string_ex_exported(ty, None, flags, None)))
+    }
+
+    /// The code of the signatures that a caller sees, or of what else is merged with the function.
+    fn signatures_code(&mut self, others: &[P<Node>]) -> u64 {
+        let codes: Vec<u64> = others
+            .iter()
+            .map(|&other| {
+                let mut builder = Builder::new(other, Vec::new());
+                if ast::is_function_like(other) {
+                    self.function_code(&mut builder, other, 4);
+                } else {
+                    self.code_node(&mut builder, other);
+                }
+                builder.tree.hash()
+            })
+            .collect();
+        label(&codes)
+    }
+
+    fn type_node_code(&mut self, annotation: P<Node>, function: P<Node>, builder: &Builder) -> u64 {
         let mut own = Builder::new(function, builder.locals.clone());
         self.code_node(&mut own, annotation);
-        Some(own.tree.hash())
+        own.tree.hash()
     }
 
     /// Whether a function returns a value that fits any declared type, such as the result of `JSON.parse`.
@@ -87,8 +132,8 @@ impl Extractor<'_> {
         })
     }
 
-    /// Records the tree of a function that code cannot call by a name: a route handler or another callback, or the
-    /// value of a class field.
+    /// Records the tree of a function that code cannot call by a name: a route handler or another callback, the value
+    /// of a class field, or an accessor.
     pub(super) fn unnamed_shape(&mut self, function: P<Node>) {
         let Some(body) = function.body() else {
             return;
@@ -98,7 +143,8 @@ impl Extractor<'_> {
         }
         let field = super::ascend_parens(function)
             .map(|(parent, _)| parent)
-            .filter(|parent| parent.kind() == Kind::PropertyDeclaration);
+            .filter(|parent| parent.kind() == Kind::PropertyDeclaration)
+            .or_else(|| matches!(function.kind(), Kind::GetAccessor | Kind::SetAccessor).then_some(function));
         let (key, at) = match field.and_then(|field| Some((self.decl_key(field)?, self.name_loc(field)))) {
             Some(named) => named,
             None => {
@@ -116,13 +162,14 @@ impl Extractor<'_> {
             key,
             at,
             hash: None,
-            returns: None,
+            contract: None,
             callee: Callee::Unnamed,
             exported: false,
             nested: false,
             deprecated: false,
             is_async: super::is_async_fn(function),
             is_generator: is_generator(function),
+            overloaded: false,
             tree: Some(builder.tree),
         });
     }
@@ -162,6 +209,18 @@ impl Extractor<'_> {
     fn code_node(&mut self, builder: &mut Builder, node: P<Node>) {
         let node = skip_erased(node);
         let kind = node.kind();
+        // A path from this file, and a text whose tag sees how it is written.
+        if let Some(text) = string_literal(node) {
+            let own = if is_module_path(node) {
+                label(&module_path(node, text))
+            } else if node.parent().is_some_and(|parent| parent.kind() == Kind::TaggedTemplateExpression) {
+                label(&source_text(node))
+            } else {
+                label(&literal(node))
+            };
+            builder.leaf(CodeKind::Literal, own, label(&Kind::StringLiteral), node);
+            return;
+        }
         if kind == Kind::ImportType
             && let Some(name) = node.as_import_type_node().qualifier
         {
@@ -174,7 +233,11 @@ impl Extractor<'_> {
             builder.close(at);
             return;
         }
-        if ast::is_type_node(node) {
+        if kind == Kind::TypeOperator {
+            self.parts(builder, CodeKind::Type, label(&(kind, node.as_type_operator_node().operator)), 0, node);
+            return;
+        }
+        if ast::is_type_node(node) || kind == Kind::TypeParameter {
             self.parts(builder, CodeKind::Type, label(&kind), 0, node);
             return;
         }
@@ -188,12 +251,18 @@ impl Extractor<'_> {
             Kind::RegularExpressionLiteral | Kind::TemplateHead | Kind::TemplateMiddle | Kind::TemplateTail => {
                 builder.leaf(CodeKind::Literal, label(&source_text(node)), label(&kind), node);
             }
-            // By words, so that reflowing the text does not tell two copies apart.
             Kind::JsxText => {
-                let words: Vec<_> = node.as_jsx_text().text().split_whitespace().collect();
-                if !words.is_empty() {
-                    builder.leaf(CodeKind::Literal, label(&words), label(&kind), node);
+                let text = jsx_text(node.as_jsx_text().text());
+                if !text.is_empty() {
+                    builder.leaf(CodeKind::Literal, label(&text), label(&kind), node);
                 }
+            }
+            Kind::MetaProperty => {
+                let file = file_name(node);
+                builder.leaf(CodeKind::Literal, label(&(source_text(node), file)), label(&kind), node);
+            }
+            Kind::JsxExpression if node.as_jsx_expression().dot_dot_dot_token.is_some() => {
+                self.parts(builder, CodeKind::Build, label(&kind), label(&kind), node);
             }
             Kind::JsxClosingElement | Kind::JsxClosingFragment | Kind::EmptyStatement => {}
             Kind::VariableStatement => {
@@ -203,19 +272,41 @@ impl Extractor<'_> {
                 self.children(builder, node);
             }
             Kind::VariableDeclaration => {
-                let at = builder.open(CodeKind::Let, 0, 0, node);
+                let at = builder.open(CodeKind::Let, declared_with(node), 0, statement_of(node).unwrap_or(node));
+                builder.ends_at(at, node);
                 for part in node.name().into_iter().chain(node.initializer()) {
                     self.code_node(builder, part);
                 }
                 builder.close(at);
             }
-            Kind::FunctionDeclaration | Kind::FunctionExpression => {
+            // Like `const name = function () {}`.
+            Kind::FunctionDeclaration => {
+                let at = builder.open(CodeKind::Let, 0, 0, node);
+                if let Some(name) = node.name() {
+                    self.code_node(builder, name);
+                }
                 self.function_code(builder, node, 1);
+                builder.close(at);
             }
+            Kind::FunctionExpression => self.function_code(builder, node, 1),
             Kind::ArrowFunction => self.function_code(builder, node, 2),
             Kind::MethodDeclaration | Kind::GetAccessor | Kind::SetAccessor => {
-                let name = node.name().map_or("", key_name);
-                let at = builder.open(CodeKind::Field, label(&(kind, name)), label(&(kind, name)), node);
+                let mut marks = Vec::new();
+                let mut decorators = Vec::new();
+                node.for_each_child(&mut |child| {
+                    if is_mark(child) {
+                        marks.push(child.kind());
+                    } else if child.kind() == Kind::Decorator {
+                        decorators.push(child);
+                    }
+                    false
+                });
+                let own = label(&(kind, marks, node.name().and_then(plain_name)));
+                let at = builder.open(CodeKind::Field, own, own, node);
+                self.computed_name(builder, node.name());
+                for decorator in decorators {
+                    self.code_node(builder, decorator);
+                }
                 self.function_code(builder, node, 3);
                 builder.close(at);
             }
@@ -223,9 +314,11 @@ impl Extractor<'_> {
             Kind::BindingElement => {
                 // `{ name }` and `{ title }` read different properties, whatever the locals are called.
                 let in_object = node.parent().is_some_and(|parent| parent.kind() == Kind::ObjectBindingPattern);
-                let property = in_object.then(|| node.property_name_or_name().map_or("", key_name));
+                let name = node.property_name_or_name().filter(|_| in_object);
+                let property = name.and_then(plain_name);
                 let own = label(&(property, node.as_binding_element().dot_dot_dot_token().is_some()));
                 let at = builder.open(CodeKind::Field, own, own, node);
+                self.computed_name(builder, name);
                 for part in node.name().into_iter().chain(node.initializer()) {
                     self.code_node(builder, part);
                 }
@@ -312,8 +405,24 @@ impl Extractor<'_> {
                 | Kind::WhileStatement
                 | Kind::DoStatement
         );
+        if node.kind() == Kind::ForStatement {
+            // Which of the three parts are there.
+            let parts = node.as_for_statement();
+            let there = [parts.initializer, parts.condition, parts.incrementor].map(|part| part.is_some());
+            builder.leaf(CodeKind::Other, label(&there), 0, node);
+        }
         node.for_each_child(&mut |child| {
             if is_mark(child) {
+                return false;
+            }
+            // `for (name of names)` assigns a variable that was there before.
+            let is_target = matches!(node.kind(), Kind::ForInStatement | Kind::ForOfStatement)
+                && node.as_for_in_or_of_statement().initializer == child
+                && child.kind() != Kind::VariableDeclarationList;
+            if is_target {
+                let at = builder.open(CodeKind::Assign, label(&node.kind()), 0, child);
+                self.code_node(builder, child);
+                builder.close(at);
                 return false;
             }
             // Braces around a single statement make no difference.
@@ -333,65 +442,88 @@ impl Extractor<'_> {
         let Some(name) = node.name() else {
             return;
         };
-        let computed = name.kind() == Kind::ComputedPropertyName;
-        let own = if computed { label(&name.kind()) } else { label(&key_name(name)) };
+        let own = label(&plain_name(name));
         let at = builder.open(CodeKind::Field, own, own, node);
-        if computed {
-            self.children(builder, name);
-        }
+        self.computed_name(builder, Some(name));
         if node.kind() == Kind::ShorthandPropertyAssignment {
             let symbol = self.checker.get_shorthand_assignment_value_symbol(Some(node));
-            let symbol = symbol.map(|symbol| super::resolve_alias(self.checker, symbol));
             self.symbol_code(builder, name, symbol, CodeKind::Local);
+            if let Some(default) = node.as_shorthand_property_assignment().object_assignment_initializer.get() {
+                self.code_node(builder, default);
+            }
         } else if let Some(value) = node.initializer() {
             self.code_node(builder, value);
         }
         builder.close(at);
     }
 
+    fn computed_name(&mut self, builder: &mut Builder, name: Option<P<Node>>) {
+        if let Some(name) = name.filter(|name| name.kind() == Kind::ComputedPropertyName) {
+            self.children(builder, name);
+        }
+    }
+
     /// `object.name`: which property it is depends on what declares it. The fields of two classes that methods read
-    /// through `this` are the same when their names and types are.
+    /// through `this` are the same when their names and types are. The last bit of the label tells `?.` from `.`.
     fn member_code(&mut self, builder: &mut Builder, node: P<Node>) {
         let (Some(name), Some(object)) = (node.name(), node.expression()) else {
             return;
         };
-        let optional = node.question_dot_token().is_some();
         let text = name.text();
-        let declaration = self.resolve_decl(name).filter(|&found| !ast::is_node_descendant_of(found, builder.function));
-        let own = declaration.and_then(|declaration| {
-            if this_property_access(name).is_some() && is_instance_field_decl(declaration) {
-                let field = self.checker.get_type_at_location(node);
-                if let Some(ty) = self.type_name(field) {
-                    return Some(label(&(4u8, optional, text, ty.qualified)));
-                }
-            }
-            let owner = declaration.parent().filter(|owner| owner.kind() == Kind::InterfaceDeclaration);
-            if let Some(owner) = owner.and_then(|owner| self.type_code(owner)) {
-                return Some(label(&(5u8, optional, text, owner)));
-            }
-            Some(label(&(1u8, optional, self.decl_key(declaration)?)))
-        });
-        let own = own.unwrap_or_else(|| label(&(2u8, optional, text)));
-        let at = builder.open(CodeKind::Member, own, label(&(optional, text)), node);
+        let own = self.property(builder, node, name).unwrap_or_else(|| label(&(2u8, text)));
+        let optional = u64::from(node.question_dot_token().is_some());
+        let at = builder.open(CodeKind::Member, own & !1 | optional, label(&(optional, text)), node);
         self.code_node(builder, object);
         builder.close(at);
     }
 
+    fn property(&mut self, builder: &Builder, access: P<Node>, name: P<Node>) -> Option<u64> {
+        let text = name.text();
+        let declaration =
+            self.resolve_decl(name).filter(|&found| !ast::is_node_descendant_of(found, builder.function))?;
+        if this_property_access(name).is_some() && is_instance_field_decl(declaration) {
+            let field = self.checker.get_type_at_location(access);
+            if let Some(ty) = self.type_name(field) {
+                return Some(label(&(4u8, text, ty.qualified)));
+            }
+        }
+        let owner = declaration.parent();
+        let interface = owner.filter(|owner| owner.kind() == Kind::InterfaceDeclaration);
+        if let Some(code) = interface.and_then(|interface| self.type_code(interface)) {
+            return Some(label(&(5u8, text, code)));
+        }
+        if let Some(key) = self.decl_key(declaration) {
+            return Some(builder.declared(&key));
+        }
+        // `slice` of a string and `slice` of an array. A read-only list has the same methods as a plain one.
+        let owner = owner.and_then(|owner| owner.name()).filter(|name| name.kind() == Kind::Identifier);
+        let owner = owner.map_or("", |name| name.text());
+        Some(label(&(6u8, text, owner.strip_prefix("Readonly").unwrap_or(owner), file_name(declaration))))
+    }
+
     fn name_code(&mut self, builder: &mut Builder, name: P<Node>) {
-        let symbol = self.resolve(name);
+        let symbol = self.checker.get_symbol_at_location_exported(name);
         let role = if ast::is_declaration_name(name) { CodeKind::Binding } else { CodeKind::Local };
         self.symbol_code(builder, name, symbol, role);
     }
 
     /// A local goes by the order it first appears in, a project declaration outside the function by its key, a
-    /// constant by its value, and anything else, such as a lib global, by its text.
+    /// constant by its value, an import from a package by the names of both, and anything else, such as a lib global,
+    /// by its text.
     fn symbol_code(&mut self, builder: &mut Builder, name: P<Node>, symbol: Option<P<Symbol>>, role: CodeKind) {
         let text = name.text();
-        let loose = label(&text);
+        let import = symbol.and_then(imported);
+        let loose = label(&import.as_ref().map_or(text, |(_, name)| name));
+        let foreign = match (&import, text) {
+            (Some(import), _) => label(&(7u8, import)),
+            (None, "__dirname" | "__filename") => label(&(7u8, text, file_name(name))),
+            _ => label(&(2u8, text)),
+        };
+        let resolved = symbol.map(|symbol| super::resolve_alias(self.checker, symbol));
         let Some((symbol, declaration)) =
-            symbol.and_then(|symbol| Some((symbol, symbol.declarations().first().copied()?)))
+            resolved.and_then(|symbol| Some((symbol, symbol.declarations().first().copied()?)))
         else {
-            builder.leaf(CodeKind::Outer, label(&(2u8, text)), loose, name);
+            builder.leaf(CodeKind::Outer, foreign, loose, name);
             return;
         };
         let inside = ast::is_node_descendant_of(declaration, builder.function);
@@ -406,18 +538,29 @@ impl Extractor<'_> {
             builder.leaf(role, index as u64, 0, name);
             return;
         }
-        let key: Option<SymbolKey> = if inside { None } else { self.decl_key(declaration) };
-        let captured = !inside && symbol.flags().intersects(LOCALS) && is_local_declaration(declaration);
-        let value = match primitive_const_hash(declaration).filter(|_| !inside) {
-            None if !inside && !builder.is_type => self.type_code(declaration),
+        if inside {
+            builder.leaf(CodeKind::Outer, foreign, loose, name);
+            return;
+        }
+        let value = match primitive_const_hash(declaration) {
+            None if !builder.is_type => self.type_code(declaration),
             value => value,
         };
-        let own = match (value, key) {
+        let own = match (value, self.decl_key(declaration)) {
             (Some(value), _) => label(&(3u8, value)),
-            (None, Some(key)) => label(&(1u8, key)),
-            (None, None) => label(&(2u8, text)),
+            (None, Some(key)) => builder.declared(&key),
+            (None, None) => foreign,
         };
-        builder.leaf(if captured { CodeKind::Captured } else { CodeKind::Outer }, own, loose, name);
+        let is_variable = declaration.kind() == Kind::VariableDeclaration
+            && !ast::get_combined_node_flags(declaration).intersects(NodeFlags::Constant);
+        let kind = if symbol.flags().intersects(LOCALS) && is_local_declaration(declaration) {
+            CodeKind::Captured
+        } else if is_variable {
+            CodeKind::State
+        } else {
+            CodeKind::Outer
+        };
+        builder.leaf(kind, own, loose, name);
     }
 
     /// The code of an interface or a type alias, with its name: two files that both declare
@@ -445,30 +588,39 @@ impl Extractor<'_> {
     }
 
     fn local(&mut self, name: P<Node>) -> Local {
+        let unknown = Local { ty: None, primitives: "".into(), nullable: true, literal: false, read_only: false };
         if !self.code {
-            return Local { primitives: None, nullable: false };
+            return unknown;
         }
         let ty = self.checker.get_type_at_location(name);
         let arms = if ty.flags().contains(TypeFlags::Union) { ty.types() } else { &[ty][..] };
         let mut primitives = BTreeSet::new();
-        let mut nullable = false;
+        let (mut nullable, mut literal) = (false, false);
         for arm in arms {
             let flags = arm.flags();
-            nullable |= flags.intersects(TypeFlags::Undefined | TypeFlags::Null);
             if flags.intersects(TypeFlags::Instantiable | TypeFlags::AnyOrUnknown) {
-                return Local { primitives: None, nullable: true };
+                return unknown;
             }
+            nullable |= flags.intersects(TypeFlags::Undefined | TypeFlags::Null);
+            literal |= flags.intersects(TypeFlags::StringLiteral | TypeFlags::NumberLiteral);
             let names = [
                 (TypeFlags::StringLike, "string"),
                 (TypeFlags::NumberLike, "number"),
                 (TypeFlags::BooleanLike, "boolean"),
                 (TypeFlags::BigIntLike, "bigint"),
                 (TypeFlags::ESSymbolLike, "symbol"),
-                (TypeFlags::Object | TypeFlags::Intersection, ""),
             ];
             primitives.extend(names.iter().filter(|(kind, _)| flags.intersects(*kind)).map(|&(_, name)| name));
         }
-        Local { primitives: Some(intern(&primitives.into_iter().collect::<Vec<_>>().join(" | "))), nullable }
+        let name = self.type_name(ty).map(|name| name.qualified);
+        let writable = name.as_deref().map(|name| name.strip_prefix("readonly ").unwrap_or(name));
+        Local {
+            ty: writable.map(label),
+            primitives: intern(&primitives.into_iter().collect::<Vec<_>>().join(" | ")),
+            nullable,
+            literal,
+            read_only: writable != name.as_deref(),
+        }
     }
 }
 
@@ -483,8 +635,99 @@ fn skip_erased(mut node: P<Node>) -> P<Node> {
         let Some(inner) = inner else {
             return node;
         };
+        // `(user?.address).city` fails without a user, and `user?.address.city` does not.
+        let ends_chain = node.kind() == Kind::ParenthesizedExpression
+            && inner.flags().contains(NodeFlags::OptionalChain)
+            && node.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    Kind::PropertyAccessExpression | Kind::ElementAccessExpression | Kind::CallExpression
+                ) && parent.expression() == Some(node)
+            });
+        if ends_chain {
+            return node;
+        }
         node = inner;
     }
+}
+
+/// The text of a string literal itself, not of a constant or an assertion around it.
+fn string_literal(node: P<Node>) -> Option<&'static str> {
+    matches!(node.kind(), Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral).then(|| node.text())
+}
+
+fn file_name(node: P<Node>) -> &'static str {
+    ast::get_source_file_of_node(node).map_or("", |file| file.get().file_name())
+}
+
+/// Whether a string names a module: in `import("./a")`, `require("./a")` or the type `import("./a")`.
+fn is_module_path(literal: P<Node>) -> bool {
+    let Some(parent) = literal.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        Kind::CallExpression => parent.expression().is_some_and(|callee| {
+            callee.kind() == Kind::ImportKeyword || callee.kind() == Kind::Identifier && callee.text() == "require"
+        }),
+        Kind::LiteralType => parent.parent().is_some_and(|outer| outer.kind() == Kind::ImportType),
+        _ => false,
+    }
+}
+
+/// A module by its path, which for a relative one depends on the file that names it.
+fn module_path(node: P<Node>, specifier: &str) -> String {
+    if !specifier.starts_with('.') {
+        return specifier.strip_prefix("node:").unwrap_or(specifier).to_owned();
+    }
+    let dir = tspath::get_directory_path(file_name(node));
+    tspath::normalize_path(&tspath::combine_paths(&dir, &[specifier]))
+}
+
+/// The module and the exported name behind an imported name.
+fn imported(symbol: P<Symbol>) -> Option<(String, &'static str)> {
+    let &import = symbol.declarations().first()?;
+    let name = match import.kind() {
+        Kind::ImportSpecifier => import.property_name_or_name()?.text(),
+        Kind::ImportClause => "default",
+        Kind::NamespaceImport => "*",
+        _ => return None,
+    };
+    let declaration = ast::find_ancestor(import, |node| node.kind() == Kind::ImportDeclaration)?;
+    let specifier = string_literal(declaration.as_import_declaration().module_specifier)?;
+    Some((module_path(import, specifier), name))
+}
+
+/// The name of a property, unless it is computed.
+fn plain_name(name: P<Node>) -> Option<&'static str> {
+    (name.kind() != Kind::ComputedPropertyName).then(|| key_name(name))
+}
+
+/// The text that JSX shows: line breaks and the spaces around them do not count, other spaces do.
+fn jsx_text(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let last = lines.len().saturating_sub(1);
+    let shown = lines.iter().enumerate().map(|(at, line)| {
+        let line = if at == 0 { line } else { line.trim_start() };
+        if at == last { line } else { line.trim_end() }
+    });
+    shown.filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// How a variable is declared. `let` and `const` do the same in code that compiles.
+fn declared_with(declaration: P<Node>) -> u64 {
+    let flags = ast::get_combined_node_flags(declaration);
+    if flags.contains(NodeFlags::Using) {
+        if flags.contains(NodeFlags::AwaitUsing) { AWAIT_USING } else { USING }
+    } else {
+        u64::from(!flags.intersects(NodeFlags::Let | NodeFlags::Const))
+    }
+}
+
+/// The statement of a variable that is declared first in it.
+fn statement_of(declaration: P<Node>) -> Option<P<Node>> {
+    let list = declaration.parent().filter(|list| list.kind() == Kind::VariableDeclarationList)?;
+    let first = list.as_variable_declaration_list().declarations.nodes().first().copied();
+    list.parent().filter(|statement| statement.kind() == Kind::VariableStatement && first == Some(declaration))
 }
 
 /// Whether a child only says what kind of node its parent is.
@@ -520,11 +763,25 @@ struct Builder {
     locals: Vec<P<Symbol>>,
     /// The tree is of a type declaration.
     is_type: bool,
+    /// The function itself, which may call itself.
+    own: Option<SymbolKey>,
 }
 
 impl Builder {
     fn new(function: P<Node>, locals: Vec<P<Symbol>>) -> Self {
-        Self { function, tree: CodeTree::default(), locals, is_type: false }
+        Self { function, tree: CodeTree::default(), locals, is_type: false, own: None }
+    }
+
+    /// The label of something that the project declares. Two functions that call themselves do the same.
+    fn declared(&self, key: &SymbolKey) -> u64 {
+        if self.own.as_ref() == Some(key) { label(&8u8) } else { label(&(1u8, key)) }
+    }
+
+    /// Moves the end of an open node to that of another.
+    fn ends_at(&mut self, at: usize, node: P<Node>) {
+        if let Some(open) = self.tree.nodes.get_mut(at) {
+            open.stop = node_end(node);
+        }
     }
 
     fn open(&mut self, kind: CodeKind, label: u64, loose: u64, node: P<Node>) -> usize {

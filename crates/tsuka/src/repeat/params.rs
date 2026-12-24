@@ -47,6 +47,14 @@ pub(crate) struct Param {
     /// What each copy has, empty for a step that it lacks.
     pub(crate) a: String,
     pub(crate) b: String,
+    /// The places of the first copy that take it. None for a type that all of them fit, or a step it lacks.
+    places: BTreeSet<usize>,
+}
+
+impl Param {
+    pub(crate) fn new(need: Need, a: impl Into<String>, b: impl Into<String>) -> Self {
+        Self { need, a: a.into(), b: b.into(), places: BTreeSet::new() }
+    }
 }
 
 pub(crate) fn cost(params: &[Param]) -> usize {
@@ -68,7 +76,7 @@ pub(crate) fn own_members(code: &Code<'_>) -> Vec<Param> {
         members.insert(if code.kind(member) == CodeKind::Member { code.text(member) } else { "this" }.to_owned());
     }
     let calls_super = code.subtree(0).any(|at| code.kind(at) == CodeKind::This && code.text(at) == "super");
-    let own = |need, text: String| Param { need, b: text.clone(), a: text };
+    let own = |need, text: String| Param::new(need, text.clone(), text);
     if calls_super {
         vec![own(Need::Impossible, "super".to_owned())]
     } else if needs_object || members.len() > MAX_MEMBERS {
@@ -81,14 +89,30 @@ pub(crate) fn own_members(code: &Code<'_>) -> Vec<Param> {
     }
 }
 
-/// `known` with the parameters that `more` needs too. Both are seen from the same first copy.
+/// `known` with the parameters that `more` needs too. Both are seen from the same first copy. Two places share a
+/// parameter only when they have the same code in every copy.
 pub(crate) fn joined(known: &[Param], more: &[Param]) -> Vec<Param> {
-    let mut all = known.to_vec();
+    let part = |param: &Param, places: BTreeSet<usize>| Param { places, ..param.clone() };
+    let mut all: Vec<Param> = Vec::new();
+    for param in known {
+        let mut left = param.places.clone();
+        for other in more {
+            let both: BTreeSet<usize> = param.places.intersection(&other.places).copied().collect();
+            if !both.is_empty() {
+                left.retain(|place| !both.contains(place));
+                all.push(Param { need: param.need.max(other.need), ..part(param, both) });
+            }
+        }
+        if !left.is_empty() || param.places.is_empty() {
+            all.push(part(param, left));
+        }
+    }
+    let taken: BTreeSet<usize> = known.iter().flat_map(|param| &param.places).copied().collect();
     for param in more {
-        let same = |known: &&mut Param| known.a == param.a && (!param.a.is_empty() || known.b == param.b);
-        match all.iter_mut().find(same) {
-            Some(known) => known.need = known.need.max(param.need),
-            None => all.push(param.clone()),
+        let left: BTreeSet<usize> = param.places.difference(&taken).copied().collect();
+        let is_known = |known: &Param| known.places.is_empty() && known.a == param.a && known.b == param.b;
+        if !left.is_empty() || param.places.is_empty() && !known.iter().any(is_known) {
+            all.push(part(param, left));
         }
     }
     all
@@ -112,14 +136,18 @@ pub(crate) fn params(
                 _ => text,
             }
         };
-        let param = Param { need: need(a, b, hole, ranges), a: text(a, hole.a), b: text(b, hole.b) };
+        let mut param = Param::new(need(a, b, hole, ranges), text(a, hole.a), text(b, hole.b));
+        param.places.extend(hole.a);
         match params.iter_mut().find(|known| known.a == param.a && known.b == param.b) {
-            Some(known) => known.need = known.need.max(param.need),
+            Some(known) => {
+                known.need = known.need.max(param.need);
+                known.places.extend(param.places);
+            }
             None => params.push(param),
         }
     }
     if shared.other_types && !params.iter().any(|param| param.need == Need::Type) {
-        params.push(Param { need: Need::Type, a: String::new(), b: String::new() });
+        params.push(Param::new(Need::Type, "", ""));
     }
     params
 }
@@ -179,7 +207,10 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
             CodeKind::Yield => Need::Impossible,
             CodeKind::Local if is_inner(code.node(node).label) => Need::Function,
             // The function around may change it after the call.
-            CodeKind::Captured => Need::Function,
+            CodeKind::Captured | CodeKind::State => Need::Function,
+            CodeKind::Member if matches!(code.property(node), "length" | "size") && code.acts_before(at) => {
+                Need::Function
+            }
             // `state.user.name` may only be there after a check that the shared code makes.
             CodeKind::Member if runs_now && code.may_be_missing(node + 1) => Need::Function,
             CodeKind::Call if code.is_translation(node) => Need::Key,

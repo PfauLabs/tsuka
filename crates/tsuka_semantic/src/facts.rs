@@ -942,8 +942,9 @@ pub struct BodyShape {
     pub at: Location,
     /// Equal for functions with the same code, or `None` for one too small to be reported as a copy.
     pub hash: Option<u64>,
-    /// Hash of the declared return type. Two loaders that both `return JSON.parse(text)` differ only here.
-    pub returns: Option<u64>,
+    /// What the function promises beyond what its code shows. Two loaders that both `return JSON.parse(text)` differ
+    /// only here.
+    pub contract: Option<u64>,
     pub callee: Callee,
     pub exported: bool,
     /// Declared inside another function, so code elsewhere cannot name it.
@@ -953,6 +954,8 @@ pub struct BodyShape {
     pub is_async: bool,
     /// A call gives an iterator.
     pub is_generator: bool,
+    /// It has several signatures, or other declarations are merged with it.
+    pub overloaded: bool,
     pub tree: Option<CodeTree>,
 }
 

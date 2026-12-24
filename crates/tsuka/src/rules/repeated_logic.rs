@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use tsuka_semantic::code::CodeKind;
 use tsuka_semantic::facts::{Class, Location, SymbolKey};
 
-use super::{Check, callable_key, callable_name, list, snippet};
+use super::{Check, callable_key, callable_name, snippet};
 use crate::index::Index;
 use crate::repeat::{self, Block, Code, Codes, Family, Need, Param, Place, Repeat};
 use crate::{Finding, Profile, Rule};
@@ -51,6 +51,28 @@ impl Wording<'_> {
         place.code.location(place.nodes.start, place.nodes.start)
     }
 
+    /// `a`, `b` and `c`. Functions of the same name, such as two handlers called `run`, come with where they are.
+    fn names<'c>(&self, codes: impl Iterator<Item = &'c Code<'c>>) -> String {
+        const SHOWN: usize = 4;
+        let codes: Vec<_> = codes.collect();
+        let named = codes.iter().enumerate().map(|(at, code)| {
+            let (name, file, line) = (self.name(code), &code.body.at.file, code.body.at.line);
+            let is_known = codes.iter().take(at).any(|other| self.name(other) == name);
+            let is_near = codes.first().is_some_and(|first| first.body.at.file == *file);
+            match (is_known, is_near) {
+                (false, _) => format!("`{name}`"),
+                (true, true) => format!("`{name}` on line {line}"),
+                (true, false) => format!("`{name}` in {file}"),
+            }
+        });
+        let mut names: Vec<String> = named.take(SHOWN).collect();
+        let last = match codes.len().saturating_sub(SHOWN) {
+            0 => names.pop().unwrap_or_default(),
+            more => format!("{more} more"),
+        };
+        if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) }
+    }
+
     /// `src/a.ts:12-20`.
     fn span(&self, place: &Place<'_, '_>) -> String {
         let at = place.code.location(place.nodes.start, place.last);
@@ -65,17 +87,7 @@ impl Wording<'_> {
         let center = family.center;
         let (second, _) = family.others.first()?;
         let name = self.name(center);
-        // Two handlers called `run` say nothing without where the other one is.
-        let names = list(family.others.iter().map(|(other, _)| {
-            let (own, at) = (self.name(other), &other.body.at);
-            if own != name {
-                format!("`{own}`")
-            } else if at.file == center.body.at.file {
-                format!("`{own}` on line {}", at.line)
-            } else {
-                format!("`{own}` in {}", at.file)
-            }
-        }));
+        let names = self.names(family.members());
         let places = family.params.len();
         let mut evidence = vec![format!(
             "{} of the {} nodes of `{name}` are in all of them",
@@ -92,9 +104,9 @@ impl Wording<'_> {
             key: format!("{}~{}", self.key(center), self.key(second)),
             at: center.body.at.clone(),
             message: match places {
-                0 => format!("`{name}` and {names} are the same code"),
-                1 => format!("`{name}` and {names} are the same code but for 1 place"),
-                _ => format!("`{name}` and {names} are the same code but for {places} places"),
+                0 => format!("{names} are the same code"),
+                1 => format!("{names} are the same code but for 1 place"),
+                _ => format!("{names} are the same code but for {places} places"),
             },
             evidence,
             fix: format!(
@@ -114,16 +126,20 @@ impl Wording<'_> {
         let file = &helper.body.at.file;
         let mut evidence = vec![format!("each place has the body of `{name}`, which is at {}", helper.body.at)];
         for (place, arguments) in repeat.hosts.iter().take(MAX_PLACES) {
-            let host = place.code;
-            let arguments: Vec<_> = arguments.iter().map(|&at| snippet(host.text(at), MAX_TEXT)).collect();
-            let call = format!("{name}({})", arguments.join(", "));
+            let list = |nodes: &[usize]| {
+                nodes.iter().map(|&at| snippet(place.code.text(at), MAX_TEXT)).collect::<Vec<_>>().join(", ")
+            };
+            let wait = if helper.body.is_async { "await " } else { "" };
+            let types =
+                if arguments.types.is_empty() { String::new() } else { format!("<{}>", list(&arguments.types)) };
+            let call = format!("{wait}{name}{types}({})", list(&arguments.values));
             evidence.push(format!("{}: `{call}` in `{}`", self.span(place), self.name(place.code)));
         }
         evidence.extend(more(repeat.hosts.len()));
         let is_near = repeat.hosts.iter().all(|(place, _)| place.code.body.at.file == *file);
         Some(Finding {
             rule: &RULE,
-            key: format!("{}~{}", self.key(first.code), self.key(helper)),
+            key: format!("{}->{}", self.key(first.code), self.key(helper)),
             at: self.at(first),
             message: match others.len() {
                 0 => format!("`{}` writes out what `{name}` in {file} does", self.name(first.code)),
@@ -162,12 +178,18 @@ impl Wording<'_> {
         evidence.extend(more(block.others.len()));
         Some(Finding {
             rule: &RULE,
-            key: format!("{}~{}", self.key(block.first.code), self.key(second.code)),
+            // By its first statement: two functions may share several blocks.
+            key: format!(
+                "{}~{}({})",
+                self.key(block.first.code),
+                self.key(second.code),
+                snippet(block.first.code.text(block.first.nodes.start), MAX_TEXT)
+            ),
             at: self.at(&block.first),
             message: if functions.len() == 1 {
                 format!("`{name}` repeats {what} in {} places", block.others.len() + 1)
             } else {
-                format!("{} share {what}", list(functions.iter().map(|code| format!("`{}`", self.name(code)))))
+                format!("{} share {what}", self.names(functions.into_iter()))
             },
             evidence,
             fix: format!(

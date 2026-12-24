@@ -5,6 +5,7 @@ mod blocks;
 mod calls;
 mod families;
 mod params;
+mod passing;
 mod place;
 mod tree;
 mod unify;
@@ -35,8 +36,8 @@ pub(crate) struct Codes<'a> {
 }
 
 pub(crate) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Repeats<'t, 'a> {
-    let families = families::find(codes);
     let calls = calls::find(codes);
+    let families = families::find(codes, &calls);
     let blocks = blocks::find(codes, &families, &calls);
     Repeats { families, calls, blocks }
 }
@@ -49,6 +50,8 @@ impl<'a> Codes<'a> {
             let bodies = file.bodies.iter().filter(|body| !body.deprecated);
             all.extend(bodies.filter_map(|body| Some(Code::new(body, body.tree.as_ref()?, &file.source))));
         }
+        all.retain(Code::is_shallow);
+        {}
         all.sort_by(|a, b| a.body.key.cmp(&b.body.key));
         // `semantic-clone` reports the copies.
         let copies: BTreeSet<&SymbolKey> = index
@@ -88,13 +91,21 @@ impl<'a> Codes<'a> {
         self.index.owner_of(&code.body.key)?.extends.as_ref()
     }
 
-    /// Whether one function could hold the code of both.
-    fn may_share(&self, a: &Code<'_>, b: &Code<'_>) -> bool {
-        let (from, to) = (&*a.body.at.file, &*b.body.at.file);
-        !are_variants(from, to)
-            && (self.index.reaches(from, to)
-                || self.index.reaches(to, from)
-                || self.index.has_common_dependency(from, to))
+    /// Whether one function could hold the code of two files.
+    fn may_share(&self, a: &str, b: &str) -> bool {
+        a == b
+            || !are_variants(a, b)
+                && (self.index.reaches(a, b) || self.index.reaches(b, a) || self.index.has_common_dependency(a, b))
+    }
+
+    /// Whether the code of the file can join that of others, and adds it if so.
+    fn joins(&self, files: &mut BTreeSet<&'a str>, code: &Code<'a>) -> bool {
+        let file = code.file();
+        let joins = files.contains(file) || files.iter().all(|known| self.may_share(known, file));
+        if joins {
+            files.insert(file);
+        }
+        joins
     }
 }
 
@@ -108,12 +119,15 @@ fn are_variants(a: &str, b: &str) -> bool {
     if a == b {
         return false;
     }
-    if ["locales/", "i18n/", "lang/", "translations/"].iter().any(|dir| a.contains(dir) && b.contains(dir)) {
+    if is_translation(a) && is_translation(b) {
         return true;
     }
     // A copy of a whole file that is kept beside it.
     const KEPT: &[&str] = &[".production", ".legacy", ".deprecated", ".old", ".backup", ".copy"];
-    let is_kept_beside = |kept: &str, file: &str| KEPT.iter().any(|mark| kept.replacen(mark, "", 1) == file);
+    let is_kept_beside = |kept: &str, file: &str| {
+        let is_mark = |mark: &&str| kept.len() == file.len() + mark.len() && kept.replacen(*mark, "", 1) == file;
+        KEPT.iter().any(|mark| is_mark(&mark))
+    };
     if is_kept_beside(a, b) || is_kept_beside(b, a) {
         return true;
     }
@@ -121,11 +135,26 @@ fn are_variants(a: &str, b: &str) -> bool {
     parts(a).zip(parts(b)).any(|(x, y)| x != y && is_version(x) && is_version(y))
 }
 
-/// Every two items of a list, in its order. In a long list only neighbours: what is everywhere tells nothing apart.
+/// Every two items of a list, in its order. In a long one each goes with the next and with the first, which is enough
+/// to find a group of functions that are all alike.
 fn near_pairs<T>(list: &[T]) -> impl Iterator<Item = (&T, &T)> {
     const COMMON: usize = 24;
-    let reach = if list.len() > COMMON { 1 } else { COMMON };
-    list.iter().enumerate().flat_map(move |(at, a)| list.iter().skip(at + 1).take(reach).map(move |b| (a, b)))
+    let is_long = list.len() > COMMON;
+    let reach = if is_long { 1 } else { COMMON };
+    let near = list.iter().enumerate();
+    let near = near.flat_map(move |(at, a)| list.iter().skip(at + 1).take(reach).map(move |b| (a, b)));
+    let with_first = list.iter().skip(2).filter(move |_| is_long).filter_map(|b| Some((list.first()?, b)));
+    near.chain(with_first)
+}
+
+/// Whether a file holds the texts of one language, such as `locales/pt-BR.ts`.
+fn is_translation(path: &str) -> bool {
+    const DIRS: &[&str] = &["locale", "locales", "i18n", "lang", "langs", "translations"];
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or("").split('.').next().unwrap_or("");
+    let language = name.split(['-', '_']).next().unwrap_or("");
+    let is_language = matches!(language.len(), 2 | 3) && language.chars().all(|c| c.is_ascii_lowercase());
+    is_language && parts.any(|dir| DIRS.contains(&dir))
 }
 
 /// Pairs that have code of the same shape, each in the order of the list.
