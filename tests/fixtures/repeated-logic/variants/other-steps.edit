@@ -1,0 +1,9 @@
+Most of the code differs, so the functions are not copies.
+
+--- src/hours.ts
+  const count = Number.parseInt(found[1], 10);
+  return Number.isFinite(count) && count > 0 ? count * 3600 : undefined;
++++
+  const [whole, rest = "0"] = found[1].split(".");
+  const count = Number(whole) * 3600 + Number(rest.padEnd(2, "0")) * 36;
+  return count > 86400 ? undefined : count;

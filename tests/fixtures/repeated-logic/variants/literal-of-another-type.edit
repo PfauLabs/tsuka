@@ -1,0 +1,24 @@
+The function takes a number, and the copy has a text there.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export function describeTag(value: string, limit: number): string {
+  return String(limit + limit + limit).padStart(8, "0").concat(value.trim()).toUpperCase();
+}
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+  return String("a" + "a" + "a").padStart(8, "0").concat(user.name.trim()).toUpperCase();

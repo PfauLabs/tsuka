@@ -1,0 +1,37 @@
+Both extend one class, so a class between them and that one can hold the method.
+
+--- src/views.ts
++++
+import { log } from "./lib.js";
+
+class View {
+  open(name: string): string {
+    return name;
+  }
+}
+
+export class ListView extends View {
+  private mark = "list";
+
+  override open(name: string): string {
+    const text = super.open(name) + this.mark;
+    log("open", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("-") : parts.join("+");
+  }
+}
+
+export class TreeView extends View {
+  private mark = "tree";
+
+  override open(name: string): string {
+    const text = super.open(name) + this.mark;
+    log("open", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("_") : parts.join("+");
+  }
+}

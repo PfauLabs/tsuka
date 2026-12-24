@@ -1,0 +1,65 @@
+`super` is another class for each method, unlike `this.prefix`, which a function can take.
+
+--- src/classes.ts
++++
+import { log } from "./lib.js";
+
+class Plain {
+  greet(name: string): string {
+    return name;
+  }
+}
+
+class Loud {
+  greet(name: string): string {
+    return name.toUpperCase();
+  }
+}
+
+export class First extends Plain {
+  override greet(name: string): string {
+    const text = super.greet(name);
+    log("greet", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("-") : parts.join("+");
+  }
+}
+
+export class Second extends Loud {
+  override greet(name: string): string {
+    const text = super.greet(name);
+    log("greet", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("_") : parts.join("+");
+  }
+}
+
+export class Third {
+  constructor(private readonly prefix: string) {}
+
+  tell(name: string): string {
+    const text = this.prefix + name;
+    log("tell", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("-") : parts.join("+");
+  }
+}
+
+export class Fourth {
+  constructor(private readonly prefix: string) {}
+
+  tell(name: string): string {
+    const text = this.prefix + name;
+    log("tell", text, name.length);
+    const parts = text.split(" ").map((part) => part.trim());
+    const longest = Math.max(...parts.map((part) => part.length));
+    log("longest", longest, longest * 2 + 1);
+    return parts.length > 2 ? parts.join("_") : parts.join("+");
+  }
+}

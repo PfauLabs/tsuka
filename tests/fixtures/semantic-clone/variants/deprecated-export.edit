@@ -1,0 +1,11 @@
+Other files can import the exported copy, so that one stays, deprecated or not.
+
+--- src/billing/price.ts
+export function formatPrice(
++++
+function formatPrice(
+--- src/cart/total.ts
+export const showTotal
++++
+/** @deprecated */
+export const showTotal

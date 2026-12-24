@@ -1,0 +1,34 @@
+The call before it can change the id, so reading the id earlier may give another one.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export declare function save(user: User): void;
+
+export function describeTag(user: User, id: number): string {
+  save(user);
+  log("saved", id, user.name.trim());
+  return `${user.name.toUpperCase()}: ${id}`;
+}
+--- src/labels.ts
+import { log, type User }
++++
+import { log, save, type User }
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+  save(user);
+  log("saved", user.id, user.name.trim());
+  return `${user.name.toUpperCase()}: ${user.id}`;

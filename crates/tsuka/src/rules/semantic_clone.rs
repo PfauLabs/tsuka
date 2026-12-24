@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
+use tsuka_semantic::facts::{BodyShape, Callee};
 
-use tsuka_semantic::facts::BodyShape;
-
-use super::{Check, callable_key, callable_name, list};
+use super::{Check, callable_key, callable_name, distinct_keys, list};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
 
@@ -17,16 +15,8 @@ pub(super) const RULE: Rule = Rule {
 
 /// Clones in tests and generated code are left alone: that code is not checked.
 fn check(index: &Index<'_>) -> Vec<Finding> {
-    let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
-    for file in index.production_files() {
-        for body in &file.bodies {
-            groups.entry(body.hash).or_default().push(body);
-        }
-    }
     let mut findings = Vec::new();
-    for mut copies in groups.into_values().filter(|copies| copies.len() > 1) {
-        // Keep the public or exported copy, else the first.
-        copies.sort_by_key(|&body| (!index.is_public(&body.key), !body.exported, &body.at));
+    for copies in index.exact_copies() {
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };
@@ -47,26 +37,31 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 at: copy.at.clone(),
                 message: format!("`{removed}` repeats the logic of `{kept}` in {}", at.file),
                 evidence,
-                fix: fix(keeper, &kept, copy, &removed),
+                fix: fix(index, keeper, &kept, copy, &removed),
                 legit_if: "the copies are meant to change apart, for example in features owned by different teams"
                     .to_owned(),
                 autofix: Vec::new(),
             });
         }
     }
+    distinct_keys(&mut findings);
     findings
 }
 
-fn fix(keeper: &BodyShape, kept: &str, copy: &BodyShape, removed: &str) -> String {
+fn fix(index: &Index<'_>, keeper: &BodyShape, kept: &str, copy: &BodyShape, removed: &str) -> String {
     let file = &keeper.at.file;
-    if copy.is_method || keeper.is_method {
+    if copy.callee == Callee::Method || keeper.callee == Callee::Method {
         if removed == kept {
             "extract the shared logic into a helper function and call it from both methods".to_owned()
         } else {
             format!("extract the shared logic into a helper function and call it from `{removed}` and `{kept}`")
         }
+    } else if keeper.nested {
+        format!("move `{kept}` to where both places can call it, and call it instead of `{removed}`")
     } else if copy.at.file == *file {
         format!("call `{kept}` instead, and remove `{removed}`")
+    } else if !index.reaches(&copy.at.file, file) {
+        format!("move `{kept}` to a package that both depend on, and call it instead of `{removed}`")
     } else if keeper.exported {
         format!("call `{kept}` from `{file}` instead, and remove `{removed}`")
     } else {

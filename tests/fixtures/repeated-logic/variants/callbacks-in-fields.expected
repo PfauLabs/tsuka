@@ -1,0 +1,1 @@
++ error[repeated-logic]: `callback` and `callback` on line 19 are the same code but for 1 place

@@ -1,0 +1,1 @@
++ error[repeated-logic]: `on("join")` and `on("leave")` are the same code but for 2 places

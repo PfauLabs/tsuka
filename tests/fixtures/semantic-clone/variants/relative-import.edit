@@ -1,0 +1,18 @@
+The same path from another directory is another module.
+
+--- src/billing/price.ts
+  return `${currency} ${grouped}.${cents}`;
++++
+  void import("./rates.js");
+  return `${currency} ${grouped}.${cents}`;
+--- src/cart/total.ts
+  return `${unit} ${grouped}.${cents}`;
++++
+  void import("./rates.js");
+  return `${unit} ${grouped}.${cents}`;
+--- src/billing/rates.ts
++++
+export const rate = 1;
+--- src/cart/rates.ts
++++
+export const rate = 2;

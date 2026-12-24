@@ -1,0 +1,3 @@
++ error[repeated-logic]: src/cards/view.ts and src/rows/view.ts are mostly the same code
++ error[semantic-clone]: `footer` repeats the logic of `footer` in src/cards/view.ts
++ error[semantic-clone]: `order` repeats the logic of `order` in src/cards/view.ts

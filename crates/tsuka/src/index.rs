@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{
-    Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, ProgramFacts, Ref,
-    RefKind, SymbolKey,
+    BodyShape, Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, Package,
+    ProgramFacts, Ref, RefKind, SymbolKey,
 };
 
 pub(crate) struct Index<'a> {
@@ -17,6 +17,7 @@ pub(crate) struct Index<'a> {
     tests: BTreeSet<&'a str>,
     calls: BTreeMap<&'a SymbolKey, Vec<&'a Call>>,
     refs: BTreeMap<&'a SymbolKey, Vec<&'a Ref>>,
+    sent_as_text: BTreeSet<&'a SymbolKey>,
     null_cleanups: BTreeMap<&'a SymbolKey, Vec<&'a NullCleanup>>,
     reassigned_nullish: BTreeSet<&'a SymbolKey>,
     import_bindings: BTreeMap<&'a SymbolKey, Vec<&'a ImportBinding>>,
@@ -54,6 +55,7 @@ impl<'a> Index<'a> {
             tests: BTreeSet::new(),
             calls: BTreeMap::new(),
             refs: BTreeMap::new(),
+            sent_as_text: BTreeSet::new(),
             null_cleanups: BTreeMap::new(),
             reassigned_nullish: BTreeSet::new(),
             import_bindings: BTreeMap::new(),
@@ -73,6 +75,7 @@ impl<'a> Index<'a> {
             index.interfaces.extend(file.interfaces.iter().map(|interface| (&interface.key, interface)));
             index.extended_interfaces.extend(&file.extended_interfaces);
             index.reassigned_nullish.extend(&file.reassigned_nullish);
+            index.sent_as_text.extend(&file.sent_as_text);
             if matches!(file.kind, FileKind::Test | FileKind::Support) {
                 index.tests.insert(&file.path);
             }
@@ -123,6 +126,23 @@ impl<'a> Index<'a> {
         self.facts.files.iter().filter(|file| file.is_production())
     }
 
+    /// Groups of two or more functions with the same code.
+    pub(crate) fn exact_copies(&self) -> impl Iterator<Item = Vec<&'a BodyShape>> {
+        let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
+        for body in self.production_files().flat_map(|file| &file.bodies) {
+            if let Some(hash) = body.hash.filter(|_| !self.is_sent_as_text(&body.key)) {
+                groups.entry(hash).or_default().push(body);
+            }
+        }
+        let groups = groups.into_values().flat_map(by_contract).filter(|copies| copies.len() > 1);
+        groups.map(|mut copies| {
+            copies.sort_by_key(|&body| {
+                (body.nested, !self.is_public(&body.key), !body.exported, body.deprecated, &body.at)
+            });
+            copies
+        })
+    }
+
     pub(crate) fn calls_of(&self, key: &SymbolKey) -> &[&'a Call] {
         self.calls.get(key).map_or(&[], Vec::as_slice)
     }
@@ -145,6 +165,16 @@ impl<'a> Index<'a> {
 
     pub(crate) fn owner_of(&self, member: &SymbolKey) -> Option<&'a Class> {
         self.owners.get(member).copied()
+    }
+
+    /// The class whose `this` a function uses.
+    pub(crate) fn class_of(&self, body: &BodyShape) -> Option<&'a Class> {
+        self.owner_of(&body.key).or_else(|| self.classes.get(body.class.as_ref()?).copied())
+    }
+
+    /// Whether code sends the text of the function elsewhere, where nothing that it could call would be there.
+    pub(crate) fn is_sent_as_text(&self, function: &SymbolKey) -> bool {
+        self.sent_as_text.contains(function)
     }
 
     pub(crate) fn in_test(&self, at: &Location) -> bool {
@@ -198,6 +228,38 @@ impl<'a> Index<'a> {
         self.name_compares.contains(name)
     }
 
+    fn package(&self, file: &str) -> Option<(&str, &Package)> {
+        let packages = &self.facts.packages;
+        let mut dir = file;
+        while let Some((above, _)) = dir.rsplit_once('/') {
+            if let Some((key, package)) = packages.get_key_value(above) {
+                return Some((key, package));
+            }
+            dir = above;
+        }
+        packages.get_key_value("").map(|(key, package)| (key.as_str(), package))
+    }
+
+    /// Whether code in `from` can import from `to`: from its own package or from one that it depends on.
+    pub(crate) fn reaches(&self, from: &str, to: &str) -> bool {
+        match (self.package(from), self.package(to)) {
+            (Some((dir, package)), Some((other_dir, other))) => {
+                dir == other_dir || package.dependencies.contains(&other.name)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether both can import from a third package of the project.
+    pub(crate) fn has_common_dependency(&self, a: &str, b: &str) -> bool {
+        let (Some((_, a)), Some((_, b))) = (self.package(a), self.package(b)) else {
+            return false;
+        };
+        let both_use = |own: &Package| a.dependencies.contains(&own.name) && b.dependencies.contains(&own.name);
+        self.facts.packages.values().any(both_use)
+    }
+
     /// Walks `start` and its project `extends` chain up to 32 classes deep, stopping on any cycle.
     pub(crate) fn ancestors(&self, start: &SymbolKey) -> impl Iterator<Item = &'a Class> + use<'_, 'a> {
         let mut seen = BTreeSet::new();
@@ -229,6 +291,25 @@ impl<'a> Index<'a> {
         }
         result
     }
+}
+
+/// Splits copies that promise different things: a caller of one cannot call the other. A copy that promises nothing
+/// beyond its code goes with the first.
+fn by_contract(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
+    let mut groups: Vec<(Option<u64>, Vec<&BodyShape>)> = Vec::new();
+    // Those that promise something first, so that the others can go with them.
+    let (declared, inferred): (Vec<_>, Vec<_>) = copies.into_iter().partition(|copy| copy.contract.is_some());
+    for copy in declared {
+        match groups.iter_mut().find(|(contract, _)| *contract == copy.contract) {
+            Some((_, group)) => group.push(copy),
+            None => groups.push((copy.contract, vec![copy])),
+        }
+    }
+    match groups.first_mut() {
+        Some((_, first)) => first.extend(inferred),
+        None => groups.push((None, inferred)),
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
 }
 
 fn refs_by_target(facts: &ProgramFacts) -> BTreeMap<&SymbolKey, Vec<&Ref>> {

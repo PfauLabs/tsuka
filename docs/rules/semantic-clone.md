@@ -18,6 +18,7 @@ error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/bil
 ## When it stays silent
 
 - Small bodies below the node threshold, test files, and copies that look alike textually but resolve to different callees or declarations.
+- Functions that differ in `async`, in being a generator, in the declared type of an `any` that they return, or in the constraints of their type parameters. Copies with small changes are for [`repeated-logic`](repeated-logic.md).
 - Type guards with different predicate target types (`x is A` vs `x is B`) and bodies differing in unary operators (`+x` vs `-x`).
 - Generated, vendored, and support files. See [`tests/fixtures/semantic-clone/variants/`](../../tests/fixtures/semantic-clone/variants/).
 

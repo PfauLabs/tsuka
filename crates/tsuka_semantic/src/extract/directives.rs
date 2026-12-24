@@ -214,7 +214,8 @@ mod tests {
             ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
             ("src/a.ts".to_owned(), FileOverride::Replace(source.to_owned())),
         ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+        let facts =
+            analyze_overlay(dir.path(), &Options { checkers: Some(1), ..Options::default() }, &overlay).unwrap();
         let file = facts.files.iter().find(|file| file.path == "src/a.ts").unwrap();
         let scopes: Vec<_> = file.directives.iter().map(|directive| directive.scope.clone()).collect();
         assert_eq!(scopes, [DirectiveScope::Lines(4..=4), DirectiveScope::Lines(6..=6)]);
@@ -242,7 +243,8 @@ export const e = d;
             ("tsconfig.json".to_owned(), FileOverride::Replace(r#"{ "include": ["src"] }"#.to_owned())),
             ("src/a.ts".to_owned(), FileOverride::Replace(source.to_owned())),
         ]);
-        let facts = analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap();
+        let facts =
+            analyze_overlay(dir.path(), &Options { checkers: Some(1), ..Options::default() }, &overlay).unwrap();
         let file = facts.files.iter().find(|file| file.path == "src/a.ts").unwrap();
         let scopes: Vec<_> = file.directives.iter().map(|directive| directive.scope.clone()).collect();
         let expected = [3..=5, 6..=6, 8..=11, 12..=12, 14..=14].map(DirectiveScope::Lines);

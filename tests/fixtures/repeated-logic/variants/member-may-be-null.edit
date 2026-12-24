@@ -1,0 +1,38 @@
+The function takes a text, and the property may hold `null` instead.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export interface Box {
+  value: string | null;
+}
+
+export function describeTag(value: string, limit: number): string {
+  log("tag", limit, limit * 2 + 1);
+  return String(value).padStart(limit, "0").toUpperCase().trim();
+}
+--- src/labels.ts
+import { log, type User }
++++
+import { log, type Box }
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+export function printUser(box: Box): string {
+  log("print", box);
+  log("tag", 12, 12 * 2 + 1);
+  return String(box.value).padStart(12, "0").toUpperCase().trim();

@@ -1,0 +1,28 @@
+The length is read after the list has grown.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export function describeTag(tags: string[], count: number): string {
+  tags.push("last".padStart(8, "-"));
+  log("tags", count);
+  return `${tags.join(", ")} (${count})`;
+}
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+  user.tags.push("last".padStart(8, "-"));
+  log("tags", user.tags.length);
+  return `${user.tags.join(", ")} (${user.tags.length})`;

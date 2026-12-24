@@ -1,1 +1,2 @@
++ error[repeated-logic]: `formatSigned` writes out what `formatPrice` in src/billing/price.ts does
 + error[semantic-clone]: `showSigned` repeats the logic of `formatSigned` in src/billing/price.ts

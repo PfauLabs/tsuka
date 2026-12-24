@@ -1,0 +1,22 @@
+A function that calls itself does not do what one that calls its parameter does.
+
+--- src/checks.ts
++++
+export function countDown(steps: number): number {
+  if (steps <= 1) return steps;
+  const first = countDown(steps - 1);
+  const second = countDown(steps - 2);
+  return first * 2 + second * 3 + 1;
+}
+--- src/apply.ts
++++
+export function apply(steps: number, step: (left: number) => number): number {
+  if (steps <= 1) return steps;
+  const first = step(steps - 1);
+  const second = step(steps - 2);
+  return first * 2 + second * 3 + 1;
+}
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
++++
+  const label = user.name.toLowerCase();

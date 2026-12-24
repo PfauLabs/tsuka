@@ -1,0 +1,40 @@
+The function takes texts, and the property holds numbers.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export interface Order {
+  ids: number[];
+}
+
+export function describeTag(value: string[], limit: number): string {
+  const text = value.slice(0, limit).join(", ");
+  log("tag", limit, limit * 2 + 1);
+  return `${text.trim().toUpperCase()}...`;
+}
+--- src/labels.ts
+import { log, type User }
++++
+import { log, type Order }
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+export function printUser(order: Order): string {
+  log("print", order);
+  const label = order.ids.slice(0, 12).join(", ");
+  log("tag", 12, 12 * 2 + 1);
+  return `${label.trim().toUpperCase()}...`;

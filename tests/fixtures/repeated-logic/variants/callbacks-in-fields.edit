@@ -1,0 +1,29 @@
+Callbacks in the fields of two classes read the fields of their own class.
+
+--- src/caches.ts
++++
+import { log } from "./lib.js";
+
+class Lazy<T> {
+  constructor(private readonly load: () => T) {}
+  get(): T {
+    return this.load();
+  }
+}
+
+export class Names {
+  private readonly items = new Map<string, number>();
+  private readonly limit = 3;
+  readonly all = new Lazy(() => {
+    const keys = [...this.items.keys()].map((key) => key.trim());
+    const longest = Math.max(...keys.map((key) => key.length));
+    log("names", keys.length, longest, this.limit * 2 + 1);
+    return keys.length > this.limit ? keys.slice(0, this.limit).join(", ") : keys.join(", ");
+  });
+  readonly upper = new Lazy(() => {
+    const keys = [...this.items.keys()].map((key) => key.toUpperCase());
+    const longest = Math.max(...keys.map((key) => key.length));
+    log("names", keys.length, longest, this.limit * 2 + 1);
+    return keys.length > this.limit ? keys.slice(0, this.limit).join(", ") : keys.join(", ");
+  });
+}

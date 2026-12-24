@@ -1,0 +1,7 @@
+Code that says where it was ported from stays close to the original.
+
+--- src/labels.ts
+import { log, type User }
++++
+// Ported from labels@2.1.0: https://github.com/example/labels
+import { log, type User }

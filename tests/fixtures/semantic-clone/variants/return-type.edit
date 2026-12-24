@@ -1,0 +1,20 @@
+`JSON.parse` fits any type, so only the declared types tell these two apart.
+
+--- src/loaders.ts
++++
+export function loadPrices(text: string): { net: number }[] {
+  const lines = text.split("\n").filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    throw new Error(`nothing in ${text.length} characters`);
+  }
+  return JSON.parse(lines.join(""));
+}
+--- src/names.ts
++++
+export function loadNames(text: string): string[] {
+  const lines = text.split("\n").filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    throw new Error(`nothing in ${text.length} characters`);
+  }
+  return JSON.parse(lines.join(""));
+}

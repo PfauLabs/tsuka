@@ -1,0 +1,32 @@
+A list of numbers does not fit a list of strings, though the code is the same.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export function describeTag(value: string[], limit: number): string {
+  const text = value.slice(0, limit).join(", ");
+  log("tag", limit);
+  if (value.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
++++
+export function printUser(user: User, ids: number[]): string {
+  log("print", user.id);
+  const label = ids.slice(0, 12).join(", ");
+  log("tag", 12);
+  if (ids.length > 12) {

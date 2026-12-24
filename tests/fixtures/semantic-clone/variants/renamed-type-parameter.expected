@@ -1,0 +1,1 @@
++ error[semantic-clone]: `collect` repeats the logic of `groupBy` in src/lists.ts

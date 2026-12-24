@@ -1,0 +1,6 @@
+A caller of the copy gets a promise.
+
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
++++
+export const showTotal = async (value: number, unit: string) => {

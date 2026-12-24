@@ -1,0 +1,15 @@
+The function to call may stand below the one that repeats it.
+
+--- src/checks.ts
++++
+export function formatHour(): string {
+  const total = Math.max(0, Math.round(60));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}m ${total % 60}s`;
+}
+
+export function formatSeconds(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}m ${total % 60}s`;
+}

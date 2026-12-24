@@ -9,9 +9,17 @@ All notable changes to `tsuka` are documented here. The format follows
 ### Added
 
 - GitHub Action: `uses: PfauLabs/tsuka@v<version>` runs that version of tsuka and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
+- New `experimental` rule **`repeated-logic`**: finds functions that are the same but for a few places, code that writes out what an existing function already does, statements or JSX that several functions share, and files that are mostly the same code. Each finding names the differences and what a shared function would take. It is a warning, and warnings make the exit code 1 too: `ignore = ["repeated-logic"]` in `tsuka.toml` turns it off, a baseline keeps only new findings. On our test projects it adds 642 warnings to vscode, 72 to outline and none to got.
+
+### Changed
+
+- `semantic-clone` finds more copies: type parameters may have other names, strings other quotes, `{ total: total }` counts as `{ total }`, and two files that declare the same type under the same name mean one type by it.
+- Files whose header says that they are generated and asks not to edit them (`auto generated ... Do not edit`) are left alone, like those marked `@generated`. `*.testkit.ts` counts as test support.
+- `semantic-clone` keeps a copy that other code can call when one of them is declared inside another function, prefers one that is not deprecated among equals, numbers copies of one name in one file in its fingerprints, and no longer advises importing from a package that the copy's package does not depend on or lists as an optional peer.
 
 ### Fixed
 
+- `semantic-clone` no longer calls these copies: functions whose text is sent elsewhere with `toString()`, functions that call exports of the same name from different packages (`parse` of `yaml` and of `toml`) or from `./config.js` in different directories, functions that read different properties by destructuring (`const { name } = user` and `const { title } = user`), an `async` function or a generator and a plain function, functions that turn the same `any` into different types (`const user: User = JSON.parse(text)`), generic functions with different constraints, and functions with other overloads or another declared type of the variable that holds them.
 - A release reaches npm only once the binaries of all five platforms are there. `0.5.1` became `latest` about 40 minutes before its macOS packages.
 
 ## [0.5.1] - 2026-12-23

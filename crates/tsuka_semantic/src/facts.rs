@@ -1,8 +1,10 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Deref, RangeInclusive};
 use std::sync::Arc;
+
+use crate::code::CodeTree;
 
 /// A declaration, identified by where its name is written. Paths are relative to the project root.
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -75,6 +77,15 @@ pub struct ProgramFacts {
     /// Relative directory paths of packages whose `package.json` declares `"bin"` and has no server/HTTP/realtime
     /// dependencies (`""` for the project root).
     pub cli_only_packages: BTreeSet<String>,
+    /// The packages of the project's files, by directory relative to the project root.
+    pub packages: BTreeMap<String, Package>,
+}
+
+#[derive(Debug, Default)]
+pub struct Package {
+    pub name: String,
+    /// The names of all packages that `package.json` lists as dependencies.
+    pub dependencies: BTreeSet<String>,
 }
 
 /// What role a source file plays in the project.
@@ -126,8 +137,10 @@ pub struct FileFacts {
     pub name_compares: Vec<String>,
     /// Uses of project generics with their type arguments, outside the generic's own declaration.
     pub instantiations: Vec<Instantiation>,
-    /// Normalized bodies of functions and methods, for finding clones.
+    /// The code of functions and methods, for finding copies.
     pub bodies: Vec<BodyShape>,
+    /// The text of the file, when its functions carry trees.
+    pub source: String,
     /// In a test file: calls that read the real clock or wait for real time.
     pub clock_reads: Vec<ClockRead>,
     /// Project functions whose body sleeps via `new Promise(r => setTimeout(r, param))` or `timers/promises`.
@@ -143,6 +156,10 @@ pub struct FileFacts {
     /// In a test file: a call of `it` or `test`, so the file holds test cases rather than only setup.
     pub test_cases: bool,
     pub directives: Vec<Directive>,
+    /// The header says which project the code was ported from.
+    pub ported: bool,
+    /// Functions that code turns into text with `toString()`, to run them in a browser or another process.
+    pub sent_as_text: Vec<SymbolKey>,
     /// Dead null-handling sites on parameters (`x?.y`, `x ?? fallback`, `x!`, `if (x == null) ...`, `x && y`, ...).
     pub null_cleanups: Vec<NullCleanup>,
     /// Parameters reassigned to a potentially nullish value inside their function body.
@@ -912,15 +929,40 @@ impl PartialEq for TypeName {
 
 impl Eq for TypeName {}
 
+/// How other code calls a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Callee {
+    /// By its name.
+    Function,
+    /// On an object or a class.
+    Method,
+    /// Not at all: it is a callback, or the value of a class field.
+    Unnamed,
+}
+
 #[derive(Debug)]
 pub struct BodyShape {
     pub key: SymbolKey,
     pub at: Location,
-    /// A hash of the parameters and body with locals renamed by order of appearance and other names replaced by
-    /// what they resolve to.
-    pub hash: u64,
-    pub is_method: bool,
+    /// Equal for functions with the same code, or `None` for one too small to be reported as a copy.
+    pub hash: Option<u64>,
+    /// What the function promises beyond what its code shows. Two loaders that both `return JSON.parse(text)` differ
+    /// only here.
+    pub contract: Option<u64>,
+    pub callee: Callee,
     pub exported: bool,
+    /// Declared inside another function, so code elsewhere cannot name it.
+    pub nested: bool,
+    pub deprecated: bool,
+    /// A call gives a promise.
+    pub is_async: bool,
+    /// A call gives an iterator.
+    pub is_generator: bool,
+    /// The class around it, for a function that is no member itself, such as a callback in a field.
+    pub class: Option<SymbolKey>,
+    /// It has several signatures, or other declarations are merged with it.
+    pub overloaded: bool,
+    pub tree: Option<CodeTree>,
 }
 
 /// The function's body is a single call that passes its parameters on, unchanged and in order, to a function

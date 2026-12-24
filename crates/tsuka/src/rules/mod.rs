@@ -10,6 +10,7 @@ mod overwide_contract;
 mod overwide_union_param;
 mod pass_through;
 mod pass_through_layer;
+mod repeated_logic;
 mod semantic_clone;
 mod single_impl_abstraction;
 mod speculative_generic;
@@ -24,6 +25,7 @@ mod unsupplied_option;
 mod unused_contract_member;
 mod write_only_state;
 
+use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
 use tsuka_semantic::facts::SymbolKey;
@@ -56,6 +58,7 @@ pub const RULES: &[Rule] = &[
     overwide_union_param::RULE,
     pass_through::RULE,
     pass_through_layer::RULE,
+    repeated_logic::RULE,
     semantic_clone::RULE,
     single_impl_abstraction::RULE,
     speculative_generic::RULE,
@@ -91,6 +94,20 @@ fn callable_name(index: &Index<'_>, callable: &SymbolKey) -> String {
 
 fn callable_key(index: &Index<'_>, callable: &SymbolKey) -> String {
     key(&callable.file, callable_name(index, callable))
+}
+
+/// Numbers the findings that share a key, such as two nested functions of one name, by their place. Otherwise a baseline
+/// with one would hide the others.
+fn distinct_keys(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| a.at.cmp(&b.at));
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for finding in findings {
+        let count = seen.entry(finding.key.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            finding.key = format!("{}#{count}", finding.key);
+        }
+    }
 }
 
 /// Source text on one line, cut to `max_len` characters so it fits in a message.

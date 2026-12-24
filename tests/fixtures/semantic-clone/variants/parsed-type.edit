@@ -1,0 +1,20 @@
+Only the type of the variable says what the parsed text is, so this is not one function.
+
+--- src/billing/price.ts
+  return `${currency} ${grouped}.${cents}`;
++++
+  const parsed: { price: number } = JSON.parse(grouped);
+  return parsed;
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
++++
+export function formatPrice(amount: number, currency: string) {
+--- src/cart/total.ts
+  return `${unit} ${grouped}.${cents}`;
++++
+  const parsed: { total: number } = JSON.parse(grouped);
+  return parsed;
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
++++
+export const showTotal = (value: number, unit: string) => {

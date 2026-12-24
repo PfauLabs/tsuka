@@ -1,0 +1,11 @@
+Only the text of the function gets to the page, where the function to call is not defined.
+
+--- src/page.ts
++++
+import { printUser } from "./labels.js";
+
+const probes = { print: printUser };
+
+export function script(): string {
+  return Object.entries(probes).map(([name, probe]) => `${name}: ${probe.toString()}`).join(", ");
+}
