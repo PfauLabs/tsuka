@@ -10,8 +10,16 @@ All notable changes to `tsuka` are documented here. The format follows
 
 - GitHub Action: `uses: PfauLabs/tsuka@v<version>` runs that version of tsuka and annotates the pull request. It takes `path`, `profile`, `only`, `ignore`, `baseline`, `sarif` and `fail-on-findings`.
 
+- New `experimental` rule **`repeated-logic`**: finds functions that are the same but for a few places, code that writes out what an existing function already does, and statements or JSX that several functions share. Each finding names the differences and what a shared function would take. It is a warning.
+
+### Changed
+
+- `semantic-clone` finds more copies: type parameters may have other names, strings other quotes, `{ total: total }` counts as `{ total }`, and two files that declare the same type under the same name mean one type by it.
+- `semantic-clone` keeps a copy that other code can call when one of them is declared inside another function, and no longer advises importing from a package that the copy's package does not depend on.
+
 ### Fixed
 
+- `semantic-clone` no longer calls these copies: functions that read different properties by destructuring (`const { name } = user` and `const { title } = user`), an `async` function or a generator and a plain function, functions that return the same `any` as different types, and generic functions with different constraints.
 - A release reaches npm only once the binaries of all five platforms are there. `0.5.1` became `latest` about 40 minutes before its macOS packages.
 
 ## [0.5.1] - 2026-12-23

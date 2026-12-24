@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use tsuka_semantic::facts::BodyShape;
+use tsuka_semantic::facts::{BodyShape, Callee};
 
 use super::{Check, callable_key, callable_name, list};
 use crate::index::Index;
@@ -20,13 +20,15 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
     for file in index.production_files() {
         for body in &file.bodies {
-            groups.entry(body.hash).or_default().push(body);
+            if let Some(hash) = body.hash {
+                groups.entry(hash).or_default().push(body);
+            }
         }
     }
     let mut findings = Vec::new();
-    for mut copies in groups.into_values().filter(|copies| copies.len() > 1) {
-        // Keep the public or exported copy, else the first.
-        copies.sort_by_key(|&body| (!index.is_public(&body.key), !body.exported, &body.at));
+    for mut copies in groups.into_values().filter(|copies| copies.len() > 1).flat_map(by_return_type) {
+        // Keep the copy that others can reach: the public or exported one, else the first.
+        copies.sort_by_key(|&body| (body.nested, !index.is_public(&body.key), !body.exported, &body.at));
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };
@@ -47,7 +49,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 at: copy.at.clone(),
                 message: format!("`{removed}` repeats the logic of `{kept}` in {}", at.file),
                 evidence,
-                fix: fix(keeper, &kept, copy, &removed),
+                fix: fix(index, keeper, &kept, copy, &removed),
                 legit_if: "the copies are meant to change apart, for example in features owned by different teams"
                     .to_owned(),
                 autofix: Vec::new(),
@@ -57,16 +59,39 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     findings
 }
 
-fn fix(keeper: &BodyShape, kept: &str, copy: &BodyShape, removed: &str) -> String {
+/// Splits copies that declare different return types: `return JSON.parse(text)` fits any of them, but a caller of one
+/// cannot call the other. A copy that declares none goes with the first.
+fn by_return_type(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
+    let mut declared: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
+    let mut inferred = Vec::new();
+    for copy in copies {
+        match copy.returns {
+            Some(returns) => declared.entry(returns).or_default().push(copy),
+            None => inferred.push(copy),
+        }
+    }
+    let mut groups: Vec<_> = declared.into_values().collect();
+    match groups.first_mut() {
+        Some(first) => first.extend(inferred),
+        None => groups.push(inferred),
+    }
+    groups
+}
+
+fn fix(index: &Index<'_>, keeper: &BodyShape, kept: &str, copy: &BodyShape, removed: &str) -> String {
     let file = &keeper.at.file;
-    if copy.is_method || keeper.is_method {
+    if copy.callee == Callee::Method || keeper.callee == Callee::Method {
         if removed == kept {
             "extract the shared logic into a helper function and call it from both methods".to_owned()
         } else {
             format!("extract the shared logic into a helper function and call it from `{removed}` and `{kept}`")
         }
+    } else if keeper.nested {
+        format!("move `{kept}` out of the function around it, and call it instead of `{removed}`")
     } else if copy.at.file == *file {
         format!("call `{kept}` instead, and remove `{removed}`")
+    } else if !index.reaches(&copy.at.file, file) {
+        format!("move `{kept}` to a package that both depend on, and call it instead of `{removed}`")
     } else if keeper.exported {
         format!("call `{kept}` from `{file}` instead, and remove `{removed}`")
     } else {

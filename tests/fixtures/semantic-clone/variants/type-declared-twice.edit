@@ -1,0 +1,26 @@
+Two files that declare the same type of the same name mean one type by it.
+
+--- src/lists.ts
++++
+type Level = "low" | "high";
+
+export function levels(names: string[], limit: number): Level[] {
+  const found: Level[] = [];
+  for (const name of names) {
+    if (name.trim().length > limit) found.push("high");
+    else if (name.includes("-")) found.push("low");
+  }
+  return found.slice(0, limit * 2);
+}
+--- src/tables.ts
++++
+type Level = "low" | "high";
+
+export function grades(texts: string[], most: number): Level[] {
+  const all: Level[] = [];
+  for (const text of texts) {
+    if (text.trim().length > most) all.push("high");
+    else if (text.includes("-")) all.push("low");
+  }
+  return all.slice(0, most * 2);
+}

@@ -124,7 +124,7 @@ pub fn fix(root: &Path, options: &Options, fixing: &FixOptions) -> Result<Fixed,
         require_clean_tree(root).map_err(FixError::DirtyTree)?;
     }
 
-    let sem_options = tsuka_semantic::Options { checkers: options.checkers };
+    let sem_options = options.semantic();
     let (facts, baseline_errors) =
         tsuka_semantic::analyze_with_diagnostics(root, &sem_options).map_err(FixError::Analysis)?;
     let mut before = evaluate(&facts, options);

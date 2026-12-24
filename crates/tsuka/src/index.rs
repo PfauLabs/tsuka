@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{
-    Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, ProgramFacts, Ref,
-    RefKind, SymbolKey,
+    Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, Package, ProgramFacts,
+    Ref, RefKind, SymbolKey,
 };
 
 pub(crate) struct Index<'a> {
@@ -196,6 +196,38 @@ impl<'a> Index<'a> {
 
     pub(crate) fn name_compared(&self, name: &str) -> bool {
         self.name_compares.contains(name)
+    }
+
+    fn package(&self, file: &str) -> Option<(&str, &Package)> {
+        let packages = &self.facts.packages;
+        let mut dir = file;
+        while let Some((above, _)) = dir.rsplit_once('/') {
+            if let Some((key, package)) = packages.get_key_value(above) {
+                return Some((key, package));
+            }
+            dir = above;
+        }
+        packages.get_key_value("").map(|(key, package)| (key.as_str(), package))
+    }
+
+    /// Whether code in `from` can import from `to`: from its own package or from one that it depends on.
+    pub(crate) fn reaches(&self, from: &str, to: &str) -> bool {
+        match (self.package(from), self.package(to)) {
+            (Some((dir, package)), Some((other_dir, other))) => {
+                dir == other_dir || package.dependencies.contains(&other.name)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether both can import from a third package of the project.
+    pub(crate) fn has_common_dependency(&self, a: &str, b: &str) -> bool {
+        let (Some((_, a)), Some((_, b))) = (self.package(a), self.package(b)) else {
+            return false;
+        };
+        let own: BTreeSet<&str> = self.facts.packages.values().map(|package| package.name.as_str()).collect();
+        a.dependencies.intersection(&b.dependencies).any(|name| own.contains(name.as_str()))
     }
 
     /// Walks `start` and its project `extends` chain up to 32 classes deep, stopping on any cycle.

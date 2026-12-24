@@ -3,6 +3,7 @@
 pub mod fix;
 mod graph;
 mod index;
+mod repeat;
 pub mod report;
 mod rules;
 mod suppress;
@@ -165,8 +166,15 @@ impl Default for Options {
     }
 }
 
+impl Options {
+    /// What the analysis has to collect for these rules.
+    pub(crate) fn semantic(&self) -> tsuka_semantic::Options {
+        tsuka_semantic::Options { checkers: self.checkers, code: self.rules.contains("repeated-logic") }
+    }
+}
+
 pub fn check(root: &Path, options: &Options) -> Result<Outcome, Error> {
-    let facts = tsuka_semantic::analyze(root, &tsuka_semantic::Options { checkers: options.checkers })?;
+    let facts = tsuka_semantic::analyze(root, &options.semantic())?;
     Ok(evaluate(&facts, options))
 }
 

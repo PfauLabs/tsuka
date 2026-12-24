@@ -1,0 +1,30 @@
+A shared function can return two values as an object.
+
+--- src/reports.ts
+  const lines: string[] = [];
+  for (const user of users) {
+    if (user.tags.length > 0) {
+      lines.push(
++++
+  const lines: string[] = [];
+  const seen = new Set<number>();
+  for (const user of users) {
+    seen.add(user.id);
+    if (user.tags.length > 0) {
+      lines.push(
+--- src/reports.ts
+  await send(title + lines.join("\n"));
++++
+  await send(title + seen.size + lines.join("\n"));
+--- src/reports.ts
+  const rows: string[] = [];
+  for (const user of users) {
++++
+  const rows: string[] = [];
+  const known = new Set<number>();
+  for (const user of users) {
+    known.add(user.id);
+--- src/reports.ts
+  return rows.length;
++++
+  return rows.length + known.size;

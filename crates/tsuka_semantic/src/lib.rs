@@ -6,6 +6,7 @@
 //! `tsrs_core::fast::set_enabled(true)` and `tsrs_compiler::use_go_default_checker_count()`. These remain active for
 //! the lifetime of the process and affect all subsequent `tsrs` programs created in the same process.
 
+pub mod code;
 mod entry;
 mod extract;
 pub mod facts;
@@ -78,6 +79,8 @@ impl std::error::Error for Error {
 pub struct Options {
     /// The number of checkers; `None` lets tsrs choose.
     pub checkers: Option<usize>,
+    /// Keep the code of functions as trees, for the rule that compares code that differs.
+    pub code: bool,
 }
 
 /// An in-memory override for a single project file path during overlay analysis or diagnostics.
@@ -160,12 +163,12 @@ fn analyze_here(
 ) -> Result<(ProgramFacts, Vec<TypeError>), Error> {
     let (loaded, outside) = load_own_files(root, options, overlay)?;
     let surface = entry::public_declarations(&loaded.root, &*loaded.fs, &loaded.program, &loaded.ctx, &loaded.files)?;
-    let (mut files_facts, mut raw_errors) = extract_facts(&loaded, &surface.public, diagnostics)?;
+    let (mut files_facts, mut raw_errors) = extract_facts(&loaded, &surface.public, options, diagnostics)?;
     let fake_timers_everywhere = fake_timers_everywhere(&loaded.root, &*loaded.fs);
     let project: BTreeSet<String> = files_facts.iter().map(|facts| facts.path.clone()).collect();
     let (root, program_files) = into_project_files(loaded);
     for_each_outside_program(&root, options, overlay, &outside, &program_files, |outside| {
-        let (mut facts, errors) = extract_facts(outside, &surface.public, diagnostics)?;
+        let (mut facts, errors) = extract_facts(outside, &surface.public, options, diagnostics)?;
         facts.iter_mut().for_each(|facts| keep_project_evidence(facts, &project));
         files_facts.extend(facts);
         raw_errors.extend(errors);
@@ -179,6 +182,7 @@ fn analyze_here(
             public_inputs: surface.public_inputs,
             fake_timers_everywhere,
             cli_only_packages: surface.cli_only_packages,
+            packages: surface.packages,
         },
         finish_errors(raw_errors),
     ))
@@ -187,6 +191,7 @@ fn analyze_here(
 fn extract_facts(
     loaded: &LoadedProgram,
     public: &BTreeSet<facts::SymbolKey>,
+    options: &Options,
     diagnostics: Diagnostics,
 ) -> Result<(Vec<facts::FileFacts>, Vec<TypeError>), Error> {
     let results = Mutex::new((Vec::with_capacity(loaded.files.len()), Vec::new()));
@@ -209,6 +214,7 @@ fn extract_facts(
             outside: loaded.outside,
             no_unchecked_indexed_access: loaded.program.options().no_unchecked_indexed_access
                 == tsrs_core::Tristate::True,
+            code: options.code && !loaded.outside,
             own_module: &own_module,
             files: &loaded.files,
             structural_owners: &structural_owners,
@@ -840,7 +846,7 @@ pub(crate) mod tests {
         let import = format!("import {{ b }} from '../../{shouted}/lib/b';\nexport const a = b;\n");
         std::fs::write(dir.path().join("src/a.ts"), import).unwrap();
         std::fs::write(dir.path().join("lib/b.ts"), "export const b = 1;\n").unwrap();
-        let facts = analyze(dir.path(), &Options { checkers: Some(1) }).unwrap();
+        let facts = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let paths: Vec<_> = facts.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["lib/b.ts", "src/a.ts"]);
     }
@@ -865,7 +871,7 @@ pub(crate) mod tests {
         std::fs::write(dir.path().join("tsconfig.json"), r#"{ "include": ["src"] }"#).unwrap();
         let chain = vec![r#""a""#; 20_000].join(" + ");
         std::fs::write(dir.path().join("src/big.ts"), format!("export const text = {chain};\n")).unwrap();
-        let facts = analyze(dir.path(), &Options { checkers: Some(1) });
+        let facts = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() });
         assert_eq!(facts.unwrap().files.len(), 1);
     }
 
@@ -875,7 +881,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/a.ts"), "export const a = 1;\n").unwrap();
         std::fs::write(dir.path().join("src/b.mts"), "export const b = 2;\n").unwrap();
-        let facts = analyze(dir.path(), &Options { checkers: Some(1) });
+        let facts = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() });
         assert_eq!(facts.unwrap().files.len(), 2);
     }
 
@@ -883,7 +889,7 @@ pub(crate) mod tests {
     fn analyze_without_tsconfig_or_sources_says_so() {
         let dir = TempDir::new("no-tsconfig-no-sources");
         std::fs::write(dir.path().join("index.js"), "export const a = 1;\n").unwrap();
-        let result = analyze(dir.path(), &Options { checkers: Some(1) });
+        let result = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() });
         assert!(matches!(result, Err(Error::NoTypeScriptFiles { .. })), "{result:?}");
     }
 
@@ -898,7 +904,7 @@ pub(crate) mod tests {
         dir.track_mode_restore(tsconfig.clone());
         // Root ignores mode bits, so the file stays readable and the premise does not hold.
         let readable = std::fs::read(&tsconfig).is_ok();
-        let result = analyze(dir.path(), &Options { checkers: Some(1) });
+        let result = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() });
         if readable {
             return;
         }

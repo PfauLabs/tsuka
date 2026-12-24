@@ -2,7 +2,7 @@ mod blocking;
 mod calls;
 mod classes;
 mod clock;
-mod clones;
+mod code;
 mod config;
 mod data;
 mod directives;
@@ -51,6 +51,8 @@ pub(crate) struct CheckerCache {
     nullable_param: BTreeMap<P<Node>, bool>,
     union_param_arms: BTreeMap<P<Node>, Option<Vec<P<Type>>>>,
     type_names: BTreeMap<P<Type>, Option<TypeName>>,
+    /// The code of each interface and type alias that functions name.
+    type_codes: BTreeMap<P<Node>, Option<u64>>,
     handed_out: BTreeMap<P<Type>, (Vec<SymbolKey>, Vec<SymbolKey>)>,
     /// The instance fields of every class in the program, by name, built on the first structural read.
     class_fields: Option<BTreeMap<String, NamedFields>>,
@@ -85,6 +87,8 @@ pub(crate) struct FileContext<'a> {
     pub(crate) outside: bool,
     /// Whether `noUncheckedIndexedAccess` is enabled in the TypeScript compiler options.
     pub(crate) no_unchecked_indexed_access: bool,
+    /// Keep the trees of functions, for the rule that compares code that differs.
+    pub(crate) code: bool,
     /// The project file that a module specifier names from a containing file.
     pub(crate) own_module: &'a (dyn Fn(&str, &str) -> Option<P<SourceFile>> + Sync),
     /// Every file of the program being read.
@@ -99,7 +103,7 @@ pub(crate) fn file_facts(
     file: P<SourceFile>,
     cache: &mut CheckerCache,
 ) -> FileFacts {
-    let FileContext { root, public, outside, no_unchecked_indexed_access, own_module, files, structural_owners } =
+    let FileContext { root, public, outside, no_unchecked_indexed_access, code, own_module, files, structural_owners } =
         *context;
     let path = relative(root, file.file_name());
     let kind = match classify_path(&path, is_generated(file)) {
@@ -131,6 +135,8 @@ pub(crate) fn file_facts(
         in_async: false,
         has_aliased_import,
         no_unchecked_indexed_access,
+        code,
+        in_unnamed: false,
         test_helper_edges: Vec::new(),
     };
     file.as_node().for_each_child(&mut |child| {
@@ -138,6 +144,9 @@ pub(crate) fn file_facts(
         false
     });
     extractor.propagate_fake_timer_helpers();
+    if code && !extractor.facts.bodies.is_empty() {
+        extractor.facts.source = file.text().to_owned();
+    }
     extractor.facts.shrink();
     extractor.facts
 }
@@ -251,6 +260,9 @@ struct Extractor<'a> {
     in_async: bool,
     has_aliased_import: bool,
     no_unchecked_indexed_access: bool,
+    code: bool,
+    /// Inside a function whose tree is recorded, though it has no name of its own.
+    in_unnamed: bool,
     /// Direct intra-file `(caller, callee)` edges between named helpers in `Test`/`Support` files,
     /// used to propagate `facts.fake_timer_helpers`.
     test_helper_edges: Vec<(SymbolKey, SymbolKey)>,
@@ -344,6 +356,7 @@ impl Extractor<'_> {
         let mut entered: Option<(SymbolKey, Location)> = None;
         let mut entered_async: Option<bool> = None;
         let mut entered_anon_async: Option<Option<(SymbolKey, Location)>> = None;
+        let outer_unnamed = self.in_unnamed;
         match node.kind() {
             Kind::FunctionDeclaration if node.body().is_some() => {
                 if non_gen {
@@ -385,6 +398,10 @@ impl Extractor<'_> {
                     // Only update async state for anonymous callbacks/closures not already entered via VariableDeclaration.
                     let is_var_init = is_var_initializer(node);
                     if !is_var_init {
+                        if self.code && self.enclosing.is_none() && !self.in_unnamed {
+                            self.unnamed_shape(node);
+                            self.in_unnamed = true;
+                        }
                         if is_async_fn(node) {
                             if !self.in_async && !(self.enclosing.is_none() && is_iife(node)) {
                                 let (key, at) = self.anon_async_key(node);
@@ -588,6 +605,7 @@ impl Extractor<'_> {
             self.visit(child);
             false
         });
+        self.in_unnamed = outer_unnamed;
         if let Some(outer) = outer {
             self.enclosing = outer;
         }
@@ -1158,7 +1176,7 @@ mod tests {
         for &(path, contents) in files {
             overlay.insert(path.to_owned(), FileOverride::Replace(contents.to_owned()));
         }
-        analyze_overlay(dir.path(), &Options { checkers: Some(1) }, &overlay).unwrap()
+        analyze_overlay(dir.path(), &Options { checkers: Some(1), ..Options::default() }, &overlay).unwrap()
     }
 
     #[test]

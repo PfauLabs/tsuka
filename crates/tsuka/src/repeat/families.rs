@@ -1,0 +1,124 @@
+//! Groups of whole functions that one function with parameters can replace.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::params::{Need, Param, cost, joined, own_members, params};
+use super::unify::Unifier;
+use super::{Code, Codes, pairs};
+
+/// Functions that are the same code but for a few places.
+pub(crate) struct Family<'t, 'a> {
+    /// The one that the others are compared with.
+    pub(crate) center: &'t Code<'a>,
+    /// The others, with what each has where the center has something else.
+    pub(crate) others: Vec<(&'t Code<'a>, Vec<Param>)>,
+    /// What the shared function would take.
+    pub(crate) params: Vec<Param>,
+    /// The nodes that all have.
+    pub(crate) shared: usize,
+}
+
+impl<'t, 'a> Family<'t, 'a> {
+    pub(crate) fn members(&self) -> impl Iterator<Item = &'t Code<'a>> + '_ {
+        std::iter::once(self.center).chain(self.others.iter().map(|&(other, _)| other))
+    }
+}
+
+/// Too little code for a function of its own.
+const MIN_SHARED: usize = 30;
+const MIN_LOGIC: usize = 6;
+/// A pair needs this many shared nodes for each point of cost, a larger group fewer: each more copy is one more that
+/// the shared function saves.
+const PER_COST_PAIR: usize = 8;
+const PER_COST_GROUP: usize = 6;
+const MAX_PARAMS: usize = 6;
+
+type Likeness = (usize, Vec<Param>);
+
+/// What `a` and `b` share, if that is most of both and the rest can become parameters.
+fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Likeness> {
+    let larger = left.size(left.block()).max(right.size(right.block()));
+    // An async function and its synchronous twin, or a generator, cannot be one.
+    if left.node(0).label != right.node(0).label {
+        return None;
+    }
+    // The other one is too small to hold most of this one.
+    if left.size(left.block()).min(right.size(right.block())) * 4 < larger * 3 || !codes.may_share(left, right) {
+        return None;
+    }
+    let shared = Unifier::new(left, right).functions();
+    if left.logic(left.subtree(left.block())) < MIN_LOGIC || shared.size < MIN_SHARED || shared.size * 4 < larger * 3 {
+        return None;
+    }
+    let mut params = params(left, right, &shared, &(left.subtree(left.block()), right.subtree(right.block())));
+    // `return JSON.parse(text)` is anything, so only the declared types tell two loaders apart.
+    let other_result = left.body.returns.zip(right.body.returns).is_some_and(|(x, y)| x != y);
+    if other_result && params.iter().all(|param| param.need != Need::Type) {
+        params.push(Param { need: Need::Type, a: String::new(), b: String::new() });
+    }
+    if codes.class(left) != codes.class(right) {
+        params.extend(own_members(left));
+    }
+    (shared.size >= PER_COST_GROUP * cost(&params)).then_some((shared.size, params))
+}
+
+fn is_worth_it(shared: usize, params: &[Param], members: usize) -> bool {
+    let per_cost = if members > 2 { PER_COST_GROUP } else { PER_COST_PAIR };
+    let values = params.iter().filter(|param| param.need != Need::Type).count();
+    values <= MAX_PARAMS && shared >= per_cost * cost(params)
+}
+
+pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Family<'t, 'a>> {
+    let mut alike: BTreeMap<&Code<'_>, BTreeMap<&Code<'_>, Likeness>> = BTreeMap::new();
+    for (a, b) in pairs(codes) {
+        if let Some(found) = likeness(codes, a, b) {
+            let turned = found.1.iter().map(|param| Param { need: param.need, a: param.b.clone(), b: param.a.clone() });
+            alike.entry(b).or_default().insert(a, (found.0, turned.collect()));
+            alike.entry(a).or_default().insert(b, found);
+        }
+    }
+    let mut families = Vec::new();
+    // Around the function that is like the most others, then around the next.
+    while let Some((&center, near)) = alike.iter().max_by_key(|&(&code, near)| (near.len(), Reverse(code))) {
+        let mut near: Vec<_> = near.iter().collect();
+        near.sort_by_key(|&(&other, (_, params))| (cost(params), other));
+        let mut family = Family { center, others: Vec::new(), params: Vec::new(), shared: usize::MAX };
+        for (&other, (shared, params)) in near {
+            let all = joined(&family.params, params);
+            let shared = family.shared.min(*shared);
+            if is_worth_it(shared, &all, family.others.len() + 2)
+                && family.members().all(|member| codes.may_share(member, other))
+            {
+                family.others.push((other, params.clone()));
+                (family.params, family.shared) = (all, shared);
+            }
+        }
+        family.others.sort_by_key(|&(other, _)| other);
+        // Those that it did not take in may still go with each other.
+        let done: Vec<_> = family.members().collect();
+        alike.retain(|code, _| !done.contains(code));
+        for near in alike.values_mut() {
+            near.retain(|other, _| !done.contains(other));
+        }
+        alike.retain(|_, near| !near.is_empty());
+        if !family.others.is_empty() {
+            families.push(family);
+        }
+    }
+    without_nested(families)
+}
+
+/// Leaves out the functions inside functions that are reported themselves.
+fn without_nested<'t, 'a>(families: Vec<Family<'t, 'a>>) -> Vec<Family<'t, 'a>> {
+    let reported: BTreeSet<&Code<'_>> = families.iter().flat_map(Family::members).collect();
+    let is_inside = |inner: &Code<'_>| {
+        let (from, to) = (inner.node(0).start, inner.node(0).stop);
+        let around = |outer: &&Code<'_>| {
+            let root = outer.node(0);
+            *outer != inner && outer.body.at.file == inner.body.at.file && root.start <= from && to <= root.stop
+        };
+        inner.body.nested && reported.iter().any(around)
+    };
+    families.into_iter().filter(|family| !family.members().all(is_inside)).collect()
+}

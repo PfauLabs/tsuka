@@ -10,6 +10,7 @@ mod overwide_contract;
 mod overwide_union_param;
 mod pass_through;
 mod pass_through_layer;
+mod repeated_logic;
 mod semantic_clone;
 mod single_impl_abstraction;
 mod speculative_generic;
@@ -56,6 +57,7 @@ pub const RULES: &[Rule] = &[
     overwide_union_param::RULE,
     pass_through::RULE,
     pass_through_layer::RULE,
+    repeated_logic::RULE,
     semantic_clone::RULE,
     single_impl_abstraction::RULE,
     speculative_generic::RULE,

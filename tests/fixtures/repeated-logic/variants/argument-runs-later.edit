@@ -1,0 +1,18 @@
+The argument would be read before the tag is logged, and the clock has moved on by then.
+
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
++++
+  const label = user.name.trim().toLowerCase();
+  log("tag", now());
+  if (label.length > now()) {
+    return `${label.slice(0, now())}...`;
+  }
+--- src/labels.ts
+import { log, type User }
++++
+import { log, now, type User }

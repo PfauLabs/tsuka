@@ -1,0 +1,17 @@
+The caller would not see what the helper assigns.
+
+--- src/lib.ts
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
++++
+  value = value.trim().toLowerCase();
+  const text = value;
+  log("tag", limit);
+--- src/labels.ts
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
++++
+  let raw = user.name;
+  raw = raw.trim().toLowerCase();
+  const label = raw;
+  log("tag", 12);

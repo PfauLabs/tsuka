@@ -1,0 +1,43 @@
+Versions of a protocol are kept apart on purpose.
+
+--- src/durations.ts
+export function hours(value: string): number | undefined {
+  const found = value.trim().toLowerCase().match(/^(\d+)\s*h$/);
+  if (!found) {
+    return undefined;
+  }
+  const count = Number.parseInt(found[1], 10);
+  return Number.isFinite(count) && count > 0 ? count * 3600 : undefined;
+}
++++
+--- src/v1/parse.ts
++++
+export function parse(value: string): number | undefined {
+  const found = value.trim().toLowerCase().match(/^(\d+)\s*d$/);
+  if (!found) {
+    return undefined;
+  }
+  const count = Number.parseInt(found[1], 10);
+  return Number.isFinite(count) && count > 0 ? count * 86400 : undefined;
+}
+--- src/v2/parse.ts
++++
+export function parse(value: string): number | undefined {
+  const found = value.trim().toLowerCase().match(/^(\d+)\s*w$/);
+  if (!found) {
+    return undefined;
+  }
+  const count = Number.parseInt(found[1], 10);
+  return Number.isFinite(count) && count > 0 ? count * 604800 : undefined;
+}
+--- src/durations.ts
+export function minutes(text: string): number | undefined {
+  const match = text.trim().toLowerCase().match(/^(\d+)\s*m$/);
+  if (!match) {
+    return undefined;
+  }
+  const amount = Number.parseInt(match[1], 10);
+  return Number.isFinite(amount) && amount > 0 ? amount * 60 : undefined;
+}
++++
+export const minute = 60;

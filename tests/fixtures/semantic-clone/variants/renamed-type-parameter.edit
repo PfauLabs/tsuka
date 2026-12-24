@@ -1,0 +1,24 @@
+The names of type parameters matter as little as the names of locals.
+
+--- src/lists.ts
++++
+export function groupBy<T>(items: T[], name: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const known = groups.get(name(item));
+    if (known) known.push(item);
+    else groups.set(name(item), [item]);
+  }
+  return groups;
+}
+--- src/tables.ts
++++
+export function collect<Row>(rows: Row[], key: (row: Row) => string): Map<string, Row[]> {
+  const found = new Map<string, Row[]>();
+  for (const row of rows) {
+    const same = found.get(key(row));
+    if (same) same.push(row);
+    else found.set(key(row), [row]);
+  }
+  return found;
+}

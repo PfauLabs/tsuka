@@ -1,0 +1,25 @@
+Callbacks at the top of a file and the functions in class fields are compared too.
+
+--- src/handlers.ts
++++
+import { log, type User } from "./lib.js";
+
+declare function on(event: string, handler: (user: User) => void): void;
+
+on("join", (user) => {
+  const tags = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+  if (tags.length === 0) {
+    log("join without tags", user.id);
+    return;
+  }
+  log("join", user.name, tags.join(", "), tags.length);
+});
+
+on("leave", (user) => {
+  const tags = user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+  if (tags.length === 0) {
+    log("leave without tags", user.id);
+    return;
+  }
+  log("leave", user.name, tags.join(", "), tags.length);
+});

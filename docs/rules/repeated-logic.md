@@ -1,0 +1,43 @@
+# repeated-logic
+
+**Profile:** experimental · **Severity:** warning · **Category:** Duplication
+
+Finds code that was copied and then changed. A bug fixed in one copy stays in the others, and a reader has to compare them line by line to learn what differs. Exact copies of whole functions belong to [`semantic-clone`](semantic-clone.md).
+
+The rule reports three things:
+
+- Functions that are the same but for a few places. It lines up the two bodies and names each difference: a literal, a property, the function that is called, a type, a step that only one has. Three or more such functions are one finding.
+- Code that writes out what an existing function does. The finding shows the call that can replace it.
+- Statements, or an element of JSX, that several functions share.
+
+```text
+warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 places
+  --> src/durations.ts:1:17
+   |
+ 1 | export function minutes(text: string): number | undefined {
+   |                 ^^^^^^^
+   = evidence: 38 of the 40 nodes of `minutes` are in all of them
+   = evidence: src/durations.ts:10:17: `hours` has `/^(\d+)\s*h$/` for `/^(\d+)\s*m$/`, `3600` for `60`
+   = fix: write the code once, as a function that takes a value for `/^(\d+)\s*m$/`, a value for `60` in this file, and call it from each
+   = legit if: the functions are alike by chance and each will change for reasons of its own
+```
+
+Names of locals, quotes, parentheses and braces around a single statement do not matter. Everything else is compared by what it resolves to, so the same text that calls two different functions is different code. Methods, functions in class fields, and callbacks at the top of a file, such as route handlers, are compared too.
+
+## When it stays silent
+
+- Short code, and functions with so many differences that a shared one would be harder to read than the copies. Each difference has a price: a value costs the least, a step that only one copy has costs the most.
+- Code whose behavior the fix would change: an argument that would be read before something it depends on, a property of a value that may be missing, a `return` or `break` that has to leave the code around it, an assignment to a variable of the caller, a local that later code still uses.
+- An async function and its synchronous twin, type guards that prove different types, methods that call `super` in different classes, and deprecated functions.
+- `v1/parse.ts` beside `v2/parse.ts`, and files of different locales.
+- Functions in packages that cannot import from each other and have no workspace package in common.
+- Different algorithms for the same result: the rule compares code.
+- Test, support, generated, and vendored files. See [`tests/fixtures/repeated-logic/variants/`](../../tests/fixtures/repeated-logic/variants/).
+
+## Suppressing
+
+```ts
+// tsuka-ignore[repeated-logic]: the two importers follow formats that change separately
+```
+
+Applies to the next code line (or inline after code); use `// tsuka-ignore-file[repeated-logic]: <reason>` for the whole file. Stale suppressions are noted and removed by `tsuka fix`.

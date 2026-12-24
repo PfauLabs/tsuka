@@ -1,0 +1,21 @@
+Another property is read, whatever the locals are called.
+
+--- src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const rounded
++++
+export function formatPrice(price: { net: number; gross: number }, currency: string): string {
+  const { net: amount } = price;
+  const rounded
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded
++++
+export const showTotal = (price: { net: number; gross: number }, unit: string): string => {
+  const { gross: value } = price;
+  const rounded
+--- src/main.ts
+console.log(formatPrice(1, "EUR"), showTotal(2, "USD"));
++++
+const price = { net: 1, gross: 2 };
+console.log(formatPrice(price, "EUR"), showTotal(price, "USD"));

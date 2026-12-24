@@ -194,15 +194,15 @@ The tag is the tsuka release to run. Findings become annotations on the pull req
 
 ## What it catches
 
-All **23 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Rules enter **`slop`** only after proving **~80%+ precision** on agent-written TypeScript; noisy rules were retired rather than shipped.
+All **24 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Rules enter **`slop`** only after proving **~80%+ precision** on agent-written TypeScript; noisy rules were retired rather than shipped.
 
 - **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`overwide-union-param`](docs/rules/overwide-union-param.md), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`unread-data-field`](docs/rules/unread-data-field.md), [`unsupplied-option`](docs/rules/unsupplied-option.md), [`unproduced-variant`](docs/rules/unproduced-variant.md), [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
-- **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
+- **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`repeated-logic`](docs/rules/repeated-logic.md) (near-copies, code that repeats an existing helper, shared blocks), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
 - **Errors, async, events &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or event-loop callbacks), [`unpaired-event`](docs/rules/unpaired-event.md) (orphaned `Emitter<T>` and `EventEmitter` channels), [`time-in-test`](docs/rules/time-in-test.md).
 - **Module &amp; type architecture** — [`field-leak`](docs/rules/field-leak.md), [`module-cycle`](docs/rules/module-cycle.md), [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md).
 
 <details>
-<summary><b>Full rule catalog (4 <code>slop</code>, 3 <code>architecture</code> &amp; 16 <code>experimental</code> rules)</b></summary>
+<summary><b>Full rule catalog (4 <code>slop</code>, 3 <code>architecture</code> &amp; 17 <code>experimental</code> rules)</b></summary>
 
 | Rule (`slop`) | Precision | Autofix | Catches |
 |---|---:|:---:|---|
@@ -214,7 +214,7 @@ All **23 rules** run by default (`slop` as errors, `architecture` and `experimen
 | Group | Rules (`architecture` &amp; `experimental`) |
 |---|---|
 | **Architecture** | [`field-leak`](docs/rules/field-leak.md) · [`module-cycle`](docs/rules/module-cycle.md) · [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md) |
-| **Hollow layers &amp; clones** | [`type-clone`](docs/rules/type-clone.md) · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
+| **Hollow layers &amp; clones** | [`repeated-logic`](docs/rules/repeated-logic.md) · [`type-clone`](docs/rules/type-clone.md) · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
 | **Overwide contracts &amp; state** | [`overwide-union-param`](docs/rules/overwide-union-param.md) · [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)* · [`speculative-generic`](docs/rules/speculative-generic.md) · [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)* · [`write-only-state`](docs/rules/write-only-state.md) *(autofix)* · [`unread-data-field`](docs/rules/unread-data-field.md) · [`unsupplied-option`](docs/rules/unsupplied-option.md) · [`unproduced-variant`](docs/rules/unproduced-variant.md) · [`inert-config-field`](docs/rules/inert-config-field.md) |
 | **Errors, async, events &amp; tests** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`unpaired-event`](docs/rules/unpaired-event.md) · [`time-in-test`](docs/rules/time-in-test.md) |
 

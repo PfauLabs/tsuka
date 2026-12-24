@@ -13,7 +13,7 @@ use tsrs_vfs::FS;
 
 use crate::Error;
 use crate::extract::{enum_decl_of_type, key_of_declaration, resolve_alias};
-use crate::facts::SymbolKey;
+use crate::facts::{Package, SymbolKey};
 
 const ASSET_EXTENSIONS: &[&str] = &[
     ".json", ".css", ".scss", ".less", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".wasm", ".md", ".txt",
@@ -48,6 +48,7 @@ pub(crate) struct PackageSurface {
     /// functions), which external callers may construct or pass in.
     pub(crate) public_inputs: BTreeSet<SymbolKey>,
     pub(crate) cli_only_packages: BTreeSet<String>,
+    pub(crate) packages: BTreeMap<String, Package>,
 }
 
 /// The declarations that code outside the package (or outside a workspace package in a monorepo) can reach through
@@ -65,6 +66,7 @@ pub(crate) fn public_declarations(
             public: BTreeSet::new(),
             public_inputs: BTreeSet::new(),
             cli_only_packages: BTreeSet::new(),
+            packages: BTreeMap::new(),
         });
     }
 
@@ -72,6 +74,7 @@ pub(crate) fn public_declarations(
     let collector = EntryCollector { root, fs, by_output: &by_output };
     let mut entries = Vec::new();
     let mut cli_only_packages = BTreeSet::new();
+    let mut listed = BTreeMap::new();
     for (pkg_dir, pkg_files) in &packages {
         let manifest_path = tspath::combine_paths(pkg_dir, &["package.json"]);
         let Some(text) = fs.read_file(&manifest_path) else {
@@ -86,6 +89,7 @@ pub(crate) fn public_declarations(
             Err(_) if !is_root => continue,
             Err(source) => return Err(Error::Manifest { path: manifest_path, source }),
         };
+        listed.insert(rel.unwrap_or("").to_owned(), package(&manifest));
         let private = manifest.get("private") == Some(&Value::Bool(true));
         let nested = rel.is_some_and(|path| !path.is_empty());
         if is_cli_only_manifest(&manifest) {
@@ -98,7 +102,12 @@ pub(crate) fn public_declarations(
     }
 
     if entries.is_empty() {
-        return Ok(PackageSurface { public: BTreeSet::new(), public_inputs: BTreeSet::new(), cli_only_packages });
+        return Ok(PackageSurface {
+            public: BTreeSet::new(),
+            public_inputs: BTreeSet::new(),
+            cli_only_packages,
+            packages: listed,
+        });
     }
 
     let mut checker = program.get_type_checker(ctx);
@@ -123,7 +132,16 @@ pub(crate) fn public_declarations(
         pending: Vec::new(),
     };
     exposure.run(exported);
-    Ok(PackageSurface { public, public_inputs, cli_only_packages })
+    Ok(PackageSurface { public, public_inputs, cli_only_packages, packages: listed })
+}
+
+fn package(manifest: &Value) -> Package {
+    let sections = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+    let listed = sections.iter().filter_map(|&section| manifest.get(section)?.as_object());
+    Package {
+        name: manifest.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+        dependencies: listed.flat_map(|section| section.keys().cloned()).collect(),
+    }
 }
 
 fn is_cli_only_manifest(manifest: &Value) -> bool {
@@ -620,12 +638,12 @@ mod tests {
         std::fs::write(dir.path().join("src/index.ts"), "export const a = 1;\n").unwrap();
         std::fs::write(fixture.join("package.json"), "{ broken").unwrap();
         std::fs::write(fixture.join("index.ts"), "export const b = 2;\n").unwrap();
-        let facts = analyze(dir.path(), &Options { checkers: Some(1) }).unwrap();
+        let facts = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let public: Vec<_> = facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(public, ["a"]);
 
         std::fs::write(dir.path().join("package.json"), "{ broken").unwrap();
-        let result = analyze(dir.path(), &Options { checkers: Some(1) });
+        let result = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() });
         assert!(matches!(result, Err(Error::Manifest { .. })), "{result:?}");
     }
 
@@ -667,17 +685,17 @@ mod tests {
         std::fs::write(client.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(client.join("client.ts"), "export const publicClient = 5;\n").unwrap();
 
-        let node_facts = analyze(&node, &Options { checkers: Some(1) }).unwrap();
+        let node_facts = analyze(&node, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let node_public: Vec<_> = node_facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(node_public, ["publicNode"]);
         assert!(node_facts.cli_only_packages.is_empty(), "library with exports is not cli-only");
 
-        let runner_facts = analyze(&runner, &Options { checkers: Some(1) }).unwrap();
+        let runner_facts = analyze(&runner, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let runner_public: Vec<_> = runner_facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(runner_public, ["publicRunner"]);
         assert!(runner_facts.cli_only_packages.is_empty(), "library with exports is not cli-only");
 
-        let client_facts = analyze(&client, &Options { checkers: Some(1) }).unwrap();
+        let client_facts = analyze(&client, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let client_public: Vec<_> = client_facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(client_public, ["publicClient"]);
 
@@ -688,7 +706,7 @@ mod tests {
         std::fs::write(cli_pkg.join("package.json"), r#"{ "name": "my-cli", "bin": "./dist/cli.js" }"#).unwrap();
         std::fs::write(cli_src.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(cli_src.join("cli.ts"), "export const run = () => {};\n").unwrap();
-        let cli_facts = analyze(&cli_src, &Options { checkers: Some(1) }).unwrap();
+        let cli_facts = analyze(&cli_src, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         assert_eq!(cli_facts.cli_only_packages.iter().map(String::as_str).collect::<Vec<_>>(), [""]);
     }
 
@@ -707,7 +725,7 @@ mod tests {
         .unwrap();
         std::fs::write(app.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(app.join("index.ts"), "export const x = 1;\n").unwrap();
-        let ws_facts = analyze(&app, &Options { checkers: Some(1) }).unwrap();
+        let ws_facts = analyze(&app, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         assert!(ws_facts.public.is_empty(), "workspace root must be ignored: {:?}", ws_facts.public);
 
         // `.git` file (worktree) stops ancestor walk before reaching outer package.json.
@@ -718,7 +736,7 @@ mod tests {
         std::fs::write(inner.join(".git"), "gitdir: ../.git/worktrees/inner\n").unwrap();
         std::fs::write(inner.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(inner.join("index.ts"), "export const y = 2;\n").unwrap();
-        let inner_facts = analyze(&inner, &Options { checkers: Some(1) }).unwrap();
+        let inner_facts = analyze(&inner, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         assert!(inner_facts.public.is_empty(), ".git boundary must stop walk: {:?}", inner_facts.public);
 
         // Repo root's own non-workspace package.json is still found before stopping at `.git`.
@@ -729,7 +747,7 @@ mod tests {
         std::fs::write(repo.join("package.json"), r#"{ "name": "lib", "main": "./dist/index.js" }"#).unwrap();
         std::fs::write(src.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(src.join("index.ts"), "export const z = 3;\n").unwrap();
-        let repo_facts = analyze(&src, &Options { checkers: Some(1) }).unwrap();
+        let repo_facts = analyze(&src, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         let repo_public: Vec<_> = repo_facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(repo_public, ["z"]);
     }
@@ -742,7 +760,7 @@ mod tests {
         std::fs::write(dir.path().join("package.json"), "{ broken").unwrap();
         std::fs::write(sub.join("tsconfig.json"), "{}").unwrap();
         std::fs::write(sub.join("index.ts"), "export const a = 1;\n").unwrap();
-        let facts = analyze(&sub, &Options { checkers: Some(1) }).unwrap();
+        let facts = analyze(&sub, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         assert!(facts.public.is_empty());
     }
 
@@ -760,7 +778,7 @@ mod tests {
             )
             .unwrap();
             std::fs::write(dir.path().join("src/index.ts"), "export const ok = true;\n").unwrap();
-            let facts = analyze(dir.path(), &Options { checkers: Some(1) }).unwrap();
+            let facts = analyze(dir.path(), &Options { checkers: Some(1), ..Options::default() }).unwrap();
             assert!(facts.cli_only_packages.is_empty(), "{dep} must not be cli-only");
         }
     }
@@ -787,7 +805,7 @@ mod tests {
         std::fs::write(node_dir.join("api.ts"), "export function publicFn() { return 1; }\n").unwrap();
         std::fs::write(node_dir.join("internalIndex.ts"), "export function internalFn() { return 2; }\n").unwrap();
 
-        let facts = analyze(&node_dir, &Options { checkers: Some(1) }).unwrap();
+        let facts = analyze(&node_dir, &Options { checkers: Some(1), ..Options::default() }).unwrap();
         assert!(facts.cli_only_packages.is_empty(), "package with exports must not be cli-only");
         let public_names: Vec<_> = facts.public.iter().map(|key| key.name.as_ref()).collect();
         assert_eq!(public_names, ["publicFn"], "unmatched ./internal must not mark all subproject files public");

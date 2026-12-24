@@ -1,0 +1,30 @@
+The tags of a user that may be missing cannot be read before the call.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export function describeTag(known: boolean, tags: string[]): boolean {
+  return known && tags.length > 2 && tags[0].length > 8 && tags.indexOf("x") < 0;
+}
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
+}
++++
+export function printUser(user: User | undefined): boolean {
+  log("print");
+  return user !== undefined && user.tags.length > 2 && user.tags[0].length > 8 && user.tags.indexOf("x") < 0;
+}

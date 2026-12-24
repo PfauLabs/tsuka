@@ -1,0 +1,46 @@
+`break` ends a loop that is around the shared statements.
+
+--- src/reports.ts
+export function countReport(users: User[]): number {
+  const rows: string[] = [];
+  for (const user of users) {
+    if (user.tags.length > 0) {
+      rows.push(`${user.name}: ${user.tags.join(", ")}`);
+    } else {
+      log("no tags", user.id);
+    }
+  }
+  rows.sort((a, b) => a.length - b.length || a.localeCompare(b));
+  return rows.length;
+}
++++
+export function countReport(users: User[]): number {
+  const rows: string[] = [];
+  while (rows.length < 10) {
+    const user = users[rows.length];
+    log("next", user.id, user.name.trim(), rows.length);
+    if (user.tags.length > 3) {
+      log("many tags", user.tags.join(", "), user.tags.length);
+      break;
+    }
+  }
+  return rows.length;
+}
+--- src/reports.ts
+  for (const user of users) {
+    if (user.tags.length > 0) {
+      lines.push(`${user.name}: ${user.tags.join(", ")}`);
+    } else {
+      log("no tags", user.id);
+    }
+  }
+  lines.sort((a, b) => a.length - b.length || a.localeCompare(b));
++++
+  do {
+    const user = users[lines.length];
+    log("next", user.id, user.name.trim(), lines.length);
+    if (user.tags.length > 3) {
+      log("many tags", user.tags.join(", "), user.tags.length);
+      break;
+    }
+  } while (lines.length < 20);

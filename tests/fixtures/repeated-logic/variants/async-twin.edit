@@ -1,0 +1,6 @@
+An async function and its synchronous twin cannot be one function.
+
+--- src/durations.ts
+export function hours(value: string): number | undefined {
++++
+export async function hours(value: string): Promise<number | undefined> {
