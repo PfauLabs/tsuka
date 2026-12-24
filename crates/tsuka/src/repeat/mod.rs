@@ -112,10 +112,6 @@ impl<'a> Codes<'a> {
 /// Whether two paths are the same but for a version or a language, such as `v1/parse.ts` and `v2/parse.ts`: those are
 /// kept apart on purpose.
 fn are_variants(a: &str, b: &str) -> bool {
-    let is_version = |part: &str| {
-        let digits = part.trim_start_matches(['v', 'V']);
-        !digits.is_empty() && digits.len() < part.len() && digits.starts_with(|c: char| c.is_ascii_digit())
-    };
     if a == b {
         return false;
     }
@@ -125,14 +121,14 @@ fn are_variants(a: &str, b: &str) -> bool {
     // A copy of a whole file that is kept beside it.
     const KEPT: &[&str] = &[".production", ".legacy", ".deprecated", ".old", ".backup", ".copy"];
     let is_kept_beside = |kept: &str, file: &str| {
-        let is_mark = |mark: &&str| kept.len() == file.len() + mark.len() && kept.replacen(*mark, "", 1) == file;
-        KEPT.iter().any(|mark| is_mark(&mark))
+        let is_mark = |mark: &str| kept.len() == file.len() + mark.len() && kept.replacen(mark, "", 1) == file;
+        KEPT.iter().any(|mark| is_mark(mark))
     };
     if is_kept_beside(a, b) || is_kept_beside(b, a) {
         return true;
     }
     let parts = |path| str::split(path, ['/', '.', '-', '_']);
-    parts(a).zip(parts(b)).any(|(x, y)| x != y && is_version(x) && is_version(y))
+    parts(a).zip(parts(b)).any(|(x, y)| are_versions(x, y))
 }
 
 /// Every two items of a list, in its order. In a long one each goes with the next and with the first, which is enough
@@ -145,6 +141,15 @@ fn near_pairs<T>(list: &[T]) -> impl Iterator<Item = (&T, &T)> {
     let near = near.flat_map(move |(at, a)| list.iter().skip(at + 1).take(reach).map(move |b| (a, b)));
     let with_first = list.iter().skip(2).filter(move |_| is_long).filter_map(|b| Some((list.first()?, b)));
     near.chain(with_first)
+}
+
+/// Whether two names differ in a version at the end, such as `v1` and `v2`.
+fn are_versions(a: &str, b: &str) -> bool {
+    let split = |name| {
+        let stem = str::trim_end_matches(name, |c: char| c.is_ascii_digit());
+        (stem.len() < name.len()).then(|| stem.strip_suffix(['v', 'V'])).flatten()
+    };
+    a != b && split(a).is_some_and(|stem| split(b) == Some(stem))
 }
 
 /// Whether a file holds the texts of one language, such as `locales/pt-BR.ts`.

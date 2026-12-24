@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tsuka_semantic::code::CodeKind;
+use tsuka_semantic::code::{CodeKind, ITSELF};
 
 use super::tree::Code;
 
@@ -42,6 +42,8 @@ pub(crate) struct Unifier<'t, 'a> {
     /// The nodes that both have.
     pub(crate) size: usize,
     pub(crate) holes: Vec<Hole>,
+    /// The two are parts of functions, not whole ones.
+    is_part: bool,
     /// A property of the same name belongs to another type.
     pub(crate) other_types: bool,
     estimates: BTreeMap<(usize, usize), usize>,
@@ -57,6 +59,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
             size: 0,
             holes: Vec::new(),
             other_types: false,
+            is_part: false,
             estimates: BTreeMap::new(),
         }
     }
@@ -123,6 +126,12 @@ impl<'t, 'a> Unifier<'t, 'a> {
         self.size = size;
     }
 
+    /// Compares parts of two functions.
+    pub(crate) fn parts(mut self) -> Self {
+        self.is_part = true;
+        self
+    }
+
     pub(crate) fn locals(&self) -> &[(u64, u64)] {
         &self.locals
     }
@@ -158,6 +167,20 @@ impl<'t, 'a> Unifier<'t, 'a> {
                     }
                 }
             }
+            return;
+        }
+        // `value as Type` runs like `value`.
+        if left.kind == CodeKind::Cast && right.kind != CodeKind::Cast {
+            self.other_types = true;
+            return self.unify(a.value_in(x), y);
+        }
+        if right.kind == CodeKind::Cast && left.kind != CodeKind::Cast {
+            self.other_types = true;
+            return self.unify(x, b.value_in(y));
+        }
+        // In a function of its own, `walk(node)` no longer calls the function around it.
+        if self.is_part && left.label & !1 == ITSELF && matches!(left.kind, CodeKind::Outer | CodeKind::Member) {
+            self.hole(What::Value, x, y);
             return;
         }
         if left.kind != right.kind {

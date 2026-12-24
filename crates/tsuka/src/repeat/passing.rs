@@ -27,7 +27,7 @@ pub(super) fn can_pass(helper: &Code<'_>, arguments: &[(u64, usize)], place: &Pl
         let Some(first) = uses.next() else {
             return false;
         };
-        let last = uses.last();
+        let last = uses.next_back();
         let uses = Uses { helper, first, last: last.unwrap_or(first), is_only: last.is_none() };
         if assigned.contains(&param) || !uses.can_move(place, argument) || !takes(helper.local(param), place, argument)
         {

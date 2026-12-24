@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use crate::facts::Location;
 
+/// The label of a name that means the function itself.
+pub const ITSELF: u64 = 8;
 pub const USING: u64 = 2;
 pub const AWAIT_USING: u64 = 3;
 
@@ -43,6 +45,8 @@ pub enum CodeKind {
     /// An assignment, `++`, `--` or `delete`: the target comes first.
     Assign,
     Operator,
+    /// `value as Type`.
+    Cast,
     Await,
     Yield,
     /// An object, array, template, pattern or JSX element.

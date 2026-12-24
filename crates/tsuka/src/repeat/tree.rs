@@ -205,6 +205,11 @@ impl<'a> Code<'a> {
         self.local(self.node(at).label).filter(|_| self.kind(at) == CodeKind::Local)
     }
 
+    /// The value below a cast. `<Type>value` has it last.
+    pub(crate) fn value_in(&self, cast: usize) -> usize {
+        self.tree.kids(cast).find(|&at| self.kind(at) != CodeKind::Type).unwrap_or(cast)
+    }
+
     /// Whether `at` is what a call calls.
     pub(crate) fn is_callee(&self, at: usize) -> bool {
         let call = self.parent(at);
@@ -227,6 +232,7 @@ impl<'a> Code<'a> {
     pub(crate) fn may_be_missing(&self, at: usize) -> bool {
         match self.kind(at) {
             CodeKind::Local => self.local_at(at).is_some_and(|local| local.nullable),
+            CodeKind::Cast => self.may_be_missing(self.value_in(at)),
             // `Color.Red.name` is always there.
             CodeKind::Member => {
                 let root = (at..self.end(at)).find(|&node| self.kind(node) != CodeKind::Member);
@@ -309,9 +315,9 @@ impl<'a> Code<'a> {
     /// The locals that the nodes assign.
     pub(crate) fn written(&self, range: Range<usize>) -> BTreeSet<u64> {
         let targets = range.filter(|&at| self.kind(at) == CodeKind::Assign).flat_map(|at| {
-            // `[a, b] = pair` assigns every name in the pattern.
-            let is_pattern = self.kind(at + 1) == CodeKind::Build;
-            if is_pattern { self.subtree(at + 1) } else { at + 1..at + 2 }
+            // `[a, b] = pair` assigns every name in the pattern, and `(a as any) = value` assigns `a`.
+            let target = if self.kind(at + 1) == CodeKind::Cast { self.value_in(at + 1) } else { at + 1 };
+            if self.kind(target) == CodeKind::Build { self.subtree(target) } else { target..target + 1 }
         });
         targets.filter(|&at| self.kind(at) == CodeKind::Local).map(|at| self.node(at).label).collect()
     }

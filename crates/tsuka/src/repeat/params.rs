@@ -65,10 +65,13 @@ pub(crate) fn cost(params: &[Param]) -> usize {
 const MAX_MEMBERS: usize = 2;
 
 /// What code outside the class would take for the members that a method uses through `this`.
-pub(crate) fn own_members(code: &Code<'_>) -> Vec<Param> {
+pub(crate) fn own_members(code: &Code<'_>, params: &[Param]) -> Vec<Param> {
+    // What is in the place of a difference is not in the shared code.
+    let differs =
+        |at: usize| params.iter().flat_map(|param| &param.places).any(|&place| code.subtree(place).contains(&at));
     let mut members = BTreeSet::new();
     let mut needs_object = false;
-    for at in code.subtree(0).filter(|&at| code.kind(at) == CodeKind::This) {
+    for at in code.subtree(0).filter(|&at| code.kind(at) == CodeKind::This && !differs(at)) {
         let member = code.parent(at);
         let above = code.parent(member);
         needs_object |=

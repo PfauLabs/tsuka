@@ -228,6 +228,12 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
 /// How much two runs share and what differs, if a function could hold either.
 fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<(usize, Vec<Param>)> {
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
+    // Whole functions are compared as such, with their signatures.
+    let is_whole =
+        |place: &Place<'_, '_>| place.nodes.start == place.code.block() + 1 && place.nodes.end == place.code.len();
+    if is_whole(&place_a) && is_whole(&place_b) {
+        return None;
+    }
     let uses_this = a.code.has(place_a.nodes.clone(), CodeKind::This);
     if a.code.logic(place_a.nodes.clone()) < MIN_LOGIC
         || !codes.may_share(a.code.file(), b.code.file())
@@ -237,7 +243,7 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
     }
     let outputs_a = outputs(&place_a)?;
     let outputs_b = outputs(&place_b)?;
-    let mut shared = Unifier::new(a.code, b.code);
+    let mut shared = Unifier::new(a.code, b.code).parts();
     for (&x, &y) in a.items(length)?.iter().zip(b.items(length)?) {
         shared.unify(x, y);
     }

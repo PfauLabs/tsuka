@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::params::{Need, Param, cost, joined, own_members, params};
 use super::unify::Unifier;
-use super::{Code, Codes, Repeat, pairs};
+use super::{Code, Codes, Repeat, are_versions, pairs};
 
 /// Functions that are the same code but for a few places.
 pub(crate) struct Family<'t, 'a> {
@@ -43,6 +43,10 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if left.node(0).label != right.node(0).label {
         return None;
     }
+    // `mapAssetV1` and `mapAssetV2` are kept apart on purpose.
+    if are_versions(&left.body.key.name, &right.body.key.name) {
+        return None;
+    }
     // The other one is too small to hold most of this one.
     if left.size(left.block()).min(right.size(right.block())) * 4 < larger * 3
         || !codes.may_share(left.file(), right.file())
@@ -68,7 +72,7 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
         params.push(Param::new(Need::Type, "", ""));
     }
     if codes.class(left) != codes.class(right) && codes.base(left).is_none_or(|base| codes.base(right) != Some(base)) {
-        params.extend(own_members(left));
+        params.extend(own_members(left, &params));
     }
     (size >= PER_COST_GROUP * cost(&params)).then_some((size, params))
 }

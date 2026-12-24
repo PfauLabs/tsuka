@@ -41,7 +41,7 @@ Prebuilt native binaries ship on npm for **macOS** (arm64, x64), **Linux** (x64,
 ```bash
 # Run directly (macOS / Linux / Windows)
 npx @pfaulabs/tsuka check --profile slop   # only the 4 highest-precision slop rules
-npx @pfaulabs/tsuka check                  # all 23 rules (slop errors + warnings)
+npx @pfaulabs/tsuka check                  # all 24 rules (slop errors + warnings)
 npx @pfaulabs/tsuka fix --dry-run          # preview mechanical fixes verified by tsrs
 npx @pfaulabs/tsuka fix                    # apply fixes
 ```
@@ -131,6 +131,7 @@ Hand-labeled post-fix precision (447 audited findings across the 41-project corp
 | `overwide-contract` | `slop` | 12 | 15 | **80%** | Ref noise −45% after unchecked-index & Drizzle guards |
 | `pass-through` | `slop` | 16 | 20 | **80%** | Local closures & callback `new` factories excluded |
 | `invariant-argument` | `experimental` | 11 | 14 | **79%** | Ambient DI defaults & `T \| undefined` excluded |
+| `repeated-logic` | `experimental` | 47 | 64 | **73%** | Random sample over 16 projects; 15 more were real copies not worth sharing |
 | `stringly-matched-error` | `experimental` | 7 | 7 | **100%** | `v0.3.0` 31-package audit (`zod`, `Roo-Code`, `cline`) |
 | `fake-implementation` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`continue`, `cline`) |
 | `inert-config-field` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`immich`, `cline`) |

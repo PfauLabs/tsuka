@@ -15,11 +15,12 @@ All notable changes to `tsuka` are documented here. The format follows
 ### Changed
 
 - `semantic-clone` finds more copies: type parameters may have other names, strings other quotes, `{ total: total }` counts as `{ total }`, and two files that declare the same type under the same name mean one type by it.
-- `semantic-clone` keeps a copy that other code can call when one of them is declared inside another function, and no longer advises importing from a package that the copy's package does not depend on.
+- Files whose header says that they are generated and asks not to edit them (`auto generated ... Do not edit`) are left alone, like those marked `@generated`.
+- `semantic-clone` keeps a copy that other code can call when one of them is declared inside another function or deprecated, and no longer advises importing from a package that the copy's package does not depend on.
 
 ### Fixed
 
-- `semantic-clone` no longer calls these copies: functions that read different properties by destructuring (`const { name } = user` and `const { title } = user`), an `async` function or a generator and a plain function, functions that return the same `any` as different types, and generic functions with different constraints.
+- `semantic-clone` no longer calls these copies: functions that call exports of the same name from different packages (`parse` of `yaml` and of `toml`) or from `./config.js` in different directories, functions that read different properties by destructuring (`const { name } = user` and `const { title } = user`), an `async` function or a generator and a plain function, functions that return the same `any` as different types, generic functions with different constraints, and functions with other overloads or another declared type of the variable that holds them.
 - A release reaches npm only once the binaries of all five platforms are there. `0.5.1` became `latest` about 40 minutes before its macOS packages.
 
 ## [0.5.1] - 2026-12-23

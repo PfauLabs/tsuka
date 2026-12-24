@@ -81,7 +81,7 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>) -> Vec<Repeat<'t, 'a>> {
         let Some((label, anchor)) = rarest(helper) else {
             continue;
         };
-        let list = places.get(&label).map(Vec::as_slice).unwrap_or_default();
+        let list = places.get(&label).map_or(&[][..], Vec::as_slice);
         let mut hosts = BTreeSet::new();
         for &(host, at) in list {
             if let Some(found) = matches(helper, anchor, host, at)

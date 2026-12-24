@@ -280,5 +280,9 @@ fn takes(params: &[Param]) -> String {
             }
         })
         .collect();
-    if parts.is_empty() { String::new() } else { format!(" that takes {}", parts.join(", ")) }
+    let more = match params.len().saturating_sub(MAX_DIFFERENCES) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    if parts.is_empty() { String::new() } else { format!(" that takes {}{more}", parts.join(", ")) }
 }

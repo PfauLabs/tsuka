@@ -10,7 +10,7 @@ use tsrs_checker::types::{TypeFlags, TypeFormatFlags};
 use tsrs_core::{P, tspath};
 
 use super::{Extractor, intern, is_const_type_reference, key_name, literal, node_end, source_text, token_pos_in};
-use crate::code::{AWAIT_USING, CodeKind, CodeNode, CodeTree, Local, USING};
+use crate::code::{AWAIT_USING, CodeKind, CodeNode, CodeTree, ITSELF, Local, USING};
 use crate::facts::{BodyShape, Callee, SymbolKey};
 
 /// Symbols that a function body declares and that renaming leaves the same.
@@ -359,6 +359,7 @@ impl Extractor<'_> {
                 let writes = ast::is_assignment_operator(node.as_binary_expression().operator_token.kind());
                 self.parts(builder, if writes { CodeKind::Assign } else { CodeKind::Operator }, label(&kind), 0, node);
             }
+            Kind::AsExpression | Kind::TypeAssertionExpression => self.parts(builder, CodeKind::Cast, 0, 0, node),
             Kind::DeleteExpression => self.parts(builder, CodeKind::Assign, label(&kind), 0, node),
             Kind::CallExpression | Kind::NewExpression | Kind::TaggedTemplateExpression => {
                 self.parts(builder, CodeKind::Call, label(&kind), label(&kind), node);
@@ -774,7 +775,7 @@ impl Builder {
 
     /// The label of something that the project declares. Two functions that call themselves do the same.
     fn declared(&self, key: &SymbolKey) -> u64 {
-        if self.own.as_ref() == Some(key) { label(&8u8) } else { label(&(1u8, key)) }
+        if self.own.as_ref() == Some(key) { ITSELF } else { label(&(1u8, key)) }
     }
 
     /// Moves the end of an open node to that of another.
