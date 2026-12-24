@@ -1,0 +1,1 @@
++ error[semantic-clone]: `loadAny` repeats the logic of `loadPrices` in src/loaders.ts

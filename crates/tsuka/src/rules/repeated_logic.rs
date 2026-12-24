@@ -26,33 +26,33 @@ const MAX_PLACES: usize = 6;
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let codes = Codes::new(index);
     let repeats = repeat::find(&codes);
-    let wording = Wording { codes: &codes };
+    let wording = Wording { index };
     let families = repeats.families.iter().filter_map(|family| wording.family(family));
     let calls = repeats.calls.iter().filter_map(|repeat| wording.call(repeat));
     let blocks = repeats.blocks.iter().filter_map(|block| wording.block(block));
     families.chain(calls).chain(blocks).collect()
 }
 
-struct Wording<'t, 'a> {
-    codes: &'t Codes<'a>,
+struct Wording<'a> {
+    index: &'a Index<'a>,
 }
 
-impl<'a> Wording<'_, 'a> {
+impl Wording<'_> {
     fn name(&self, code: &Code<'_>) -> String {
-        callable_name(self.codes.index, &code.body.key)
+        callable_name(self.index, &code.body.key)
     }
 
     fn key(&self, code: &Code<'_>) -> String {
-        callable_key(self.codes.index, &code.body.key)
+        callable_key(self.index, &code.body.key)
     }
 
     fn at(&self, place: &Place<'_, '_>) -> Location {
-        place.code.location(place.first, place.first)
+        place.code.location(place.nodes.start, place.nodes.start)
     }
 
     /// `src/a.ts:12-20`.
     fn span(&self, place: &Place<'_, '_>) -> String {
-        let at = place.code.location(place.first, place.last);
+        let at = place.code.location(place.nodes.start, place.last);
         if at.line == at.end_line {
             format!("{}:{}", at.file, at.line)
         } else {
@@ -83,8 +83,7 @@ impl<'a> Wording<'_, 'a> {
         )];
         for (other, params) in family.others.iter().take(MAX_PLACES) {
             let at = &other.body.at;
-            let has = if params.is_empty() { String::new() } else { format!(" has {}", differences(params)) };
-            evidence.push(format!("{at}: `{}`{has}", self.name(other)));
+            evidence.push(format!("{at}: `{}`{}", self.name(other), differences(params)));
         }
         evidence.extend(more(family.others.len()));
         Some(Finding {
@@ -157,8 +156,7 @@ impl<'a> Wording<'_, 'a> {
         };
         let mut evidence = vec![format!("{}: `{name}`", self.span(&block.first))];
         for (place, params) in block.others.iter().take(MAX_PLACES) {
-            let has = if params.is_empty() { String::new() } else { format!(" has {}", differences(params)) };
-            evidence.push(format!("{}: `{}`{has}", self.span(place), self.name(place.code)));
+            evidence.push(format!("{}: `{}`{}", self.span(place), self.name(place.code), differences(params)));
         }
         evidence.extend(more(block.others.len()));
         Some(Finding {
@@ -186,7 +184,7 @@ impl<'a> Wording<'_, 'a> {
     fn home<'c>(&self, members: impl Iterator<Item = &'c Code<'c>>) -> String {
         let files: BTreeSet<&str> = members.map(|code| &*code.body.at.file).collect();
         // In the package that all the others depend on, if one of them is.
-        let is_shared = files.iter().any(|home| files.iter().all(|file| self.codes.index.reaches(file, home)));
+        let is_shared = files.iter().any(|home| files.iter().all(|file| self.index.reaches(file, home)));
         // The files are sorted, so what the first and the last have in common, all have.
         let (first, last) = (files.first().copied().unwrap_or(""), files.last().copied().unwrap_or(""));
         let same = first.split_inclusive('/').zip(last.split_inclusive('/')).take_while(|(x, y)| x == y);
@@ -206,7 +204,7 @@ fn more(places: usize) -> Option<String> {
     (left > 0).then(|| format!("and {left} more"))
 }
 
-/// `"h"` for `"m"`, `3600` for `60`.
+/// ` has "h" for "m"`, or nothing.
 fn differences(params: &[Param]) -> String {
     let texts = params.iter().map(|param| {
         let text = |text: &str| format!("`{}`", snippet(text, MAX_TEXT));
@@ -224,7 +222,7 @@ fn differences(params: &[Param]) -> String {
         texts.truncate(MAX_DIFFERENCES);
         texts.push(format!("and {more} more"));
     }
-    texts.join(", ")
+    if texts.is_empty() { String::new() } else { format!(" has {}", texts.join(", ")) }
 }
 
 /// What the shared function takes for the differences.

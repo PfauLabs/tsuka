@@ -183,7 +183,7 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
             }
         }
         let (&first, &last) = (items.first()?, items.last()?);
-        let place = Place { code: b, nodes: first..b.end(last), first, last };
+        let place = Place { code: b, nodes: first..b.end(last), last };
         // An early `return` of the helper has to end the host too.
         let ends_host = place.nodes.end == b.end(block) && b.kind(b.parent(block)) == CodeKind::Function;
         if b.kind(block) != CodeKind::Block || b.returns(place.nodes.clone(), block) && !ends_host {
@@ -192,7 +192,7 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
         place
     } else {
         unifier.unify(item, at);
-        Place { code: b, nodes: b.subtree(at), first: at, last: at }
+        Place { code: b, nodes: b.subtree(at), last: at }
     };
     let arguments = unifier.into_arguments()?;
     let arguments: Vec<(u64, usize)> =

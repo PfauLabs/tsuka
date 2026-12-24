@@ -117,7 +117,7 @@ impl<'a> Code<'a> {
         self.tree.kids(0).last().unwrap_or(0)
     }
 
-    /// Whether the body of the function, not of one inside it, declares the local.
+    /// Whether the local is a parameter of the function.
     pub(crate) fn is_param(&self, local: u64) -> bool {
         (0..self.block()).any(|at| self.kind(at) == CodeKind::Binding && self.node(at).label == local)
     }

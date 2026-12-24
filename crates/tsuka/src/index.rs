@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{
-    Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, Package, ProgramFacts,
-    Ref, RefKind, SymbolKey,
+    BodyShape, Call, Class, FileFacts, FileKind, Function, ImportBinding, Interface, Location, NullCleanup, Package,
+    ProgramFacts, Ref, RefKind, SymbolKey,
 };
 
 pub(crate) struct Index<'a> {
@@ -123,6 +123,17 @@ impl<'a> Index<'a> {
         self.facts.files.iter().filter(|file| file.is_production())
     }
 
+    /// Groups of two or more functions with the same code.
+    pub(crate) fn exact_copies(&self) -> impl Iterator<Item = Vec<&'a BodyShape>> + use<'a> {
+        let mut groups: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
+        for body in self.production_files().flat_map(|file| &file.bodies) {
+            if let Some(hash) = body.hash {
+                groups.entry(hash).or_default().push(body);
+            }
+        }
+        groups.into_values().flat_map(by_return_type).filter(|copies| copies.len() > 1)
+    }
+
     pub(crate) fn calls_of(&self, key: &SymbolKey) -> &[&'a Call] {
         self.calls.get(key).map_or(&[], Vec::as_slice)
     }
@@ -226,8 +237,8 @@ impl<'a> Index<'a> {
         let (Some((_, a)), Some((_, b))) = (self.package(a), self.package(b)) else {
             return false;
         };
-        let own: BTreeSet<&str> = self.facts.packages.values().map(|package| package.name.as_str()).collect();
-        a.dependencies.intersection(&b.dependencies).any(|name| own.contains(name.as_str()))
+        let both_use = |own: &Package| a.dependencies.contains(&own.name) && b.dependencies.contains(&own.name);
+        self.facts.packages.values().any(both_use)
     }
 
     /// Walks `start` and its project `extends` chain up to 32 classes deep, stopping on any cycle.
@@ -261,6 +272,25 @@ impl<'a> Index<'a> {
         }
         result
     }
+}
+
+/// Splits copies that declare different return types: `return JSON.parse(text)` fits any of them, but a caller of one
+/// cannot call the other. A copy that declares none goes with the first.
+fn by_return_type(copies: Vec<&BodyShape>) -> Vec<Vec<&BodyShape>> {
+    let mut declared: BTreeMap<u64, Vec<&BodyShape>> = BTreeMap::new();
+    let mut inferred = Vec::new();
+    for copy in copies {
+        match copy.returns {
+            Some(returns) => declared.entry(returns).or_default().push(copy),
+            None => inferred.push(copy),
+        }
+    }
+    let mut groups: Vec<_> = declared.into_values().collect();
+    match groups.first_mut() {
+        Some(first) => first.extend(inferred),
+        None => groups.push(inferred),
+    }
+    groups
 }
 
 fn refs_by_target(facts: &ProgramFacts) -> BTreeMap<&SymbolKey, Vec<&Ref>> {

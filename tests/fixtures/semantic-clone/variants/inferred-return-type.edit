@@ -1,0 +1,19 @@
+A copy that declares no return type is an exact copy of one that does, and only this rule reports it.
+
+--- src/loaders.ts
++++
+export function loadPrices(text: string): { net: number }[] {
+  const lines = text.split("\n").filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    throw new Error(`nothing in ${text.length} characters`);
+  }
+  return JSON.parse(lines.join(""));
+}
+
+export function loadAny(text: string) {
+  const lines = text.split("\n").filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    throw new Error(`nothing in ${text.length} characters`);
+  }
+  return JSON.parse(lines.join(""));
+}

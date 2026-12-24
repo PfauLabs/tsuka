@@ -7,7 +7,7 @@ use tsuka_semantic::code::CodeKind;
 use super::params::{Need, Param, cost, joined, params};
 use super::tree::Code;
 use super::unify::Unifier;
-use super::{Codes, Family, Place, Repeat};
+use super::{Codes, Family, Place, Repeat, near_pairs};
 
 /// The same statements, or the same element of JSX, in several places.
 pub(crate) struct Block<'t, 'a> {
@@ -38,8 +38,6 @@ const MIN_SEED: usize = 14;
 /// What it may give back: more than one value takes an object to return and to take apart.
 const MAX_OUTPUTS: usize = 2;
 const COST_OF_OUTPUT: usize = 2;
-/// More places than this are only compared with the next one.
-const COMMON: usize = 24;
 /// Longer runs are only tried as a whole.
 const LONGEST: usize = 16;
 
@@ -77,14 +75,11 @@ pub(super) fn find<'t, 'a>(
     let mut runs = Vec::new();
     let mut seen = BTreeSet::new();
     for places in seeds.values().filter(|places| places.len() > 1) {
-        let reach = if places.len() > COMMON { 1 } else { COMMON };
-        for (at, &a) in places.iter().enumerate() {
-            for &b in places.iter().skip(at + 1).take(reach) {
-                if !is_known(a.code, b.code) {
-                    let run = Run::around(a, b);
-                    if seen.insert((run.a, run.b, run.length)) {
-                        runs.extend(run.settle(codes));
-                    }
+        for (&a, &b) in near_pairs(places) {
+            if !is_known(a.code, b.code) {
+                let run = Run::around(a, b);
+                if seen.insert((run.a, run.b, run.length)) {
+                    runs.extend(run.settle(codes));
                 }
             }
         }
@@ -102,7 +97,7 @@ pub(super) fn find<'t, 'a>(
         let Some(first) = run.a.place(run.length).filter(&is_free) else {
             continue;
         };
-        let is_jsx = run.a.code.kind(first.first) == CodeKind::Build;
+        let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
         // Every other place that starts like the first one.
         let shape = run.a.shape();
@@ -178,7 +173,7 @@ impl<'l, 't, 'a> At<'l, 't, 'a> {
     fn place(self, length: usize) -> Option<Place<'t, 'a>> {
         let items = self.items(length)?;
         let (&first, &last) = (items.first()?, items.last()?);
-        Some(Place { code: self.code, nodes: first..self.code.end(last), first, last })
+        Some(Place { code: self.code, nodes: first..self.code.end(last), last })
     }
 }
 
@@ -253,7 +248,7 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
 fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
     let code = place.code;
     let nodes = || place.nodes.clone();
-    let block = code.parent(place.first);
+    let block = code.parent(place.nodes.start);
     let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
     // It would return from the shared function only, not from this one.
     if !is_last && code.returns(nodes(), block) || code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {

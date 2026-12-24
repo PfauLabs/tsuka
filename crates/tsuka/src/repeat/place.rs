@@ -12,7 +12,6 @@ use super::tree::Code;
 pub(crate) struct Place<'t, 'a> {
     pub(crate) code: &'t Code<'a>,
     pub(crate) nodes: Range<usize>,
-    pub(crate) first: usize,
     pub(crate) last: usize,
 }
 

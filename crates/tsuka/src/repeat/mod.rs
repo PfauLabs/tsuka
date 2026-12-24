@@ -29,7 +29,7 @@ pub(crate) struct Repeats<'t, 'a> {
 }
 
 pub(crate) struct Codes<'a> {
-    pub(crate) index: &'a Index<'a>,
+    index: &'a Index<'a>,
     /// By key, so a function comes before the ones inside it.
     pub(crate) all: Vec<Code<'a>>,
 }
@@ -50,14 +50,18 @@ impl<'a> Codes<'a> {
             all.extend(bodies.filter_map(|body| Some(Code::new(body, body.tree.as_ref()?, &file.source))));
         }
         all.sort_by(|a, b| a.body.key.cmp(&b.body.key));
-        let mut seen = BTreeSet::new();
+        // `semantic-clone` reports the copies.
+        let copies: BTreeSet<&SymbolKey> = index
+            .exact_copies()
+            .flat_map(|copies| copies.into_iter().filter(|copy| !copy.deprecated).skip(1))
+            .map(|copy| &copy.key)
+            .collect();
         let mut dropped: Vec<(&str, u32, u32)> = Vec::new();
         all.retain(|code| {
             let file = &*code.body.at.file;
             let (start, stop) = (code.node(0).start, code.node(0).stop);
             let is_inside = |&(other, from, to): &(&str, u32, u32)| other == file && from <= start && stop <= to;
-            // `semantic-clone` reports the copies.
-            let is_copy = code.body.hash.is_some_and(|hash| !seen.insert((hash, code.body.returns)));
+            let is_copy = copies.contains(&code.body.key);
             if dropped.last().is_some_and(is_inside) {
                 return false;
             }
@@ -106,12 +110,17 @@ fn are_variants(a: &str, b: &str) -> bool {
     parts(a).zip(parts(b)).any(|(x, y)| x != y && is_version(x) && is_version(y))
 }
 
+/// Every two items of a list, in its order. In a long list only neighbours: what is everywhere tells nothing apart.
+fn near_pairs<T>(list: &[T]) -> impl Iterator<Item = (&T, &T)> {
+    const COMMON: usize = 24;
+    let reach = if list.len() > COMMON { 1 } else { COMMON };
+    list.iter().enumerate().flat_map(move |(at, a)| list.iter().skip(at + 1).take(reach).map(move |b| (a, b)))
+}
+
 /// Pairs that have code of the same shape, each in the order of the list.
 fn pairs<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, &'t Code<'a>)> {
     /// Smaller subtrees are everywhere.
     const SMALLEST: usize = 6;
-    /// A shape that more functions have than this pairs only neighbours.
-    const COMMON: usize = 24;
     /// Functions that are mostly the same have at least one in so many of their shapes in common.
     const PART: usize = 12;
     // Sorted lists: there are millions of shapes, and maps of them take several times as long.
@@ -128,10 +137,7 @@ fn pairs<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, &'t Code<'a>)> {
     shapes.sort_unstable();
     let mut together: Vec<(usize, usize)> = Vec::new();
     for list in shapes.chunk_by(|(x, _), (y, _)| x == y) {
-        let reach = if list.len() > COMMON { 1 } else { COMMON };
-        for (at, &(_, a)) in list.iter().enumerate() {
-            together.extend(list.iter().skip(at + 1).take(reach).map(|&(_, b)| (a, b)));
-        }
+        together.extend(near_pairs(list).map(|(&(_, a), &(_, b))| (a, b)));
     }
     together.sort_unstable();
     let count = |of: usize| counts.get(of).copied().unwrap_or(0);

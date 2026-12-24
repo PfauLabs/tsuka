@@ -8,7 +8,7 @@ use tsrs_ast::{self as ast, FunctionFlags, Kind, ModifierFlags, Node, NodeFlags,
 use tsrs_checker::types::TypeFlags;
 use tsrs_core::P;
 
-use super::{Extractor, intern, is_const_type_reference, literal, node_end, source_text, token_pos_in};
+use super::{Extractor, intern, is_const_type_reference, key_name, literal, node_end, source_text, token_pos_in};
 use crate::code::{CodeKind, CodeNode, CodeTree, Local};
 use crate::facts::{BodyShape, Callee, SymbolKey};
 
@@ -208,7 +208,7 @@ impl Extractor<'_> {
             }
             Kind::ArrowFunction => self.function_code(builder, node, 2),
             Kind::MethodDeclaration | Kind::GetAccessor | Kind::SetAccessor => {
-                let name = node.name().map_or("", ast_name);
+                let name = node.name().map_or("", key_name);
                 let at = builder.open(CodeKind::Field, label(&(kind, name)), label(&(kind, name)), node);
                 self.function_code(builder, node, 3);
                 builder.close(at);
@@ -217,7 +217,7 @@ impl Extractor<'_> {
             Kind::BindingElement => {
                 // `{ name }` and `{ title }` read different properties, whatever the locals are called.
                 let in_object = node.parent().is_some_and(|parent| parent.kind() == Kind::ObjectBindingPattern);
-                let property = in_object.then(|| node.property_name_or_name().map_or("", ast_name));
+                let property = in_object.then(|| node.property_name_or_name().map_or("", key_name));
                 let own = label(&(property, node.as_binding_element().dot_dot_dot_token().is_some()));
                 let at = builder.open(CodeKind::Field, own, own, node);
                 for part in node.name().into_iter().chain(node.initializer()) {
@@ -328,7 +328,7 @@ impl Extractor<'_> {
             return;
         };
         let computed = name.kind() == Kind::ComputedPropertyName;
-        let own = if computed { label(&name.kind()) } else { label(&ast_name(name)) };
+        let own = if computed { label(&name.kind()) } else { label(&key_name(name)) };
         let at = builder.open(CodeKind::Field, own, own, node);
         if computed {
             self.children(builder, name);
@@ -426,12 +426,14 @@ impl Extractor<'_> {
         if let Some(&known) = self.cache.type_codes.get(&declaration) {
             return known;
         }
-        let mut builder = Builder { is_type: true, ..Builder::new(declaration, Vec::new()) };
-        // Without the modifiers: whether the type is exported does not matter.
-        let at = builder.open(CodeKind::Type, 0, 0, declaration);
-        self.children(&mut builder, declaration);
-        builder.close(at);
-        let code = self.decl_key(declaration).map(|_| builder.tree.hash());
+        let code = self.decl_key(declaration).is_some().then(|| {
+            let mut builder = Builder { is_type: true, ..Builder::new(declaration, Vec::new()) };
+            // Without the modifiers: whether the type is exported does not matter.
+            let at = builder.open(CodeKind::Type, 0, 0, declaration);
+            self.children(&mut builder, declaration);
+            builder.close(at);
+            builder.tree.hash()
+        });
         self.cache.type_codes.insert(declaration, code);
         code
     }
@@ -493,10 +495,6 @@ fn is_mark(node: P<Node>) -> bool {
                 | Kind::FalseKeyword
                 | Kind::ImportKeyword
         )
-}
-
-fn ast_name(name: P<Node>) -> &'static str {
-    super::key_name(name)
 }
 
 /// Whether only the function around it can name what `declaration` declares.
