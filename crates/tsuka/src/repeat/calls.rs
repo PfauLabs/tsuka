@@ -255,9 +255,10 @@ fn matches<'t, 'a>(helper: &Helper<'t, 'a>, anchor: usize, b: &'t Code<'a>, at: 
     }
     // `await format(value)` lets other code run in between, so the host has to wait there already.
     let block = a.block();
-    let waits = a.subtree(block).any(|at| a.kind(at) == CodeKind::Await && !a.is_deferred(at, block))
+    let waits = a.subtree(block).any(|at| a.kind(at) == CodeKind::Await && !a.is_conditional(at, block))
         || matches!(b.kind(b.parent(place.nodes.start)), CodeKind::Await | CodeKind::Return)
-        || b.kind(place.last) == CodeKind::Return;
+        || b.kind(place.last) == CodeKind::Return
+        || place.nodes.end == b.end(b.block());
     let gives_promise = a.body.is_async && !(b.is_async_at(place.nodes.start) && waits);
     // The host goes on using a local that would now be the helper's own.
     let gives = helper.body.last().is_some_and(|&last| a.kind(last) == CodeKind::Return);

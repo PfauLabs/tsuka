@@ -1,0 +1,39 @@
+Without users to send to, `await` before the call would let other code run where nothing waited.
+
+--- src/lib.ts
+export function describeTag(value: string, limit: number): string {
+  const text = value.trim().toLowerCase();
+  log("tag", limit);
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}...`;
+  }
+  return text;
+}
++++
+export async function describeTag(value: string, limit: number): Promise<void> {
+  if (value.length > limit) {
+    await send(value.trim().slice(0, limit));
+  }
+  log("tag", value.toLowerCase(), limit * 2 + 1);
+}
+--- src/labels.ts
+import { log, type User }
++++
+import { log, send, type User }
+--- src/labels.ts
+export function printUser(user: User): string {
+  log("print", user.id);
+  const label = user.name.trim().toLowerCase();
+  log("tag", 12);
+  if (label.length > 12) {
+    return `${label.slice(0, 12)}...`;
+  }
+  return label;
++++
+export async function printUser(user: User, name: string): Promise<void> {
+  log("print", user.id);
+  if (name.length > 12) {
+    await send(name.trim().slice(0, 12));
+  }
+  log("tag", name.toLowerCase(), 12 * 2 + 1);
+  log("after", user.id);
