@@ -296,13 +296,30 @@ impl<'a> Code<'a> {
 
     /// Whether `at` is an expression that may be worth a function or a component of its own.
     pub(super) fn is_large_value(&self, at: usize) -> bool {
-        let is_value = match self.kind(at) {
-            CodeKind::Call | CodeKind::Operator => true,
-            // `{ name, id }` on the left side of `=` is a pattern.
-            CodeKind::Build => !self.kids(at).iter().any(|&kid| self.kind(kid + 1) == CodeKind::Binding),
+        // Arithmetic on its own is as easy to read as the name of a function.
+        let is_math = || !self.subtree(at).any(|node| matches!(self.kind(node), CodeKind::Call | CodeKind::Field));
+        if self.size(at) < MIN_SHARED_BY_MANY || self.is_callee(at) || self.is_assigned(at) {
+            return false;
+        }
+        let (above, text) = (self.parent(at), self.text(at));
+        match self.kind(at) {
+            // One that is a statement goes with the statements beside it.
+            CodeKind::Call | CodeKind::Operator => {
+                // In `users?.filter(isNew).length` nothing after `?.` runs without users.
+                let rest = self.text(above).strip_prefix(text).map_or("", str::trim_start);
+                let is_cut = text.contains("?.") && (rest.starts_with(['.', '[', '!']) || rest.starts_with("?."));
+                self.kind(above) != CodeKind::Block && !text.starts_with("...") && !is_cut && !is_math()
+            }
+            // `{ name, id }` on the left side of `=` is a pattern, and the attributes of an element are not a value.
+            CodeKind::Build if self.is_element(at) => true,
+            CodeKind::Build => !self.binds(at) && !self.text(above).starts_with('<') && !is_math(),
             _ => false,
-        };
-        is_value && self.size(at) >= MIN_SHARED_BY_MANY && !self.is_callee(at) && !self.is_assigned(at)
+        }
+    }
+
+    /// Whether the code at `at` declares a local that code around it may use.
+    pub(super) fn binds(&self, at: usize) -> bool {
+        self.subtree(at).any(|node| self.kind(node) == CodeKind::Binding && !self.is_deferred(node, at))
     }
 
     /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.

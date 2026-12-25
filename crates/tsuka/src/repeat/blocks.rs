@@ -80,6 +80,8 @@ const MIN_SHARED_VALUE: usize = 32;
 /// What a pair with several differences decides and computes itself, unless it is this long.
 const MIN_DECISIONS: usize = 2;
 const LONG: usize = 60;
+/// So many small pieces of one shape in a function are rows of data. Comparing each with every other takes long.
+const TABLE: usize = 8;
 const PER_COST: usize = 9;
 /// What the shared function may take: the locals it reads and what differs.
 const MAX_INPUTS: usize = 5;
@@ -143,8 +145,12 @@ pub(super) fn find<'t, 'a>(
     for (place, _) in calls.iter().flat_map(|repeat| &repeat.hosts) {
         taken.entry(place.code).or_default().push(place.clone());
     }
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<Block<'t, 'a>> = Vec::new();
+    let mut tables = BTreeSet::new();
     for run in &runs {
+        if tables.contains(&run.a) {
+            continue;
+        }
         let is_free = |place: &Place<'_, '_>| {
             taken.get(place.code).is_none_or(|places| !places.iter().any(|known| known.overlaps(place)))
         };
@@ -155,6 +161,7 @@ pub(super) fn find<'t, 'a>(
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, form };
         let mut shared = usize::MAX;
         let mut read = Vec::new();
+        let mut starts_of = vec![run.a];
         let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
         let shape = run.a.shape();
@@ -175,15 +182,20 @@ pub(super) fn find<'t, 'a>(
                     read = joined(&read, &others);
                     params.extend(others);
                     block.others.push((place, params));
+                    starts_of.push(other);
                 }
             }
         }
-        // Two functions that share one formula often share its mirror images.
-        let codes_of =
-            |block: &Block<'_, '_>| block.places().map(|place| place.code.body.key.clone()).collect::<BTreeSet<_>>();
-        let is_told = |known: &Block<'_, '_>| known.form == form && codes_of(known) == codes_of(&block);
-        if form == Form::Expression && blocks.iter().any(is_told) {
-            continue;
+        // Two functions that share one formula often share its mirror images, of the same shape.
+        let formula = |block: &Block<'t, 'a>| {
+            let codes: BTreeSet<_> = block.places().map(|place| place.code).collect();
+            (codes, block.first.code.node(block.first.nodes.start).shape)
+        };
+        if form == Form::Expression {
+            let own = formula(&block);
+            if blocks.iter().any(|known| known.form == form && formula(known) == own) {
+                continue;
+            }
         }
         let least = least(&block);
         if !block.others.is_empty() && shared >= least {
@@ -192,6 +204,8 @@ pub(super) fn find<'t, 'a>(
                 taken.entry(place.code).or_default().push(place.clone());
             }
             blocks.push(block);
+        } else if block.others.iter().filter(|(place, _)| place.code == run.a.code).count() >= TABLE {
+            tables.extend(starts_of);
         }
     }
     blocks
@@ -206,7 +220,7 @@ fn form(place: &Place<'_, '_>) -> Form {
     }
 }
 
-/// How much code the places have to share. `usize::MAX` when that would not help.
+/// How much code the places have to share.
 fn least(block: &Block<'_, '_>) -> usize {
     let (code, nodes) = (block.first.code, || block.first.nodes.clone());
     let (cost, logic) = (cost(&block.params), code.logic(nodes()));
@@ -215,8 +229,6 @@ fn least(block: &Block<'_, '_>) -> usize {
     match block.form {
         Form::Element if is_pair => MIN_SHARED_JSX,
         Form::Expression if nodes().any(|at| code.is_element(at)) => MIN_SHARED_JSX,
-        // Arithmetic on its own is as easy to read as the name of a function.
-        Form::Expression if !nodes().any(|at| matches!(code.kind(at), CodeKind::Call | CodeKind::Field)) => usize::MAX,
         Form::Expression if is_pair => MIN_SHARED_VALUE + more,
         Form::Element | Form::Expression => MIN_SHARED_IN_PLACE + more,
         _ if !is_pair => MIN_SHARED_BY_MANY + more,
@@ -411,6 +423,9 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
             return None;
         }
         outputs.extend(outside);
+    }
+    if code.kind(block) != CodeKind::Block && (!outputs.is_empty() || place.narrows()) {
+        return None;
     }
     if may_return && !outputs.is_empty() { None } else { Some(Outcome { outputs, may_return }) }
 }

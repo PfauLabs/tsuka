@@ -1,4 +1,6 @@
-The same mapping is a function, whatever is around it. Arithmetic alone is not.
+The same mapping is a function, whatever is around it. The others stay where they are: arithmetic alone, a part of a
+`?.` chain, a check that tells which type a value has, an assignment besides the result, and the attributes of a small
+element.
 
 --- src/rows.ts
 +++
@@ -31,4 +33,67 @@ export function area(a: number, b: number, c: number, d: number): string {
 
 export function weight(a: number, b: number, c: number, d: number): number[] {
   return [(a - c) * (b - d) + (a - d) * (b - c) - (a * a + b * b) / (c * c + d * d + 1) + a * b * c * d];
+}
+--- src/chains.ts
++++
+import { log, type User } from "./lib.js";
+
+export function joined(users: User[] | undefined, limit: number): string | undefined {
+  return users?.filter((user) => user.id > limit && user.name.length > 2).map((user) => user.name.trim()).slice(0, limit + 1).join(", ");
+}
+
+export function isFirst(users: User[] | undefined, limit: number): boolean {
+  const found = users?.filter((user) => user.id > limit && user.name.length > 2).map((user) => user.name.trim()).slice(0, limit + 1).indexOf("x");
+  log("first", limit);
+  return found === 0;
+}
+--- src/checks.ts
++++
+import { log, send, type User } from "./lib.js";
+
+export function greet(user: User | null, limit: number): void {
+  if (user !== null && user.name.trim().length > limit && user.tags.some((tag) => tag.trim().length > limit) && user.id > 10 && !user.name.startsWith("x")) {
+    void send(user.name);
+  }
+}
+
+export function count(user: User | null, limit: number): number {
+  log("count", limit);
+  if (user !== null && user.name.trim().length > limit && user.tags.some((tag) => tag.trim().length > limit) && user.id > 10 && !user.name.startsWith("x")) {
+    return user.tags.length * 2;
+  }
+  return limit;
+}
+--- src/bytes.ts
++++
+import { log } from "./lib.js";
+export function readHead(view: DataView, at: number): number[] {
+  let offset = at;
+  log("head");
+  const size = view.getUint8(offset++) | (view.getUint8(offset++) << 8) | (view.getUint8(offset++) << 16) | (view.getUint8(offset++) << 24) | (view.getUint8(offset++) << 32);
+  return [size, offset];
+}
+export function readTail(view: DataView): number {
+  let position = 12;
+  if ((view.getUint8(position++) | (view.getUint8(position++) << 8) | (view.getUint8(position++) << 16) | (view.getUint8(position++) << 24) | (view.getUint8(position++) << 32)) > 10) {
+    return position;
+  }
+  log("tail", position);
+  return 0;
+}
+--- src/links.tsx
++++
+import { log, type User } from "./lib.js";
+export function A(props: { user: User; go(id: number): void }) {
+  return (
+    <section>
+      <a title={props.user.name.trim().toLowerCase()} className={props.user.id > 3 ? "big" : "small"} onClick={() => { log("click", props.user.id); props.go(props.user.id + 1); }}>Go</a>
+    </section>
+  );
+}
+export function B(props: { user: User; go(id: number): void }) {
+  log("B");
+  return (
+    <a title={props.user.name.trim().toLowerCase()} className={props.user.id > 3 ? "big" : "small"} onClick={() => { log("click", props.user.id); props.go(props.user.id + 1); }}>Go</a>
+  );
 }

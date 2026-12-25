@@ -26,10 +26,3 @@ error[repeated-logic]: `mailReport` and `countReport` share 3 statements
    = fix: extract them into a function that gives back `lines`, in this file, and use it in each
    = legit if: the places are alike by chance and each will change for reasons of its own
 
-error[repeated-logic]: `finish` and `retry` share 2 statements
-  --> src/uploads.ts:13:3
-   = evidence: src/uploads.ts:13-14: `finish`
-   = evidence: src/uploads.ts:19-20: `retry` has `queued.name` for `upload.name`
-   = fix: extract them into a function that takes a value for `upload.name` in this file, and use it in each
-   = legit if: the places are alike by chance and each will change for reasons of its own
-

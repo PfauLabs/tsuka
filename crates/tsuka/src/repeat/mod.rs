@@ -73,7 +73,8 @@ impl<'a> Codes<'a> {
             let (start, stop) = (code.node(0).start, code.node(0).stop);
             let is_inside = |&(other, from, to): &(&str, u32, u32)| other == file && from <= start && stop <= to;
             // Tests by any file name, such as `useChat.clienttest.tsx`.
-            let is_test = code.body.key.name.starts_with("describe(");
+            let name = &code.body.key.name;
+            let is_test = name.starts_with("describe(") || name.starts_with("describe.");
             let is_out = is_test || copies.contains(&code.body.key) || index.is_sent_as_text(&code.body.key);
             if dropped.last().is_some_and(is_inside) {
                 return false;

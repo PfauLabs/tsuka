@@ -1,0 +1,1 @@
++ error[repeated-logic]: `shortTotal` and `longTotal` are the same code but for 1 place

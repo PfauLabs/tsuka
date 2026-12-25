@@ -226,7 +226,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let (left, right) = (a.node(x), b.node(y));
         let (kids_a, kids_b) = (a.kids(x), b.kids(y));
         let before = self.state();
-        if left.label != right.label && !(left.kind == CodeKind::Function && self.are_async_twins(x, y)) {
+        if left.label != right.label {
             if left.kind == CodeKind::Member && (left.label ^ right.label) & 1 != 0 {
                 self.hole(What::Operator, x, y);
             }
@@ -270,7 +270,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let lone = holes.iter().any(|hole| hole.a.is_some_and(|at| hole.what == What::Value && is_part(a.kind(at))));
         // A small object with other properties is another value.
         let parts = holes.iter().filter(|hole| hole.what == What::Part).count();
-        let is_pattern = kids_a.iter().any(|&kid| binds(a, kid));
+        let is_pattern = kids_a.iter().any(|&kid| a.binds(kid));
         let lone = lone || left.kind == CodeKind::Build && !is_pattern && self.size - before.size < PER_PART * parts;
         // Neither can anything stand for a part of a text that has to be a literal.
         let is_whole = !holes.is_empty() && (a.is_translation(x) || a.is_tagged(x));
@@ -278,29 +278,6 @@ impl<'t, 'a> Unifier<'t, 'a> {
             self.restore(before);
             self.hole(What::Value, x, y);
         }
-    }
-
-    /// Whether two callbacks differ only in an `async` that waits for nothing.
-    fn are_async_twins(&self, x: usize, y: usize) -> bool {
-        let (a, b) = (self.a, self.b);
-        let plain = |code: &Code<'a>, at: usize| {
-            let text = code.text(at);
-            let rest = text.strip_prefix("async").map_or(text, str::trim_start);
-            (text.len() != rest.len(), rest.starts_with("function"), rest.starts_with("function*"))
-        };
-        let waits = |code: &Code<'_>, at: usize| {
-            code.subtree(at).any(|node| code.kind(node) == CodeKind::Await && !code.is_deferred(node, at + 1))
-        };
-        let (left, right) = (plain(a, x), plain(b, y));
-        // A call keeps whether an error is thrown or rejects.
-        self.arguments.is_none()
-            && x > 0
-            && y > 0
-            && left.0 != right.0
-            && left.1 == right.1
-            && left.2 == right.2
-            && !waits(a, x)
-            && !waits(b, y)
     }
 
     /// The parts of two nodes of the same kind that go together. `None` when they have different numbers of them and
@@ -369,7 +346,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 self.holes.push(Hole { what: What::Part, a: x, b: y });
             }
             (None, None) => {
-                let is_pattern = x.is_some_and(|x| binds(self.a, x)) || y.is_some_and(|y| binds(self.b, y));
+                let is_pattern = x.is_some_and(|x| self.a.binds(x)) || y.is_some_and(|y| self.b.binds(y));
                 self.holes.push(Hole { what: if is_pattern { What::Pattern } else { What::Part }, a: x, b: y });
             }
             _ => self.holes.push(Hole { what: What::Pattern, a: x, b: y }),
@@ -499,7 +476,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     fn hole(&mut self, what: What, x: usize, y: usize) {
         let what = match what {
-            What::Value if binds(self.a, x) || binds(self.b, y) => What::Pattern,
+            What::Value if self.a.binds(x) || self.b.binds(y) => What::Pattern,
             // A parameter would get the new value, not the caller's variable.
             What::Value if self.a.is_target(x) || self.b.is_target(y) => What::Pattern,
             What::Value | What::Member if self.a.is_callee(x) && self.b.is_callee(y) => What::Callee,
@@ -580,11 +557,6 @@ fn fields(a: &Code<'_>, own: &[usize], b: &Code<'_>, others: &[usize]) -> Option
 
 fn is_step(kind: CodeKind) -> bool {
     matches!(kind, CodeKind::Statement | CodeKind::Return | CodeKind::Jump | CodeKind::Let | CodeKind::Block)
-}
-
-/// Whether the code at `at` declares a local that code around it may use.
-fn binds(code: &Code<'_>, at: usize) -> bool {
-    code.subtree(at).any(|node| code.kind(node) == CodeKind::Binding && !code.is_deferred(node, at))
 }
 
 /// Whether two subtrees are the same code, with the locals of each by their numbers.

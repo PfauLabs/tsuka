@@ -31,6 +31,19 @@ impl Place<'_, '_> {
         self.nodes.clone().any(|at| code.kind(at) == CodeKind::Binding && code.node(at).label == local)
     }
 
+    /// Whether it is a check, such as `user !== null && user.isNew`, that tells later code which type a local has.
+    pub(super) fn narrows(&self) -> bool {
+        let (code, at) = (self.code, self.nodes.start);
+        // `a ? b : c` says nothing about `a` to the code after it.
+        let is_check = code.kind(at) == CodeKind::Operator && code.kids(at).len() < 3 || code.is_test(at);
+        let is_union = |&node: &usize| code.local_at(node).is_some_and(|local| local.is_union);
+        let later = |node: usize| {
+            let same = |at: usize| code.kind(at) == CodeKind::Local && code.node(at).label == code.node(node).label;
+            (self.nodes.end..code.len()).any(same)
+        };
+        is_check && self.nodes.clone().filter(is_union).any(later)
+    }
+
     /// The locals that it declares and other code uses. `None` when that code needs more than their values: it stands
     /// before them, or a function here changes them later.
     pub(super) fn outputs(&self) -> Option<BTreeSet<u64>> {
