@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use tsuka_semantic::code::{CodeKind, Local};
 
+use super::place::Place;
 use super::tree::Code;
 use super::unify::{Hole, Unifier, What};
 
@@ -56,6 +57,20 @@ pub(crate) struct Param {
 impl Param {
     pub(crate) fn new(need: Need, a: impl Into<String>, b: impl Into<String>) -> Self {
         Self { need, a: a.into(), b: b.into(), places: BTreeSet::new() }
+    }
+}
+
+impl Param {
+    /// The local that one place reads where the other reads another one.
+    pub(super) fn local(a: &Place<'_, '_>, x: u64, b: &Place<'_, '_>, y: u64) -> Option<Self> {
+        let uses = |place: &Place<'_, '_>, local: u64| -> BTreeSet<usize> {
+            let code = place.code;
+            let is_use = |&at: &usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
+            place.nodes.clone().filter(is_use).collect()
+        };
+        let (places, others) = (uses(a, x), uses(b, y));
+        let (own, other) = (a.code.text(*places.first()?), b.code.text(*others.first()?));
+        Some(Self { places, ..Self::new(Need::Value, own, other) })
     }
 }
 

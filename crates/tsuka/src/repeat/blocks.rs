@@ -144,6 +144,7 @@ pub(super) fn find<'t, 'a>(
         let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
         let mut shared = usize::MAX;
+        let mut read = Vec::new();
         let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
         let shape = run.a.shape();
@@ -156,11 +157,13 @@ pub(super) fn find<'t, 'a>(
             if block.places().any(|known| known.overlaps(&place)) {
                 continue;
             }
-            if let Some((size, params)) = compare(codes, run.a, other, run.length) {
+            if let Some(Match { shared: size, mut params, others }) = compare(codes, run.a, other, run.length) {
                 let all = joined(&block.params, &params);
                 if is_worth_it(size, &all) && codes.joins(&mut files, other.code) {
                     block.params = all;
                     shared = shared.min(size);
+                    read = joined(&read, &others);
+                    params.extend(others);
                     block.others.push((place, params));
                 }
             }
@@ -180,6 +183,7 @@ pub(super) fn find<'t, 'a>(
             _ => MIN_SHARED_BY_MANY,
         };
         if !block.others.is_empty() && shared >= least {
+            block.params.extend(read);
             for place in block.places() {
                 taken.entry(place.code).or_default().push(place.clone());
             }
@@ -224,7 +228,7 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
                 if size < MIN_SHARED_BY_MANY || best.as_ref().is_some_and(|best| best.size >= size) {
                     continue;
                 }
-                if let Some((shared, params)) = compare(codes, a, b, length)
+                if let Some(Match { shared, params, .. }) = compare(codes, a, b, length)
                     && is_worth_it(shared, &params)
                     && best.as_ref().is_none_or(|best| best.size < worth(shared, &params))
                 {
@@ -241,8 +245,25 @@ fn worth(size: usize, params: &[Param]) -> usize {
     size.saturating_sub(cost(params))
 }
 
+/// What two runs have in common.
+struct Match {
+    shared: usize,
+    params: Vec<Param>,
+    /// What a call passes besides, which differs too.
+    others: Vec<Param>,
+}
+
+/// The variables that two places of one function read in place of each other. Those of two functions always are others.
+fn others(a: &Place<'_, '_>, b: &Place<'_, '_>, inputs: &[(u64, u64)], params: &[Param]) -> Vec<Param> {
+    let apart = inputs.iter().filter(|(x, y)| a.code == b.code && x != y);
+    apart
+        .filter_map(|&(x, y)| Param::local(a, x, b, y))
+        .filter(|own| !params.iter().any(|param| param.a == own.a && param.b == own.b))
+        .collect()
+}
+
 /// How much two runs share and what differs, if a function could hold either.
-fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<(usize, Vec<Param>)> {
+fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<Match> {
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
     // Whole functions are compared as such, with their signatures. Guards that prove different types have the same
     // checks, and versions the same steps, on purpose.
@@ -273,14 +294,14 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
     // A place can ignore what it has no use for.
     let turned = shared.locals().filter(|(_, other)| outputs_b.contains(other)).map(|(own, _)| own);
     let outputs = outputs_a.iter().copied().chain(turned).collect::<BTreeSet<_>>().len();
-    let inputs = shared.locals().filter(|&(local, _)| !place_a.binds(local)).count();
-    let params = params(a.code, b.code, &shared, &(place_a.nodes, place_b.nodes));
+    let inputs: Vec<(u64, u64)> = shared.locals().filter(|&(local, _)| !place_a.binds(local)).collect();
+    let params = params(a.code, b.code, &shared, &(place_a.nodes.clone(), place_b.nodes.clone()));
     // What to return comes back in a value that also says whether to.
     let extra = PER_OUTPUT * outputs.saturating_sub(1) + usize::from(may_return) * PER_RETURN;
     let most_inputs = MAX_INPUTS + (shared.size / PER_INPUT).min(MORE_INPUTS);
     let is_much = logic >= MIN_LOGIC || shared.size >= MUCH + LEAST_LOGIC * cost(&params);
-    (is_much && outputs <= MAX_OUTPUTS && inputs + params.len() <= most_inputs && shared.size >= extra)
-        .then(|| (shared.size - extra, params))
+    (is_much && outputs <= MAX_OUTPUTS && inputs.len() + params.len() <= most_inputs && shared.size >= extra)
+        .then(|| Match { shared: shared.size - extra, others: others(&place_a, &place_b, &inputs, &params), params })
 }
 
 /// What a function with the statements would give back.
