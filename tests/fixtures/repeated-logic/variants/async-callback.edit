@@ -1,0 +1,29 @@
+`filter` keeps everything when its callback gives a promise, so the last one is not a copy of the others.
+
+--- src/totals.ts
++++
+import type { User } from "./lib.js";
+
+export function shortTotal(users: User[], limit: number): number {
+  let total = 0;
+  for (const user of users.filter((one) => one.id > limit && one.name.trim().length > 2)) {
+    total += user.id * 2;
+  }
+  return total > 100 ? 100 : total;
+}
+
+export function longTotal(users: User[], limit: number): number {
+  let total = 0;
+  for (const user of users.filter((one) => one.id > limit && one.name.trim().length > 20)) {
+    total += user.id * 2;
+  }
+  return total > 100 ? 100 : total;
+}
+
+export function anyTotal(users: User[], limit: number): number {
+  let total = 0;
+  for (const user of users.filter(async (one) => one.id > limit && one.name.trim().length > 2)) {
+    total += user.id * 2;
+  }
+  return total > 100 ? 100 : total;
+}

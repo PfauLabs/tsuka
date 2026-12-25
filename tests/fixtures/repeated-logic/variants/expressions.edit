@@ -1,0 +1,143 @@
+The same mapping is a function, whatever is around it. The others stay where they are: arithmetic alone, a part of a
+`?.` chain, a check that tells which type a value has, an assignment besides the result, the attributes of a small element, and the
+template of a tag.
+
+--- src/rows.ts
++++
+import { log, send, type User } from "./lib.js";
+
+export async function sendRow(user: User): Promise<void> {
+  log("row", user.id);
+  await send(
+    JSON.stringify({
+      id: user.id,
+      name: user.name.trim().toLowerCase(),
+      tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2),
+      isNew: user.id > 1000,
+    }),
+  );
+}
+
+export function rowsOf(users: User[]): object[] {
+  return users.map((user) => ({
+    id: user.id,
+    name: user.name.trim().toLowerCase(),
+    tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2),
+    isNew: user.id > 1000,
+  }));
+}
+
+export function area(a: number, b: number, c: number, d: number): string {
+  return `area ${(a - c) * (b - d) + (a - d) * (b - c) - (a * a + b * b) / (c * c + d * d + 1) + a * b * c * d}`;
+}
+
+export function weight(a: number, b: number, c: number, d: number): number[] {
+  return [(a - c) * (b - d) + (a - d) * (b - c) - (a * a + b * b) / (c * c + d * d + 1) + a * b * c * d];
+}
+--- src/chains.ts
++++
+import { log, type User } from "./lib.js";
+
+export function joined(users: User[] | undefined, limit: number): string | undefined {
+  return users?.filter((user) => user.id > limit && user.name.length > 2).map((user) => user.name.trim()).slice(0, limit + 1).join(", ");
+}
+
+export function isFirst(users: User[] | undefined, limit: number): boolean {
+  const found = users?.filter((user) => user.id > limit && user.name.length > 2).map((user) => user.name.trim()).slice(0, limit + 1).indexOf("x");
+  log("first", limit);
+  return found === 0;
+}
+--- src/brackets.ts
++++
+import { log, type User } from "./lib.js";
+declare function read(name: string): User[] | undefined;
+
+export function countRead(limit: number): number | undefined {
+  return read("[")?.filter((user) => user.id > limit && user.name.length > 3).map((user) => user.name.trim().toUpperCase()).slice(1, limit + 2).length;
+}
+
+export function lastRead(limit: number): string | undefined {
+  log("last", limit);
+  return read("[")?.filter((user) => user.id > limit && user.name.length > 3).map((user) => user.name.trim().toUpperCase()).slice(1, limit + 2).at(-1);
+}
+--- src/checks.ts
++++
+import { log, send, type User } from "./lib.js";
+
+export function greet(user: User | null, limit: number): void {
+  if (user !== null && user.name.trim().length > limit && user.tags.some((tag) => tag.trim().length > limit) && user.id > 10 && !user.name.startsWith("x")) {
+    void send(user.name);
+  }
+}
+
+export function count(user: User | null, limit: number): number {
+  log("count", limit);
+  if (user !== null && user.name.trim().length > limit && user.tags.some((tag) => tag.trim().length > limit) && user.id > 10 && !user.name.startsWith("x")) {
+    return user.tags.length * 2;
+  }
+  return limit;
+}
+--- src/bytes.ts
++++
+import { log } from "./lib.js";
+export function readHead(view: DataView, at: number): number[] {
+  let offset = at;
+  log("head");
+  const size = view.getUint8(offset++) | (view.getUint8(offset++) << 8) | (view.getUint8(offset++) << 16) | (view.getUint8(offset++) << 24) | (view.getUint8(offset++) << 32);
+  return [size, offset];
+}
+export function readTail(view: DataView): number {
+  let position = 12;
+  if ((view.getUint8(position++) | (view.getUint8(position++) << 8) | (view.getUint8(position++) << 16) | (view.getUint8(position++) << 24) | (view.getUint8(position++) << 32)) > 10) {
+    return position;
+  }
+  log("tail", position);
+  return 0;
+}
+--- src/links.tsx
++++
+import { log, type User } from "./lib.js";
+export function A(props: { user: User; go(id: number): void }) {
+  return (
+    <section>
+      <a title={props.user.name.trim().toLowerCase()} className={props.user.id > 3 ? "big" : "small"} onClick={() => { log("click", props.user.id); props.go(props.user.id + 1); }}>Go</a>
+    </section>
+  );
+}
+export function B(props: { user: User; go(id: number): void }) {
+  log("B");
+  return (
+    <a title={props.user.name.trim().toLowerCase()} className={props.user.id > 3 ? "big" : "small"} onClick={() => { log("click", props.user.id); props.go(props.user.id + 1); }}>Go</a>
+  );
+}
+--- src/queries.ts
++++
+import { log, type User } from "./lib.js";
+interface Db { $queryRaw(parts: TemplateStringsArray, ...values: unknown[]): Promise<User[]> }
+declare const prisma: Db;
+export async function search(user: User, limit: number): Promise<User[]> {
+  log("search");
+  const found = await prisma.$queryRaw`SELECT * FROM users WHERE name = ${user.name.trim().toLowerCase()} AND tag = ${user.tags.join(",")} AND id > ${user.id + 1} AND age < ${limit * 2} LIMIT ${limit} OFFSET ${limit + 1}`;
+  return found.slice(1);
+}
+export async function searchIn(tx: Db, user: User, limit: number): Promise<number> {
+  const rows = await tx.$queryRaw`SELECT * FROM users WHERE name = ${user.name.trim().toLowerCase()} AND tag = ${user.tags.join(",")} AND id > ${user.id + 1} AND age < ${limit * 2} LIMIT ${limit} OFFSET ${limit + 1}`;
+  log("in", rows);
+  return rows.length;
+}
+--- src/states.ts
++++
+import { log, send, type User } from "./lib.js";
+interface State { user: User | null; limit: number }
+export function greetIn(state: State): void {
+  if (state.user !== null && state.user.name.trim().length > state.limit && state.user.tags.some((tag) => tag.trim().length > state.limit) && !state.user.name.startsWith("x")) {
+    void send(state.user.name);
+  }
+}
+export function countIn(state: State): number {
+  log("count", state.limit);
+  if (state.user !== null && state.user.name.trim().length > state.limit && state.user.tags.some((tag) => tag.trim().length > state.limit) && !state.user.name.startsWith("x")) {
+    return state.user.tags.length * 2;
+  }
+  return state.limit;
+}

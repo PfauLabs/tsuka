@@ -72,6 +72,7 @@ impl Extractor<'_> {
             is_generator: is_generator(function),
             class: None,
             overloaded: !others.is_empty(),
+            in_test: false,
             tree: self.code.then_some(builder.tree),
         });
     }
@@ -184,6 +185,9 @@ impl Extractor<'_> {
                 }
             }
         };
+        let in_test = super::ascend_parens(function).is_some_and(|(call, _)| {
+            call.kind() == Kind::CallExpression && call.expression().is_some_and(super::clock::is_test_case_callee)
+        });
         let mut builder = Builder::new(function, Vec::new());
         self.function_code(&mut builder, function, 0);
         let class = ast::get_containing_class(function).and_then(|class| self.decl_key(class));
@@ -200,6 +204,7 @@ impl Extractor<'_> {
             is_generator: is_generator(function),
             class,
             overloaded: false,
+            in_test,
             tree: Some(builder.tree),
         });
     }

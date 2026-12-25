@@ -25,21 +25,16 @@ const MIN_SHARED_IN_FILE: usize = 33;
 impl<'t, 'a> Family<'t, 'a> {
     /// Whether the shared code is worth what it takes to keep it in one place.
     pub(super) fn is_worth_it(&self) -> bool {
+        let (code, cost) = (self.center, cost(&self.params));
+        let body = || code.subtree(code.block());
         let is_pair_in_file =
             self.others.len() == 1 && self.members().all(|member| member.file() == self.center.file());
-        self.shared >= if is_pair_in_file { MIN_SHARED_IN_FILE } else { MIN_SHARED } && self.has_own_logic()
-    }
-
-    /// Whether there is more to the code than handing values to other functions.
-    fn has_own_logic(&self) -> bool {
-        let code = self.center;
-        let body = || code.subtree(code.block());
-        let is_markup = body().any(|at| code.is_element(at));
-        if is_markup {
-            self.shared >= MIN_MARKUP || cost(&self.params) <= CHEAP
-        } else {
-            self.shared >= MANY || code.decisions(body()) >= FEW
+        let least = if is_pair_in_file { MIN_SHARED_IN_FILE } else { MIN_SHARED };
+        if body().any(|at| code.is_element(at)) {
+            return self.shared >= least && (self.shared >= MIN_MARKUP || cost <= CHEAP);
         }
+        let decisions = code.decisions(body());
+        self.shared >= MANY || self.shared >= least && decisions >= FEW || cost <= 1 && decisions >= FEW_IN_COPY
     }
 
     pub(crate) fn members(&self) -> impl Iterator<Item = &'t Code<'a>> + '_ {
@@ -49,7 +44,8 @@ impl<'t, 'a> Family<'t, 'a> {
 
 /// Too little code for a function of its own.
 const MIN_SHARED: usize = 30;
-const MIN_LOGIC: usize = 6;
+const MIN_SHARED_IN_COPY: usize = 24;
+const MIN_LOGIC: usize = 5;
 /// Enough when so much code is left after what it takes to share it.
 const LEAST_LOGIC: usize = 3;
 const MUCH: usize = 32;
@@ -66,6 +62,8 @@ const MORE_PARAMS: usize = 6;
 /// A route that checks access and runs a query decides less than this: its logic is in what it calls. That does not
 /// matter when there is a lot of it.
 const FEW: usize = 4;
+/// The same for functions with one difference at most, which may be smaller too.
+const FEW_IN_COPY: usize = 2;
 const MANY: usize = 80;
 /// Elements with fewer nodes and several differences are easier to read where they are.
 const MIN_MARKUP: usize = 50;
@@ -96,7 +94,7 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
         return None;
     }
     let read = |shared: Unifier<'_, '_>| {
-        let is_enough = shared.size >= MIN_SHARED && shared.size * 4 >= larger * 3;
+        let is_enough = shared.size >= MIN_SHARED_IN_COPY && shared.size * 4 >= larger * 3;
         is_enough.then(|| (shared.size, params(left, right, &shared, &ranges)))
     };
     let mut readings = vec![read(Unifier::new(left, right).functions())];

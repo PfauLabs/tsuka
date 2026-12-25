@@ -31,6 +31,31 @@ impl Place<'_, '_> {
         self.nodes.clone().any(|at| code.kind(at) == CodeKind::Binding && code.node(at).label == local)
     }
 
+    /// Whether it is a check, such as `user !== null && user.isNew`, that may tell later code which type a value has.
+    pub(super) fn narrows(&self) -> bool {
+        const CHECKS: &[&str] = &["&&", "||", "==", "!=", "instanceof", "in"];
+        let (code, at) = (self.code, self.nodes.start);
+        let is_check = match code.kids(at)[..] {
+            [one] => code.text(at).starts_with('!') && one > at,
+            [left, _] => {
+                let rest = code.text(at).strip_prefix(code.text(left)).map_or("", str::trim_start);
+                CHECKS.iter().any(|word| rest.starts_with(word))
+            }
+            _ => false,
+        };
+        // Nothing is known about the types of variables outside of the function and most properties.
+        let may_change = |&node: &usize| {
+            let is_name = matches!(code.kind(node), CodeKind::Local | CodeKind::Captured | CodeKind::Member);
+            is_name && code.type_at(node).is_none_or(|ty| ty.is_union || ty.nullable)
+        };
+        let later = |node: usize| {
+            let is_same = |at: usize| code.kind(at) == code.kind(node) && code.text(at) == code.text(node);
+            (self.nodes.end..code.len()).any(is_same)
+        };
+        code.kind(at) == CodeKind::Operator && is_check && self.nodes.clone().filter(may_change).any(later)
+            || code.is_test(at) && self.nodes.clone().filter(may_change).any(later)
+    }
+
     /// The locals that it declares and other code uses. `None` when that code needs more than their values: it stands
     /// before them, or a function here changes them later.
     pub(super) fn outputs(&self) -> Option<BTreeSet<u64>> {

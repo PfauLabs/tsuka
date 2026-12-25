@@ -4,19 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::code::CodeKind;
 
-use super::tree::Code;
+use super::tree::{Code, MIN_SHARED_BY_MANY};
 use super::{Codes, Place, near_pairs};
 
-/// The least that several places have to share.
-pub(super) const MIN_SHARED_BY_MANY: usize = 28;
 /// Two statements smaller than this are everywhere.
-const MIN_SEED: usize = 14;
+const MIN_SEED: usize = 10;
 /// A longer list of statements is data.
 const LONGEST_LIST: usize = 1000;
 /// Larger statements are compared as parts of the functions that hold them.
 const MOST: usize = 1500;
 
-/// A statement by its place in the statements of a block. An element of JSX is a list of its own.
+/// A statement by its place in the statements of a block. A large expression is a list of its own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct At<'l, 't, 'a> {
     pub(super) code: &'t Code<'a>,
@@ -26,12 +24,12 @@ pub(super) struct At<'l, 't, 'a> {
 
 pub(super) type Seeds<'l, 't, 'a> = BTreeMap<(u64, u64), Vec<At<'l, 't, 'a>>>;
 
-/// The statements of every block, and every large element of JSX.
+/// The statements of every block, and every large expression.
 pub(super) fn lists<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, Vec<usize>)> {
     let of = |code: &'t Code<'a>| {
         code.own_nodes().filter_map(move |at| match code.kind(at) {
             CodeKind::Block => Some((code, code.kids(at))),
-            _ if code.is_element(at) && code.size(at) >= MIN_SHARED_BY_MANY => Some((code, vec![at])),
+            _ if code.is_large_value(at) => Some((code, vec![at])),
             _ => None,
         })
     };

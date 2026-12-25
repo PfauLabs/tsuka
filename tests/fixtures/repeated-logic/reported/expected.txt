@@ -1,3 +1,10 @@
+error[repeated-logic]: `watch` and `update` share 3 statements
+  --> src/anchors.ts:5:3
+   = evidence: src/anchors.ts:5-7: `watch`
+   = evidence: src/anchors.ts:10-12: `update` has its own `sizes`, its own `height`
+   = fix: extract them into a function that takes a value for `sizes`, a value for `height` in this file, and use it in each
+   = legit if: the places are alike by chance and each will change for reasons of its own
+
 error[repeated-logic]: `minutes` and `hours` are the same code but for 2 places
   --> src/durations.ts:1:17
    = evidence: 38 of the 40 nodes of `minutes` are in all of them
@@ -11,6 +18,13 @@ error[repeated-logic]: `printUser` writes out what `describeTag` in src/lib.ts d
    = evidence: src/labels.ts:5-10: `describeTag(user.name, 12)` in `printUser`
    = fix: import `describeTag` from `src/lib.ts` and call it instead
    = legit if: this code should not follow when `describeTag` changes
+
+error[repeated-logic]: `firstOf` and `secondOf` share an expression
+  --> src/lookups.ts:4:17
+   = evidence: src/lookups.ts:4: `firstOf`
+   = evidence: src/lookups.ts:7: `secondOf` has `users[index].tags[0]` for `users[index].name`
+   = fix: extract it into a function that takes a callback for `users[index].name` in this file, and use it in each
+   = legit if: the places are alike by chance and each will change for reasons of its own
 
 error[repeated-logic]: `mailReport` and `countReport` share 3 statements
   --> src/reports.ts:5:3

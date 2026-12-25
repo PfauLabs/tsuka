@@ -1,0 +1,16 @@
+A large call that is a statement goes with the statements beside it.
+
+--- src/calls.ts
++++
+import { log, now, send, type User } from "./lib.js";
+export function l1(user: User, limit: number): void {
+  if (limit > 100) { return; }
+  log("one", user.id * 2, user.name.trim().toLowerCase(), limit + 1, now() - limit, user.tags.concat("a").join("/"), limit);
+  log("two", user.id * 3, user.name.trim().toUpperCase(), limit + 2, now() + limit, user.tags.concat("b").join("-"), limit);
+}
+export function l2(user: User, limit: number): void {
+  log("l2");
+  log("one", user.id * 2, user.name.trim().toLowerCase(), limit + 1, now() - limit, user.tags.concat("a").join("/"), 7);
+  log("two", user.id * 3, user.name.trim().toUpperCase(), limit + 2, now() + limit, user.tags.concat("b").join("-"), 7);
+  void send("more");
+}

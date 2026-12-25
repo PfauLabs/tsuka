@@ -1,0 +1,1 @@
++ error[repeated-logic]: `l1` and `l2` share 2 statements

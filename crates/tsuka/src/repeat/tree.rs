@@ -7,6 +7,9 @@ use std::ops::Range;
 use tsuka_semantic::code::{CodeKind, CodeNode, CodeTree, Local, location};
 use tsuka_semantic::facts::{BodyShape, Location};
 
+/// The least that several places have to share.
+pub(super) const MIN_SHARED_BY_MANY: usize = 18;
+
 pub(crate) struct Code<'a> {
     pub(crate) body: &'a BodyShape,
     tree: &'a CodeTree,
@@ -236,6 +239,11 @@ impl<'a> Code<'a> {
         self.local(self.node(at).label).filter(|_| self.kind(at) == CodeKind::Local)
     }
 
+    /// Whether the node names the local.
+    pub(crate) fn names(&self, at: usize, local: u64) -> bool {
+        self.kind(at) == CodeKind::Local && self.node(at).label == local
+    }
+
     /// What is known about the type of a local or a member.
     pub(crate) fn type_at(&self, at: usize) -> Option<&'a Local> {
         let member = || {
@@ -289,6 +297,48 @@ impl<'a> Code<'a> {
         const NAMES: &[&str] =
             &["t", "$t", "_", "msg", "gettext", "localize", "localize2", "defineMessage", "formatMessage"];
         self.kind(at) == CodeKind::Call && NAMES.contains(&self.text(at + 1).rsplit('.').next().unwrap_or(""))
+    }
+
+    /// Whether `at` is an expression that may be worth a function or a component of its own.
+    pub(super) fn is_large_value(&self, at: usize) -> bool {
+        // Arithmetic on its own is as easy to read as the name of a function.
+        let is_math = || !self.subtree(at).any(|node| matches!(self.kind(node), CodeKind::Call | CodeKind::Field));
+        if self.size(at) < MIN_SHARED_BY_MANY || self.is_callee(at) || self.is_assigned(at) {
+            return false;
+        }
+        let (above, text) = (self.parent(at), self.text(at));
+        // A tag sees which parts of its template are text, and `as const` keeps the type of what it is on.
+        if self.is_tagged(above) || self.text(above).ends_with("as const") {
+            return false;
+        }
+        match self.kind(at) {
+            // One that is a statement goes with the statements beside it.
+            CodeKind::Call | CodeKind::Operator => {
+                // In `users?.filter(isNew).length` nothing after `?.` runs without users.
+                let rest = self.text(above).strip_prefix(text).map_or("", str::trim_start);
+                let goes_on = rest.starts_with(['.', '[']) || rest.starts_with("?.") || rest.starts_with("!.");
+                let is_cut = goes_on && self.may_stop(at);
+                self.kind(above) != CodeKind::Block && !text.starts_with("...") && !is_cut && !is_math()
+            }
+            // `{ name, id }` on the left side of `=` is a pattern, and the attributes of an element are not a value.
+            CodeKind::Build if self.is_element(at) => true,
+            CodeKind::Build => !self.binds(at) && !self.text(above).starts_with('<') && !is_math(),
+            _ => false,
+        }
+    }
+
+    /// Whether the code at `at` declares a local that code around it may use.
+    pub(super) fn binds(&self, at: usize) -> bool {
+        self.subtree(at).any(|node| self.kind(node) == CodeKind::Binding && !self.is_deferred(node, at))
+    }
+
+    /// Whether `?.` may end the chain at `at` itself, unlike the one in `users.map((user) => user.team?.name)`.
+    fn may_stop(&self, at: usize) -> bool {
+        let is_link = |&at: &usize| matches!(self.kind(at), CodeKind::Call | CodeKind::Member | CodeKind::Operator);
+        std::iter::successors(Some(at), |&at| Some(at + 1)).take_while(is_link).any(|at| {
+            let rest = self.text(at).strip_prefix(self.text(at + 1)).map_or("", str::trim_start);
+            rest.starts_with("?.")
+        })
     }
 
     /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.
@@ -430,9 +480,8 @@ impl<'a> Code<'a> {
 
     /// Whether `at` is like `if (user === undefined) return;`, which tells the code after it what the local is.
     pub(crate) fn settles(&self, at: usize, local: u64) -> bool {
-        let names = |node: usize| self.kind(node) == CodeKind::Local && self.node(node).label == local;
         self.kind(at) == CodeKind::Statement
-            && self.subtree(at).any(|node| names(node) && self.is_test_part(node, at))
+            && self.subtree(at).any(|node| self.names(node, local) && self.is_test_part(node, at))
             && self.kids(at).into_iter().skip(1).any(|arm| self.always_leaves(arm))
     }
 

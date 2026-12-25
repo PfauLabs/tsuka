@@ -270,7 +270,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let lone = holes.iter().any(|hole| hole.a.is_some_and(|at| hole.what == What::Value && is_part(a.kind(at))));
         // A small object with other properties is another value.
         let parts = holes.iter().filter(|hole| hole.what == What::Part).count();
-        let is_pattern = kids_a.iter().any(|&kid| binds(a, kid));
+        let is_pattern = kids_a.iter().any(|&kid| a.binds(kid));
         let lone = lone || left.kind == CodeKind::Build && !is_pattern && self.size - before.size < PER_PART * parts;
         // Neither can anything stand for a part of a text that has to be a literal.
         let is_whole = !holes.is_empty() && (a.is_translation(x) || a.is_tagged(x));
@@ -346,7 +346,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 self.holes.push(Hole { what: What::Part, a: x, b: y });
             }
             (None, None) => {
-                let is_pattern = x.is_some_and(|x| binds(self.a, x)) || y.is_some_and(|y| binds(self.b, y));
+                let is_pattern = x.is_some_and(|x| self.a.binds(x)) || y.is_some_and(|y| self.b.binds(y));
                 self.holes.push(Hole { what: if is_pattern { What::Pattern } else { What::Part }, a: x, b: y });
             }
             _ => self.holes.push(Hole { what: What::Pattern, a: x, b: y }),
@@ -476,7 +476,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     fn hole(&mut self, what: What, x: usize, y: usize) {
         let what = match what {
-            What::Value if binds(self.a, x) || binds(self.b, y) => What::Pattern,
+            What::Value if self.a.binds(x) || self.b.binds(y) => What::Pattern,
             // A parameter would get the new value, not the caller's variable.
             What::Value if self.a.is_target(x) || self.b.is_target(y) => What::Pattern,
             What::Value | What::Member if self.a.is_callee(x) && self.b.is_callee(y) => What::Callee,
@@ -557,11 +557,6 @@ fn fields(a: &Code<'_>, own: &[usize], b: &Code<'_>, others: &[usize]) -> Option
 
 fn is_step(kind: CodeKind) -> bool {
     matches!(kind, CodeKind::Statement | CodeKind::Return | CodeKind::Jump | CodeKind::Let | CodeKind::Block)
-}
-
-/// Whether the code at `at` declares a local that code around it may use.
-fn binds(code: &Code<'_>, at: usize) -> bool {
-    code.subtree(at).any(|node| code.kind(node) == CodeKind::Binding && !code.is_deferred(node, at))
 }
 
 /// Whether two subtrees are the same code, with the locals of each by their numbers.

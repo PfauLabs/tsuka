@@ -5,7 +5,7 @@ use tsuka_semantic::facts::{Class, Location, SymbolKey};
 
 use super::{Check, callable_key, callable_name, distinct_keys, snippet};
 use crate::index::Index;
-use crate::repeat::{self, Block, Code, Codes, Family, Need, Param, Place, Repeat, Twins};
+use crate::repeat::{self, Block, Code, Codes, Family, Form, Need, Param, Place, Repeat, Twins};
 use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
@@ -184,7 +184,8 @@ impl Wording<'_> {
         let name = self.name(block.first.code);
         let functions: BTreeSet<&Code<'_>> = block.places().map(|place| place.code).collect();
         let (what, them) = match block.length {
-            _ if block.is_jsx => ("JSX".to_owned(), "it"),
+            _ if block.form == Form::Element => ("JSX".to_owned(), "it"),
+            _ if block.form == Form::Expression => ("an expression".to_owned(), "it"),
             1 => ("a statement".to_owned(), "it"),
             length => (format!("{length} statements"), "them"),
         };
@@ -211,7 +212,11 @@ impl Wording<'_> {
             evidence,
             fix: format!(
                 "extract {them} into a {}{}{} {}, and use it in each",
-                if block.is_jsx { "component" } else { self.noun(block.places().map(|place| place.code)) },
+                if block.form == Form::Element {
+                    "component"
+                } else {
+                    self.noun(block.places().map(|place| place.code))
+                },
                 takes(&block.params),
                 match block.gives_back() {
                     values if values.is_empty() => String::new(),

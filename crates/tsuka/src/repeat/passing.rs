@@ -25,8 +25,7 @@ pub(super) fn can_pass(helper: &Code<'_>, arguments: &[(u64, usize)], place: &Pl
     let has_call = |argument: usize| host.subtree(argument).any(|at| host.kind(at) == CodeKind::Call);
     let mut calls = Vec::new();
     for &(param, argument) in arguments {
-        let mut uses =
-            helper.subtree(block).filter(|&at| helper.kind(at) == CodeKind::Local && helper.node(at).label == param);
+        let mut uses = helper.subtree(block).filter(|&at| helper.names(at, param));
         let Some(first) = uses.next() else {
             return false;
         };
@@ -139,8 +138,7 @@ fn takes(param: Option<&Local>, place: &Place<'_, '_>, argument: usize) -> bool 
         let object = at + 1;
         host.kind(at) == CodeKind::Member
             && host.node(at).label & 1 == 0
-            && host.kind(object) == CodeKind::Local
-            && host.node(object).label == label
+            && host.names(object, label)
             && !host.is_conditional(at, top)
             && !host.leaves(place.nodes.start..at)
     });

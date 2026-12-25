@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 use tsuka_semantic::facts::SymbolKey;
 
 use crate::index::Index;
-pub(crate) use blocks::Block;
+pub(crate) use blocks::{Block, Form};
 pub(crate) use calls::Repeat;
 pub(crate) use families::Family;
 pub(crate) use files::Twins;
@@ -72,7 +72,8 @@ impl<'a> Codes<'a> {
             let file = &*code.body.at.file;
             let (start, stop) = (code.node(0).start, code.node(0).stop);
             let is_inside = |&(other, from, to): &(&str, u32, u32)| other == file && from <= start && stop <= to;
-            let is_out = copies.contains(&code.body.key) || index.is_sent_as_text(&code.body.key);
+            // Tests by any file name, such as `useChat.clienttest.tsx`.
+            let is_out = code.body.in_test || copies.contains(&code.body.key) || index.is_sent_as_text(&code.body.key);
             if dropped.last().is_some_and(is_inside) {
                 return false;
             }
