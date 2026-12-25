@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-25
+
 ### Changed
 
 - `repeated-logic` finds about twice as many copies worth sharing. It now compares statements that are almost the same, matches properties of objects and JSX elements by name, and accepts statements that end with a `return`, return early, or give one variable of the caller a new value. A type annotation, a destructured property more or an optional argument no longer hides a copy. It also compares large expressions, such as the mapping of an object, and reports smaller copies when they have logic of their own and few differences. vscode gets 1611 warnings instead of 641.
@@ -270,7 +272,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.0...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/OneMoreLint/tsuka/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/OneMoreLint/tsuka/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/OneMoreLint/tsuka/compare/v0.4.4...v0.5.0
