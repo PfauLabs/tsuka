@@ -1,2 +1,1 @@
 + error[repeated-logic]: `toPath` and `toSlug` are the same code but for 2 places
-+ error[semantic-clone]: `toName` repeats the logic of `toName` in src/more.clienttest.ts

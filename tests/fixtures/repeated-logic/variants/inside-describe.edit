@@ -38,19 +38,47 @@ describe("names", () => {
 });
 --- src/more.clienttest.ts
 +++
-declare const describe: { skip(name: string, run: () => void): void };
-declare function it(name: string, run: () => void): void;
+declare const describe: {
+  skip(name: string, run: () => void): void;
+  each(rows: number[][]): (name: string, run: (row: number) => void) => void;
+};
 declare function check(actual: string, wanted: string): void;
 
-describe.skip("more", () => {
-  const toName = (text: string): string => {
-    const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
-    if (words.length > 6) {
-      return words.slice(0, 6).join("_") + "_more";
+describe.skip("skipped", () => {
+  const toTitle = (text: string): string => {
+    const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "a");
+    if (words.length > 7) {
+      return words.slice(0, 7).join(".") + ".more";
     }
-    return words.join("_");
+    return words.join(".");
   };
-  it("joins", () => {
-    check(toName("One Two"), "one_two");
-  });
+  check(toTitle("One Two"), "one.two");
 });
+
+describe.each([
+  [1, 2],
+  [3, 4],
+])("rows", () => {
+  const toRow = (text: string): string => {
+    const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "row");
+    if (words.length > 8) {
+      return words.slice(0, 8).join("|") + "|more";
+    }
+    return words.join("|");
+  };
+  check(toRow("One Two"), "one|two");
+});
+
+describe.each([[5, 6]])(
+  "columns",
+  async () => {
+    const toColumn = (text: string): string => {
+      const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "column");
+      if (words.length > 9) {
+        return words.slice(0, 9).join(";") + ";more";
+      }
+      return words.join(";");
+    };
+    check(toColumn("One Two"), "one;two");
+  },
+);
