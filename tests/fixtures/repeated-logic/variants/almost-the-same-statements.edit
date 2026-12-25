@@ -1,0 +1,26 @@
+Statements with a call more, another property and an annotation are still the same code.
+
+--- src/scores.ts
++++
+import { log, type User } from "./lib.js";
+
+export function totalScore(users: User[], limit: number): number {
+  log("total", users.length);
+  const scores = users.map((user) => user.id * 2 + user.tags.length);
+  scores.forEach((score, at) => {
+    if (score > limit && at % 2 === 0) {
+      log("high", { score, at, limit });
+    }
+  });
+  return scores.reduce((sum, score) => sum + score, 0);
+}
+
+export function bestScore(users: User[], limit: number, title: string): string {
+  const scores = users.map((user) => user.id * 2 + user.tags.length);
+  scores.forEach((score: number, at) => {
+    if (score > limit && at % 2 === 0) {
+      log("high", { score, at, limit, title });
+    }
+  });
+  return title + String(Math.max(...scores));
+}

@@ -1,0 +1,33 @@
+A function cannot assign two variables of its caller.
+
+--- src/reports.ts
+  log("mail", title);
+  const lines: string[] = [];
+  for (const user of users) {
++++
+  let longest = 0;
+  let known = 0;
+  log("mail", title);
+  const lines: string[] = [];
+  for (const user of users) {
+    longest = Math.max(longest, user.name.length);
+    known = Math.max(known, user.id);
+--- src/reports.ts
+  await send(title + lines.join("\n"));
++++
+  await send(title + longest + known + lines.join("\n"));
+--- src/reports.ts
+  const rows: string[] = [];
+  for (const user of users) {
++++
+  let widest = 1;
+  let highest = 1;
+  log("count", users.length);
+  const rows: string[] = [];
+  for (const user of users) {
+    widest = Math.max(widest, user.name.length);
+    highest = Math.max(highest, user.id);
+--- src/reports.ts
+  return rows.length;
++++
+  return rows.length + widest + highest;

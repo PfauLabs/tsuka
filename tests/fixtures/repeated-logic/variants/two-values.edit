@@ -7,7 +7,8 @@ A shared function can return two values as an object.
       lines.push(
 +++
   const lines: string[] = [];
-  const seen = new Set<number>();
+  const seen = new Set<number>(users.map((user) => user.id).filter((id) => id > 0 && id % 2 === 0));
+  log("even", seen.size * 2, users.length);
   for (const user of users) {
     seen.add(user.id);
     if (user.tags.length > 0) {
@@ -21,7 +22,8 @@ A shared function can return two values as an object.
   for (const user of users) {
 +++
   const rows: string[] = [];
-  const known = new Set<number>();
+  const known = new Set<number>(users.map((user) => user.id).filter((id) => id > 0 && id % 2 === 0));
+  log("even", known.size * 2, users.length);
   for (const user of users) {
     known.add(user.id);
 --- src/reports.ts

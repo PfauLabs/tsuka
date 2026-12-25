@@ -1,0 +1,61 @@
+Functions that only check access and pass values on have their logic in what they call.
+
+--- src/durations.ts
+export function minutes(text: string): number | undefined {
+  const match = text.trim().toLowerCase().match(/^(\d+)\s*m$/);
+  if (!match) {
+    return undefined;
+  }
+  const amount = Number.parseInt(match[1], 10);
+  return Number.isFinite(amount) && amount > 0 ? amount * 60 : undefined;
+}
++++
+import { allowed, find, refuse } from "./access.js";
+import { log, now, type User } from "./lib.js";
+
+declare function readRows(user: User, time: number): string;
+
+export function read(id: number): string {
+  const { user, error } = find(id);
+  log("read", id);
+  if (error) {
+    return refuse(error);
+  }
+  if (!allowed(user, "read")) {
+    return refuse("forbidden");
+  }
+  return readRows(user, now());
+}
+--- src/hours.ts
+export function hours(value: string): number | undefined {
+  const found = value.trim().toLowerCase().match(/^(\d+)\s*h$/);
+  if (!found) {
+    return undefined;
+  }
+  const count = Number.parseInt(found[1], 10);
+  return Number.isFinite(count) && count > 0 ? count * 3600 : undefined;
+}
++++
+import { allowed, find, refuse } from "./access.js";
+import { log, now, type User } from "./lib.js";
+
+declare function listRows(user: User, time: number): string;
+
+export function list(id: number): string {
+  const { user, error } = find(id);
+  log("list", id);
+  if (error) {
+    return refuse(error);
+  }
+  if (!allowed(user, "list")) {
+    return refuse("forbidden");
+  }
+  return listRows(user, now());
+}
+--- src/access.ts
++++
+import type { User } from "./lib.js";
+
+export declare function find(id: number): { user: User; error?: string };
+export declare function allowed(user: User, action: string): boolean;
+export declare function refuse(reason: string): string;

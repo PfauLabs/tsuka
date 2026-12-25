@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use tsuka_semantic::code::{CodeKind, Local};
 
+use super::place::Place;
 use super::tree::Code;
 use super::unify::{Hole, Unifier, What};
 
@@ -14,6 +15,8 @@ pub(crate) enum Need {
     Value,
     /// The name of a property.
     Key,
+    /// A property, an argument or a child element that only one copy has.
+    Part,
     /// A type parameter, or a type that both fit.
     Type,
     /// A function for a step in the middle.
@@ -31,7 +34,7 @@ impl Need {
     const fn cost(self) -> usize {
         match self {
             Need::Value => 1,
-            Need::Key | Need::Type => 2,
+            Need::Key | Need::Part | Need::Type => 2,
             Need::Function => 3,
             Need::Base => 4,
             Need::Step => 5,
@@ -54,6 +57,20 @@ pub(crate) struct Param {
 impl Param {
     pub(crate) fn new(need: Need, a: impl Into<String>, b: impl Into<String>) -> Self {
         Self { need, a: a.into(), b: b.into(), places: BTreeSet::new() }
+    }
+}
+
+impl Param {
+    /// The local that one place reads where the other reads another one.
+    pub(super) fn local(a: &Place<'_, '_>, x: u64, b: &Place<'_, '_>, y: u64) -> Option<Self> {
+        let uses = |place: &Place<'_, '_>, local: u64| -> BTreeSet<usize> {
+            let code = place.code;
+            let is_use = |&at: &usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
+            place.nodes.clone().filter(is_use).collect()
+        };
+        let (places, others) = (uses(a, x), uses(b, y));
+        let (own, other) = (a.code.text(*places.first()?), b.code.text(*others.first()?));
+        Some(Self { places, ..Self::new(Need::Value, own, other) })
     }
 }
 
@@ -126,7 +143,7 @@ pub(crate) fn params(
     let mut params: Vec<Param> = Vec::new();
     for hole in &shared.holes {
         let text = |code: &Code<'_>, at: Option<usize>| {
-            let text = at.map_or("", |at| code.text(at)).split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = at.map_or("", |at| code.text(code.passed(at))).split_whitespace().collect::<Vec<_>>().join(" ");
             // A piece of a template comes with the marks around it.
             let piece = text.strip_prefix(['`', '}']).filter(|piece| piece.ends_with("${") || piece.ends_with('`'));
             match piece.map(|piece| piece.trim_end_matches("${").trim_end_matches('`')) {
@@ -185,6 +202,7 @@ fn need(a: &Code<'_>, b: &Code<'_>, hole: &Hole, ranges: &(Range<usize>, Range<u
             Need::Value if !sides.clone().any(|(code, at, _)| code.is_assigned(at)) => Need::Value,
             _ => Need::Key,
         },
+        What::Part => of(value).max(Need::Part),
         What::Operator => Need::Function,
         What::Type => Need::Type,
         What::Step => {
@@ -207,7 +225,25 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
     if code.is_translation(at) {
         return Need::Key;
     }
-    let mut need = Need::Value;
+    // A check of a value has to name it.
+    let is_checked = |member: usize| {
+        let root = code.subtree(member).find(|&node| code.kind(node) == CodeKind::Local);
+        let names = |node: usize, root: usize| {
+            code.kind(node) == CodeKind::Local && code.node(node).label == code.node(root).label
+        };
+        root.is_none_or(|root| range.clone().take_while(|&node| node < at).any(|node| names(node, root)))
+    };
+    // `if (enabled) return user!.name` only claims that there is a user.
+    let top = code.parent(range.start);
+    let is_claimed = |member: usize| code.text(member).contains("!.") && code.is_conditional(member, top);
+    // `typeof value === kind` no longer tells which type the value has.
+    let above = code.parent(at);
+    let is_typeof = |&part: &usize| part != at && code.text(part).starts_with("typeof ");
+    let mut need = if code.kind(above) == CodeKind::Operator && code.kids(above).iter().any(is_typeof) {
+        Need::Function
+    } else {
+        Need::Value
+    };
     for node in nodes.clone() {
         let runs_now = !code.is_deferred(node, at);
         need = need.max(match code.kind(node) {
@@ -219,7 +255,9 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
                 Need::Function
             }
             // `state.user.name` may only be there after a check that the shared code makes.
-            CodeKind::Member if runs_now && code.may_be_missing(node + 1) => Need::Function,
+            CodeKind::Member if runs_now && code.may_be_missing(node + 1) && (is_checked(node) || is_claimed(node)) => {
+                Need::Function
+            }
             CodeKind::Call if code.is_translation(node) => Need::Key,
             // Its effects belong where they are.
             CodeKind::Call | CodeKind::Assign | CodeKind::Await if runs_now => Need::Function,

@@ -85,6 +85,12 @@ impl<'a> Code<'a> {
         &self.body.at.file
     }
 
+    /// Whether the other function is inside of this one.
+    pub(super) fn holds(&self, inner: &Code<'_>) -> bool {
+        let (root, other) = (self.node(0), inner.node(0));
+        self != inner && self.file() == inner.file() && root.start <= other.start && other.stop <= root.stop
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.tree.nodes.len()
     }
@@ -190,6 +196,30 @@ impl<'a> Code<'a> {
             .count()
     }
 
+    /// How much the nodes decide and compute themselves.
+    pub(crate) fn decisions(&self, range: Range<usize>) -> usize {
+        let of = |at: usize| match self.kind(at) {
+            CodeKind::Operator => 1,
+            CodeKind::Assign => 2,
+            CodeKind::Statement => {
+                let starts = |word: &&str| self.text(at).starts_with(*word);
+                let is_guard = || {
+                    let arms = self.kids(at);
+                    let only = |&arm: &usize| self.kids(arm).len() == 1 && self.always_leaves(arm);
+                    arms.len() == 2 && arms.last().is_some_and(only)
+                };
+                match () {
+                    () if starts(&"if") => 2 - usize::from(is_guard()),
+                    () if ["for", "while", "do", "switch"].iter().any(starts) => 2,
+                    () if starts(&"try") => 4,
+                    () => 0,
+                }
+            }
+            _ => 0,
+        };
+        range.map(of).sum()
+    }
+
     pub(crate) fn has(&self, mut range: Range<usize>, kind: CodeKind) -> bool {
         range.any(|at| self.kind(at) == kind)
     }
@@ -259,6 +289,17 @@ impl<'a> Code<'a> {
         const NAMES: &[&str] =
             &["t", "$t", "_", "msg", "gettext", "localize", "localize2", "defineMessage", "formatMessage"];
         self.kind(at) == CodeKind::Call && NAMES.contains(&self.text(at + 1).rsplit('.').next().unwrap_or(""))
+    }
+
+    /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.
+    pub(crate) fn passed(&self, at: usize) -> usize {
+        let above = self.parent(at);
+        if self.is_element(above) && self.text(above).starts_with("<Trans>") { above } else { at }
+    }
+
+    /// Whether `at` is an element of JSX.
+    pub(crate) fn is_element(&self, at: usize) -> bool {
+        self.kind(at) == CodeKind::Build && self.text(at).starts_with('<')
     }
 
     /// Whether `at` is a tagged template: the tag sees which parts of it are text.
@@ -357,6 +398,22 @@ impl<'a> Code<'a> {
         })
     }
 
+    /// Whether nothing after the statement at `at` runs: it returns or throws on every path.
+    pub(crate) fn always_leaves(&self, at: usize) -> bool {
+        let last = |block: usize| self.kids(block).last().is_some_and(|&last| self.always_leaves(last));
+        let starts = |word: &str| self.text(at).starts_with(word);
+        match self.kind(at) {
+            CodeKind::Return => true,
+            CodeKind::Block => last(at),
+            CodeKind::Statement if starts("throw") => true,
+            CodeKind::Statement if starts("if") => {
+                let arms = self.kids(at);
+                arms.len() == 3 && arms.iter().skip(1).all(|&arm| self.always_leaves(arm))
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the nodes can end the function, or the loop around them, before the code after them.
     pub(crate) fn leaves(&self, mut nodes: Range<usize>) -> bool {
         let (top, end) = (nodes.start, nodes.end);
@@ -376,7 +433,7 @@ impl<'a> Code<'a> {
         let names = |node: usize| self.kind(node) == CodeKind::Local && self.node(node).label == local;
         self.kind(at) == CodeKind::Statement
             && self.subtree(at).any(|node| names(node) && self.is_test_part(node, at))
-            && self.leaves(self.subtree(at))
+            && self.kids(at).into_iter().skip(1).any(|arm| self.always_leaves(arm))
     }
 
     /// The name of the property that a member reads.

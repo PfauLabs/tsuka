@@ -1,0 +1,13 @@
+Two places of one function that read different variables differ there.
+
+--- src/merge.ts
++++
+import { log, type User } from "./lib.js";
+
+export function merge(users: User[], guests: User[], limit: number): string {
+  const names = users.filter((user) => user.id > limit && user.tags.length > 0).map((user) => user.name.trim());
+  log("names", names.length * 2);
+  const others = guests.filter((user) => user.id > limit && user.tags.length > 0).map((user) => user.name.trim());
+  log("names", others.length * 2);
+  return names.concat(others).join();
+}

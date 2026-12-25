@@ -1,0 +1,19 @@
+A call would run `now()` for the properties in another order. Only the object in the same order can come from the helper.
+
+--- src/stamps.ts
++++
+import { now, type User } from "./lib.js";
+
+export function stamp(user: User) {
+  return { first: now() * 2 + 1, second: now() * 2 + 2, third: now() * 2 + 3, name: user.name.trim() };
+}
+
+export function swapped(user: User): string {
+  const parts = { second: now() * 2 + 2, first: now() * 2 + 1, third: now() * 2 + 3, name: user.name.trim() };
+  return JSON.stringify(parts);
+}
+
+export function same(user: User): string {
+  const parts = { first: now() * 2 + 1, second: now() * 2 + 2, third: now() * 2 + 3, name: user.name.trim() };
+  return JSON.stringify([parts, user.id]);
+}

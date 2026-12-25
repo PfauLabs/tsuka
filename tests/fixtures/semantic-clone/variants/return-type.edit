@@ -4,8 +4,8 @@
 +++
 export function loadPrices(text: string): { net: number }[] {
   const lines = text.split("\n").filter((line) => line.trim().length > 0);
-  if (lines.length === 0) {
-    throw new Error(`nothing in ${text.length} characters`);
+  if (lines.length === 0 || text.length > 9000) {
+    throw new Error(`nothing in ${text.length / 2} characters`);
   }
   return JSON.parse(lines.join(""));
 }
@@ -13,8 +13,8 @@ export function loadPrices(text: string): { net: number }[] {
 +++
 export function loadNames(text: string): string[] {
   const lines = text.split("\n").filter((line) => line.trim().length > 0);
-  if (lines.length === 0) {
-    throw new Error(`nothing in ${text.length} characters`);
+  if (lines.length === 0 || text.length > 9000) {
+    throw new Error(`nothing in ${text.length / 2} characters`);
   }
   return JSON.parse(lines.join(""));
 }

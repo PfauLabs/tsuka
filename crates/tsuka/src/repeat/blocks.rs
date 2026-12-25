@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tsuka_semantic::code::CodeKind;
 
 use super::params::{Need, Param, cost, joined, params};
+use super::seeds::{At, MIN_SHARED_BY_MANY, alike, lists, seeds};
 use super::tree::Code;
 use super::unify::Unifier;
 use super::{Codes, Family, Place, Repeat, are_versions, near_pairs};
@@ -22,36 +23,67 @@ pub(crate) struct Block<'t, 'a> {
 }
 
 impl<'t, 'a> Block<'t, 'a> {
-    pub(crate) fn places(&self) -> impl Iterator<Item = &Place<'t, 'a>> {
+    pub(crate) fn places(&self) -> impl DoubleEndedIterator<Item = &Place<'t, 'a>> {
         std::iter::once(&self.first).chain(self.others.iter().map(|(place, _)| place))
     }
+
+    /// What the code after the statements needs from the shared function, in the first place that needs the most.
+    pub(crate) fn gives_back(&self) -> Vec<String> {
+        self.places().map(gives_back).rev().max_by_key(Vec::len).unwrap_or_default()
+    }
+}
+
+fn gives_back(place: &Place<'_, '_>) -> Vec<String> {
+    let code = place.code;
+    let Some(outcome) = outcome(place) else {
+        return Vec::new();
+    };
+    let name = |&local: &u64| {
+        let names =
+            |&at: &usize| matches!(code.kind(at), CodeKind::Binding | CodeKind::Local) && code.node(at).label == local;
+        let name = code.text(place.nodes.clone().find(names)?);
+        Some(if place.binds(local) { format!("`{name}`") } else { format!("the new `{name}`") })
+    };
+    let mut values: Vec<String> = outcome.outputs.iter().filter_map(name).collect();
+    let block = code.parent(place.nodes.start);
+    let is_value = |at: usize| code.kind(at) == CodeKind::Return && code.size(at) > 1 && !code.is_deferred(at, block);
+    match (place.nodes.clone().any(is_value), outcome.may_return) {
+        (true, true) => values.push("what to return, if anything".to_owned()),
+        (true, false) => values.push("what to return".to_owned()),
+        (false, true) => values.push("whether to return".to_owned()),
+        (false, false) => {}
+    }
+    values
 }
 
 /// Too little code for a function of its own.
 const MIN_SHARED: usize = 40;
-/// Enough when three places or more have it.
-const MIN_SHARED_BY_MANY: usize = 28;
 const MIN_LOGIC: usize = 7;
-const PER_COST: usize = 10;
+/// Enough when so much code is left after what it takes to share it.
+const LEAST_LOGIC: usize = 3;
+const MUCH: usize = 40;
+/// Two elements of JSX with less are easier to read where they are.
+const MIN_SHARED_JSX: usize = 62;
+/// The least for a pair that takes little to share.
+const MIN_SHARED_CHEAP: usize = 34;
+const LESS_PER_COST: usize = 3;
+/// What a pair with several differences decides and computes itself, unless it is this long.
+const MIN_DECISIONS: usize = 2;
+const LONG: usize = 60;
+/// Dense code, which is worth sharing sooner.
+const MANY_DECISIONS: usize = 5;
+const PER_COST: usize = 9;
 /// What the shared function may take: the locals it reads and what differs.
 const MAX_INPUTS: usize = 5;
-/// Two statements smaller than this are everywhere.
-const MIN_SEED: usize = 14;
+/// A large block may take one more for so many nodes.
+const PER_INPUT: usize = 20;
+const MORE_INPUTS: usize = 3;
 /// What it may give back: more than one value takes an object to return and to take apart.
-const MAX_OUTPUTS: usize = 2;
-const COST_OF_OUTPUT: usize = 2;
-/// A longer list of statements is data.
-const LONGEST_LIST: usize = 1000;
+const MAX_OUTPUTS: usize = 3;
+const PER_OUTPUT: usize = 14;
+const PER_RETURN: usize = 5;
 /// Longer runs are only tried as a whole.
 const LONGEST: usize = 16;
-
-/// A statement by its place in the statements of a block. An element of JSX is a list of its own.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct At<'l, 't, 'a> {
-    code: &'t Code<'a>,
-    list: &'l [usize],
-    position: usize,
-}
 
 /// The same `length` statements from two positions on.
 struct Run<'l, 't, 'a> {
@@ -61,8 +93,6 @@ struct Run<'l, 't, 'a> {
     size: usize,
 }
 
-type Seeds<'l, 't, 'a> = BTreeMap<(u64, u64), Vec<At<'l, 't, 'a>>>;
-
 pub(super) fn find<'t, 'a>(
     codes: &'t Codes<'a>,
     families: &[Family<'t, 'a>],
@@ -70,23 +100,35 @@ pub(super) fn find<'t, 'a>(
 ) -> Vec<Block<'t, 'a>> {
     let lists = lists(codes);
     let seeds = seeds(&lists);
-    let mut family_of: BTreeMap<&Code<'_>, usize> = BTreeMap::new();
+    let mut members: BTreeMap<&str, Vec<(&Code<'_>, usize)>> = BTreeMap::new();
     for (number, family) in families.iter().enumerate() {
-        family_of.extend(family.members().map(|member| (member, number)));
+        for member in family.members() {
+            members.entry(member.file()).or_default().push((member, number));
+        }
     }
-    let is_known = |a: &Code<'_>, b: &Code<'_>| family_of.get(a).is_some_and(|family| family_of.get(b) == Some(family));
+    // Two functions of a family, or what is inside of them.
+    let is_known = |a: &Code<'_>, b: &Code<'_>| {
+        let around = |code: &Code<'_>| {
+            let all = members.get(code.file()).into_iter().flatten();
+            all.copied().filter(|&(member, _)| member == code || member.holds(code)).collect::<Vec<_>>()
+        };
+        let (left, right) = (around(a), around(b));
+        left.iter().any(|&(x, family)| right.iter().any(|&(y, other)| family == other && x != y))
+    };
 
     let mut runs = Vec::new();
     let mut seen = BTreeSet::new();
-    for places in seeds.values().filter(|places| places.len() > 1) {
-        for (&a, &b) in near_pairs(places) {
-            if !is_known(a.code, b.code) {
-                let run = Run::around(a, b);
-                if seen.insert((run.a, run.b, run.length)) {
-                    runs.extend(run.settle(codes));
-                }
-            }
+    let same = seeds.values().flat_map(|places| near_pairs(places)).map(|(&a, &b)| (a, b));
+    for (a, b) in same.chain(alike(&lists)).filter(|(a, b)| !is_known(a.code, b.code)) {
+        let run = Run::around(a, b);
+        if seen.insert((run.a, run.b, run.length)) {
+            runs.extend(run.settle(codes));
         }
+    }
+    let mut partners: BTreeMap<At<'_, '_, '_>, BTreeSet<At<'_, '_, '_>>> = BTreeMap::new();
+    for run in &runs {
+        partners.entry(run.a).or_default().insert(run.b);
+        partners.entry(run.b).or_default().insert(run.a);
     }
     runs.sort_by_key(|run| (std::cmp::Reverse(run.size), run.a, run.b));
     let mut taken: BTreeMap<&Code<'_>, Vec<Place<'_, '_>>> = BTreeMap::new();
@@ -104,28 +146,46 @@ pub(super) fn find<'t, 'a>(
         let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
         let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
         let mut shared = usize::MAX;
+        let mut read = Vec::new();
         let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
         let shape = run.a.shape();
         let starts = seeds.range((shape, 0)..=(shape, u64::MAX)).flat_map(|(_, places)| places);
-        for &other in std::iter::once(&run.b).chain(starts).filter(|&&other| other != run.a) {
+        let near = partners.get(&run.a).into_iter().flatten();
+        for &other in std::iter::once(&run.b).chain(starts).chain(near).filter(|&&other| other != run.a) {
             let Some(place) = other.place(run.length).filter(&is_free) else {
                 continue;
             };
             if block.places().any(|known| known.overlaps(&place)) {
                 continue;
             }
-            if let Some((size, params)) = compare(codes, run.a, other, run.length) {
+            if let Some(Match { shared: size, mut params, others }) = compare(codes, run.a, other, run.length) {
                 let all = joined(&block.params, &params);
                 if is_worth_it(size, &all) && codes.joins(&mut files, other.code) {
                     block.params = all;
                     shared = shared.min(size);
+                    read = joined(&read, &others);
+                    params.extend(others);
                     block.others.push((place, params));
                 }
             }
         }
-        let least = if block.others.len() > 1 { MIN_SHARED_BY_MANY } else { MIN_SHARED };
+        let decisions = run.a.code.decisions(block.first.nodes.clone());
+        let is_pair = block.others.len() == 1;
+        // A few calls with other values in each place.
+        let hands_over = decisions < MIN_DECISIONS && cost(&block.params) > 1 && shared < LONG;
+        if is_pair && !is_jsx && hands_over {
+            continue;
+        }
+        let cheap = if decisions >= MANY_DECISIONS { MIN_SHARED_BY_MANY } else { MIN_SHARED_CHEAP };
+        let cheap = MIN_SHARED.min(cheap + LESS_PER_COST * cost(&block.params));
+        let least = match block.others.len() {
+            1 if is_jsx => MIN_SHARED_JSX,
+            1 => cheap,
+            _ => MIN_SHARED_BY_MANY,
+        };
         if !block.others.is_empty() && shared >= least {
+            block.params.extend(read);
             for place in block.places() {
                 taken.entry(place.code).or_default().push(place.clone());
             }
@@ -135,66 +195,22 @@ pub(super) fn find<'t, 'a>(
     blocks
 }
 
-/// The statements of every block, and every large element of JSX.
-fn lists<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, Vec<usize>)> {
-    let of = |code: &'t Code<'a>| {
-        code.own_nodes().filter_map(move |at| match code.kind(at) {
-            CodeKind::Block => Some((code, code.kids(at))),
-            CodeKind::Build if code.size(at) >= MIN_SHARED_BY_MANY && code.text(at).starts_with('<') => {
-                Some((code, vec![at]))
-            }
-            _ => None,
-        })
-    };
-    codes.all.iter().flat_map(of).filter(|(_, list)| list.len() <= LONGEST_LIST).collect()
-}
-
-/// The places of each two shapes that follow one another, and of each large statement.
-fn seeds<'l, 't, 'a>(lists: &'l [(&'t Code<'a>, Vec<usize>)]) -> Seeds<'l, 't, 'a> {
-    let mut seeds = Seeds::new();
-    for &(code, ref list) in lists {
-        for (position, &item) in list.iter().enumerate() {
-            let next = list.get(position + 1);
-            let shape = |at: usize| code.node(at).shape;
-            let seed = match next {
-                _ if code.size(item) >= MIN_SHARED_BY_MANY => (shape(item), 0),
-                Some(&next) if code.size(item) + code.size(next) >= MIN_SEED => (shape(item), shape(next)),
-                _ => continue,
-            };
-            seeds.entry(seed).or_default().push(At { code, list, position });
-        }
-    }
-    seeds
-}
-
 fn is_worth_it(size: usize, params: &[Param]) -> bool {
-    size >= MIN_SHARED_BY_MANY && size >= PER_COST * cost(params) && params.iter().all(|param| param.need < Need::Step)
-}
-
-impl<'l, 't, 'a> At<'l, 't, 'a> {
-    fn items(self, length: usize) -> Option<&'l [usize]> {
-        self.list.get(self.position..self.position + length)
-    }
-
-    fn shape(self) -> u64 {
-        self.list.get(self.position).map_or(0, |&item| self.code.node(item).shape)
-    }
-
-    fn place(self, length: usize) -> Option<Place<'t, 'a>> {
-        let items = self.items(length)?;
-        let (&first, &last) = (items.first()?, items.last()?);
-        Some(Place { code: self.code, nodes: first..self.code.end(last), last })
-    }
+    size >= MIN_SHARED_BY_MANY
+        && size >= PER_COST * cost(params)
+        && params.iter().all(|param| param.need < Need::Impossible)
 }
 
 impl<'l, 't, 'a> Run<'l, 't, 'a> {
     /// All the statements of the same shape around two.
     fn around(a: At<'l, 't, 'a>, b: At<'l, 't, 'a>) -> Self {
-        let same = |&(x, y): &(&usize, &usize)| a.code.node(*x).shape == b.code.node(*y).shape;
+        let mut shared = Unifier::new(a.code, b.code);
+        let mut same =
+            |&(x, y): &(&usize, &usize)| a.code.node(*x).shape == b.code.node(*y).shape || shared.are_alike(*x, *y);
         let (before_a, on_a) = a.list.split_at(a.position.min(a.list.len()));
         let (before_b, on_b) = b.list.split_at(b.position.min(b.list.len()));
-        let back = before_a.iter().rev().zip(before_b.iter().rev()).take_while(same).count();
-        let mut length = back + on_a.iter().zip(on_b).take_while(same).count();
+        let back = before_a.iter().rev().zip(before_b.iter().rev()).take_while(&mut same).count();
+        let mut length = back + on_a.iter().zip(on_b).take_while(&mut same).count();
         if a.code == b.code && a.list == b.list {
             length = length.min(b.position - a.position);
         }
@@ -214,10 +230,11 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
                 if size < MIN_SHARED_BY_MANY || best.as_ref().is_some_and(|best| best.size >= size) {
                     continue;
                 }
-                if let Some((shared, params)) = compare(codes, a, b, length)
+                if let Some(Match { shared, params, .. }) = compare(codes, a, b, length)
                     && is_worth_it(shared, &params)
+                    && best.as_ref().is_none_or(|best| best.size < worth(shared, &params))
                 {
-                    best = Some(Self { a, b, length, size });
+                    best = Some(Self { a, b, length, size: worth(shared, &params) });
                 }
             }
         }
@@ -225,8 +242,30 @@ impl<'l, 't, 'a> Run<'l, 't, 'a> {
     }
 }
 
+/// What is left of the shared code after what it takes to share it.
+fn worth(size: usize, params: &[Param]) -> usize {
+    size.saturating_sub(cost(params))
+}
+
+/// What two runs have in common.
+struct Match {
+    shared: usize,
+    params: Vec<Param>,
+    /// What a call passes besides, which differs too.
+    others: Vec<Param>,
+}
+
+/// The variables that two places of one function read in place of each other. Those of two functions always are others.
+fn others(a: &Place<'_, '_>, b: &Place<'_, '_>, inputs: &[(u64, u64)], params: &[Param]) -> Vec<Param> {
+    let apart = inputs.iter().filter(|(x, y)| a.code == b.code && x != y);
+    apart
+        .filter_map(|&(x, y)| Param::local(a, x, b, y))
+        .filter(|own| !params.iter().any(|param| param.a == own.a && param.b == own.b))
+        .collect()
+}
+
 /// How much two runs share and what differs, if a function could hold either.
-fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<(usize, Vec<Param>)> {
+fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usize) -> Option<Match> {
     let (place_a, place_b) = (a.place(length)?, b.place(length)?);
     // Whole functions are compared as such, with their signatures. Guards that prove different types have the same
     // checks, and versions the same steps, on purpose.
@@ -237,39 +276,50 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
         return None;
     }
     let uses_this = a.code.has(place_a.nodes.clone(), CodeKind::This);
-    if a.code.logic(place_a.nodes.clone()) < MIN_LOGIC
+    let logic = a.code.logic(place_a.nodes.clone());
+    if logic < LEAST_LOGIC
         || !codes.may_share(a.code.file(), b.code.file())
         || uses_this && codes.class(a.code).is_none_or(|class| codes.class(b.code) != Some(class))
     {
         return None;
     }
-    let outputs_a = outputs(&place_a)?;
-    let outputs_b = outputs(&place_b)?;
+    let (outcome_a, outcome_b) = (outcome(&place_a)?, outcome(&place_b)?);
+    let (outputs_a, outputs_b) = (outcome_a.outputs, outcome_b.outputs);
+    let may_return = outcome_a.may_return || outcome_b.may_return;
     let mut shared = Unifier::new(a.code, b.code).parts();
     for (&x, &y) in a.items(length)?.iter().zip(b.items(length)?) {
         shared.unify(x, y);
     }
-    if shared.size < MIN_SHARED_BY_MANY {
+    if shared.size < MIN_SHARED_BY_MANY || shared.size * 4 < place_a.nodes.len().max(place_b.nodes.len()) * 3 {
         return None;
     }
     // A place can ignore what it has no use for.
-    let turned = shared.locals().iter().filter(|(_, other)| outputs_b.contains(other)).map(|&(own, _)| own);
+    let turned = shared.locals().filter(|(_, other)| outputs_b.contains(other)).map(|(own, _)| own);
     let outputs = outputs_a.iter().copied().chain(turned).collect::<BTreeSet<_>>().len();
-    let inputs = shared.locals().iter().filter(|&&(local, _)| !place_a.binds(local)).count();
-    let params = params(a.code, b.code, &shared, &(place_a.nodes, place_b.nodes));
-    let extra = PER_COST * COST_OF_OUTPUT * outputs.saturating_sub(1);
-    (outputs <= MAX_OUTPUTS && inputs + params.len() <= MAX_INPUTS && shared.size >= extra)
-        .then(|| (shared.size - extra, params))
+    let inputs: Vec<(u64, u64)> = shared.locals().filter(|&(local, _)| !place_a.binds(local)).collect();
+    let params = params(a.code, b.code, &shared, &(place_a.nodes.clone(), place_b.nodes.clone()));
+    // What to return comes back in a value that also says whether to.
+    let extra = PER_OUTPUT * outputs.saturating_sub(1) + usize::from(may_return) * PER_RETURN;
+    let most_inputs = MAX_INPUTS + (shared.size / PER_INPUT).min(MORE_INPUTS);
+    let is_much = logic >= MIN_LOGIC || shared.size >= MUCH + LEAST_LOGIC * cost(&params);
+    (is_much && outputs <= MAX_OUTPUTS && inputs.len() + params.len() <= most_inputs && shared.size >= extra)
+        .then(|| Match { shared: shared.size - extra, others: others(&place_a, &place_b, &inputs, &params), params })
 }
 
-/// The locals that a function with these statements would give back. `None` when no function can hold them.
-fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
+/// What a function with the statements would give back.
+struct Outcome {
+    /// The locals that the code after them uses.
+    outputs: BTreeSet<u64>,
+    /// They may end the function around them, and the ones after them run when they do not.
+    may_return: bool,
+}
+
+/// `None` when no function can hold the statements.
+fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
     let code = place.code;
     let nodes = || place.nodes.clone();
     let block = code.parent(place.nodes.start);
-    let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
-    // It would return from the shared function only, not from this one.
-    if !is_last && code.returns(nodes(), block) || code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {
+    if code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {
         return None;
     }
     let leaves_loop = |jump: usize| {
@@ -286,6 +336,10 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
     if nodes().any(|node| code.kind(node) == CodeKind::Jump && leaves_loop(node)) {
         return None;
     }
+    // Nothing runs after the statements: the function ends with them, or they always return.
+    let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
+    let is_end = is_last || code.always_leaves(place.last);
+    let may_return = !is_end && code.returns(nodes(), block);
     // The caller would not see the new value of its own variable, and a callback in the shared function would not see
     // the values that the caller gives it later.
     let written = code.written(0..code.len());
@@ -294,7 +348,33 @@ fn outputs(place: &Place<'_, '_>) -> Option<BTreeSet<u64>> {
         let changes = written.contains(&local) && !place.binds(local);
         code.kind(node) == CodeKind::Local && changes && code.is_deferred(node, block)
     };
-    let writes_outside = code.written(nodes()).iter().any(|&local| !place.binds(local))
-        || nodes().any(|at| code.kind(at) == CodeKind::Captured && code.is_target(at));
-    if writes_outside || nodes().any(is_stale) { None } else { place.outputs() }
+    if nodes().any(|at| code.kind(at) == CodeKind::Captured && code.is_target(at)) || nodes().any(is_stale) {
+        return None;
+    }
+    let mut outputs = place.outputs()?;
+    let is_use = |at: usize, local: u64| code.kind(at) == CodeKind::Local && code.node(at).label == local;
+    let written = || code.written(nodes()).into_iter().filter(|&local| !place.binds(local));
+    // When the shared function throws, a handler around the call would read the old value.
+    let above = std::iter::successors(Some(block), |&at| (at > 0).then(|| code.parent(at)));
+    let handlers = above
+        .filter(|&at| code.kind(at) == CodeKind::Statement && code.text(at).starts_with("try"))
+        .flat_map(|at| code.end(at + 1)..code.end(at));
+    if handlers.into_iter().any(|at| written().any(|local| is_use(at, local))) {
+        return None;
+    }
+    // `query = filter(query, name)`: one variable of the caller can get a new value, if nothing else comes back.
+    // One that nobody reads later is a local of the shared function.
+    let is_read =
+        |local: u64| code.runs_again(place.nodes.start) || (place.nodes.end..code.len()).any(|at| is_use(at, local));
+    let outside: BTreeSet<u64> = written().filter(|&local| !is_end && is_read(local)).collect();
+    if !outside.is_empty() {
+        // A callback that was there before may read it while the shared function runs.
+        let is_shared =
+            |at: usize| code.is_deferred(at, code.block()) && outside.iter().any(|&local| is_use(at, local));
+        if outside.len() > 1 || !outputs.is_empty() || (code.block()..place.nodes.start).any(is_shared) {
+            return None;
+        }
+        outputs.extend(outside);
+    }
+    if may_return && !outputs.is_empty() { None } else { Some(Outcome { outputs, may_return }) }
 }

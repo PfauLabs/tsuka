@@ -1,0 +1,1 @@
++ error[repeated-logic]: `readName` and `readTags` share a statement

@@ -1,4 +1,4 @@
-A function cannot assign a variable of its caller.
+A function can give back the new value of one variable of its caller.
 
 --- src/reports.ts
   log("mail", title);
