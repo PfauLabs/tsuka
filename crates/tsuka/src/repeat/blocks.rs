@@ -80,8 +80,8 @@ const MIN_SHARED_VALUE: usize = 32;
 /// What a pair with several differences decides and computes itself, unless it is this long.
 const MIN_DECISIONS: usize = 2;
 const LONG: usize = 60;
-/// So many small pieces of one shape in a function are rows of data. Comparing each with every other takes long.
-const TABLE: usize = 8;
+/// So many places that are too small to share are a habit or rows of data. Comparing each with every other takes long.
+const TABLE: usize = 24;
 const PER_COST: usize = 9;
 /// What the shared function may take: the locals it reads and what differs.
 const MAX_INPUTS: usize = 5;
@@ -162,6 +162,7 @@ pub(super) fn find<'t, 'a>(
         let mut shared = usize::MAX;
         let mut read = Vec::new();
         let mut starts_of = vec![run.a];
+        let mut is_enough = false;
         let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
         let shape = run.a.shape();
@@ -176,7 +177,10 @@ pub(super) fn find<'t, 'a>(
             }
             if let Some(Match { shared: size, mut params, others }) = compare(codes, run.a, other, run.length) {
                 let all = joined(&block.params, &params);
-                if is_worth_it(size, &all) && codes.joins(&mut files, other.code) {
+                // One more place with differences of its own must not spoil what the others share.
+                let enough = shared.min(size) >= least(&block.first, form, block.others.len() + 2, &all);
+                if is_worth_it(size, &all) && (enough || !is_enough) && codes.joins(&mut files, other.code) {
+                    is_enough = enough;
                     block.params = all;
                     shared = shared.min(size);
                     read = joined(&read, &others);
@@ -197,14 +201,13 @@ pub(super) fn find<'t, 'a>(
                 continue;
             }
         }
-        let least = least(&block);
-        if !block.others.is_empty() && shared >= least {
+        if is_enough {
             block.params.extend(read);
             for place in block.places() {
                 taken.entry(place.code).or_default().push(place.clone());
             }
             blocks.push(block);
-        } else if block.others.iter().filter(|(place, _)| place.code == run.a.code).count() >= TABLE {
+        } else if block.others.len() >= TABLE {
             tables.extend(starts_of);
         }
     }
@@ -220,20 +223,20 @@ fn form(place: &Place<'_, '_>) -> Form {
     }
 }
 
-/// How much code the places have to share.
-fn least(block: &Block<'_, '_>) -> usize {
-    let (code, nodes) = (block.first.code, || block.first.nodes.clone());
-    let (cost, logic) = (cost(&block.params), code.logic(nodes()));
-    let is_pair = block.others.len() == 1;
+/// How much code so many places have to share.
+fn least(first: &Place<'_, '_>, form: Form, places: usize, params: &[Param]) -> usize {
+    let (code, nodes) = (first.code, || first.nodes.clone());
+    let (cost, logic) = (cost(params), code.logic(nodes()));
+    let is_pair = places == 2;
     let more = MORE_PER_COST * cost;
-    match block.form {
+    match form {
         Form::Element if is_pair => MIN_SHARED_JSX,
         Form::Expression if nodes().any(|at| code.is_element(at)) => MIN_SHARED_JSX,
         Form::Expression if is_pair => MIN_SHARED_VALUE + more,
         Form::Element | Form::Expression => MIN_SHARED_IN_PLACE + more,
         _ if !is_pair => MIN_SHARED_BY_MANY + more,
         // A few calls with other values in each place.
-        Form::Statements if cost > 1 && code.decisions(nodes()) < MIN_DECISIONS => LONG.max(MIN_SHARED + more),
+        Form::Statements if cost > 1 && code.decisions(nodes()) < MIN_DECISIONS => LONG,
         _ if logic >= MIN_LOGIC => MIN_SHARED_DENSE + more,
         Form::Statements => MIN_SHARED + more,
     }
@@ -321,6 +324,10 @@ fn compare(codes: &Codes<'_>, a: At<'_, '_, '_>, b: At<'_, '_, '_>, length: usiz
     if both >= 4 || both == 3 && are_guards || are_versions(&a.code.body.key.name, &b.code.body.key.name) {
         return None;
     }
+    // What `save(user);` gives is not used, unlike that of `return save(user);`.
+    if form(&place_a) != form(&place_b) {
+        return None;
+    }
     let uses_this = a.code.has(place_a.nodes.clone(), CodeKind::This);
     let logic = a.code.logic(place_a.nodes.clone());
     if logic < LEAST_LOGIC
@@ -370,6 +377,14 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
     if code.has(nodes(), CodeKind::Yield) || code.reads_arguments(nodes()) {
         return None;
     }
+    if form(place) != Form::Statements {
+        // A shared function gives back the value only.
+        let is_whole = code.written(nodes()).into_iter().all(|local| place.binds(local)) && !place.narrows();
+        let is_plain = !nodes().any(|at| matches!(code.kind(at), CodeKind::Function | CodeKind::Assign));
+        if is_plain || !is_whole {
+            return is_whole.then(|| Outcome { outputs: BTreeSet::new(), may_return: false });
+        }
+    }
     let leaves_loop = |jump: usize| {
         let mut above = code.parent(jump);
         // A labelled jump, or one whose loop is around the statements.
@@ -400,32 +415,29 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
         return None;
     }
     let mut outputs = place.outputs()?;
-    let is_use = |at: usize, local: u64| code.kind(at) == CodeKind::Local && code.node(at).label == local;
     let written = || code.written(nodes()).into_iter().filter(|&local| !place.binds(local));
     // When the shared function throws, a handler around the call would read the old value.
     let above = std::iter::successors(Some(block), |&at| (at > 0).then(|| code.parent(at)));
     let handlers = above
         .filter(|&at| code.kind(at) == CodeKind::Statement && code.text(at).starts_with("try"))
         .flat_map(|at| code.end(at + 1)..code.end(at));
-    if handlers.into_iter().any(|at| written().any(|local| is_use(at, local))) {
+    if handlers.into_iter().any(|at| written().any(|local| code.names(at, local))) {
         return None;
     }
     // `query = filter(query, name)`: one variable of the caller can get a new value, if nothing else comes back.
     // One that nobody reads later is a local of the shared function.
-    let is_read =
-        |local: u64| code.runs_again(place.nodes.start) || (place.nodes.end..code.len()).any(|at| is_use(at, local));
+    let is_read = |local: u64| {
+        code.runs_again(place.nodes.start) || (place.nodes.end..code.len()).any(|at| code.names(at, local))
+    };
     let outside: BTreeSet<u64> = written().filter(|&local| !is_end && is_read(local)).collect();
     if !outside.is_empty() {
         // A callback that was there before may read it while the shared function runs.
         let is_shared =
-            |at: usize| code.is_deferred(at, code.block()) && outside.iter().any(|&local| is_use(at, local));
+            |at: usize| code.is_deferred(at, code.block()) && outside.iter().any(|&local| code.names(at, local));
         if outside.len() > 1 || !outputs.is_empty() || (code.block()..place.nodes.start).any(is_shared) {
             return None;
         }
         outputs.extend(outside);
-    }
-    if code.kind(block) != CodeKind::Block && (!outputs.is_empty() || place.narrows()) {
-        return None;
     }
     if may_return && !outputs.is_empty() { None } else { Some(Outcome { outputs, may_return }) }
 }

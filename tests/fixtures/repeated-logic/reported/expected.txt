@@ -19,6 +19,13 @@ error[repeated-logic]: `printUser` writes out what `describeTag` in src/lib.ts d
    = fix: import `describeTag` from `src/lib.ts` and call it instead
    = legit if: this code should not follow when `describeTag` changes
 
+error[repeated-logic]: `firstOf` and `secondOf` share an expression
+  --> src/lookups.ts:4:17
+   = evidence: src/lookups.ts:4: `firstOf`
+   = evidence: src/lookups.ts:7: `secondOf` has `users[index].tags[0]` for `users[index].name`
+   = fix: extract it into a function that takes a callback for `users[index].name` in this file, and use it in each
+   = legit if: the places are alike by chance and each will change for reasons of its own
+
 error[repeated-logic]: `mailReport` and `countReport` share 3 statements
   --> src/reports.ts:5:3
    = evidence: src/reports.ts:5-13: `mailReport`

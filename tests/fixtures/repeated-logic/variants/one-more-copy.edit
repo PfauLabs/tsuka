@@ -1,0 +1,19 @@
+A third place with differences of its own does not hide what the first two share.
+
+--- src/mappings.ts
++++
+import { log, type User } from "./lib.js";
+export function a(user: User): object[] {
+  log("a");
+  return [{ id: user.id, name: user.name.trim().toLowerCase(), tags: user.tags.filter((tag) => tag.length > 2), isNew: user.id > 1000, n: user.id }];
+}
+export function b(user: User): string {
+  const row = { id: user.id, name: user.name.trim().toLowerCase(), tags: user.tags.filter((tag) => tag.length > 2), isNew: user.id > 1000, n: user.id };
+  log("b", row);
+  return row.name;
+}
+export function c(user: User): number {
+  log("c", { id: user.id, name: user.name.trim().toLowerCase(), tags: user.tags.filter((tag) => tag.length > 5), isNew: user.id > 50, n: user.id });
+  log("d");
+  return 4;
+}

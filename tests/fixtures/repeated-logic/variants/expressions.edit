@@ -1,6 +1,6 @@
 The same mapping is a function, whatever is around it. The others stay where they are: arithmetic alone, a part of a
-`?.` chain, a check that tells which type a value has, an assignment besides the result, and the attributes of a small
-element.
+`?.` chain, a check that tells which type a value has, an assignment besides the result, the attributes of a small element, and the
+template of a tag.
 
 --- src/rows.ts
 +++
@@ -96,4 +96,35 @@ export function B(props: { user: User; go(id: number): void }) {
   return (
     <a title={props.user.name.trim().toLowerCase()} className={props.user.id > 3 ? "big" : "small"} onClick={() => { log("click", props.user.id); props.go(props.user.id + 1); }}>Go</a>
   );
+}
+--- src/queries.ts
++++
+import { log, type User } from "./lib.js";
+interface Db { $queryRaw(parts: TemplateStringsArray, ...values: unknown[]): Promise<User[]> }
+declare const prisma: Db;
+export async function search(user: User, limit: number): Promise<User[]> {
+  log("search");
+  const found = await prisma.$queryRaw`SELECT * FROM users WHERE name = ${user.name.trim().toLowerCase()} AND tag = ${user.tags.join(",")} AND id > ${user.id + 1} AND age < ${limit * 2} LIMIT ${limit} OFFSET ${limit + 1}`;
+  return found.slice(1);
+}
+export async function searchIn(tx: Db, user: User, limit: number): Promise<number> {
+  const rows = await tx.$queryRaw`SELECT * FROM users WHERE name = ${user.name.trim().toLowerCase()} AND tag = ${user.tags.join(",")} AND id > ${user.id + 1} AND age < ${limit * 2} LIMIT ${limit} OFFSET ${limit + 1}`;
+  log("in", rows);
+  return rows.length;
+}
+--- src/states.ts
++++
+import { log, send, type User } from "./lib.js";
+interface State { user: User | null; limit: number }
+export function greetIn(state: State): void {
+  if (state.user !== null && state.user.name.trim().length > state.limit && state.user.tags.some((tag) => tag.trim().length > state.limit) && !state.user.name.startsWith("x")) {
+    void send(state.user.name);
+  }
+}
+export function countIn(state: State): number {
+  log("count", state.limit);
+  if (state.user !== null && state.user.name.trim().length > state.limit && state.user.tags.some((tag) => tag.trim().length > state.limit) && !state.user.name.startsWith("x")) {
+    return state.user.tags.length * 2;
+  }
+  return state.limit;
 }

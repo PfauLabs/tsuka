@@ -1,0 +1,14 @@
+One place uses what the call gives and the other does not, so they share the argument and not the statement.
+
+--- src/saves.ts
++++
+import { log, type User } from "./lib.js";
+declare function save(value: object): number;
+export function a(user: User): void {
+  save({ id: user.id, name: user.name.trim().toLowerCase(), tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2), isNew: user.id > 1000 });
+  log("a");
+}
+export function b(user: User): number {
+  log("b");
+  return 1 + save({ id: user.id, name: user.name.trim().toLowerCase(), tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2), isNew: user.id > 1000 });
+}

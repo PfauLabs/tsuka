@@ -239,6 +239,11 @@ impl<'a> Code<'a> {
         self.local(self.node(at).label).filter(|_| self.kind(at) == CodeKind::Local)
     }
 
+    /// Whether the node names the local.
+    pub(crate) fn names(&self, at: usize, local: u64) -> bool {
+        self.kind(at) == CodeKind::Local && self.node(at).label == local
+    }
+
     /// What is known about the type of a local or a member.
     pub(crate) fn type_at(&self, at: usize) -> Option<&'a Local> {
         let member = || {
@@ -302,12 +307,17 @@ impl<'a> Code<'a> {
             return false;
         }
         let (above, text) = (self.parent(at), self.text(at));
+        // A tag sees which parts of its template are text, and `as const` keeps the type of what it is on.
+        if self.is_tagged(above) || self.text(above).ends_with("as const") {
+            return false;
+        }
         match self.kind(at) {
             // One that is a statement goes with the statements beside it.
             CodeKind::Call | CodeKind::Operator => {
                 // In `users?.filter(isNew).length` nothing after `?.` runs without users.
                 let rest = self.text(above).strip_prefix(text).map_or("", str::trim_start);
-                let is_cut = text.contains("?.") && (rest.starts_with(['.', '[', '!']) || rest.starts_with("?."));
+                let goes_on = rest.starts_with(['.', '[']) || rest.starts_with("?.") || rest.starts_with("!.");
+                let is_cut = goes_on && may_stop(text);
                 self.kind(above) != CodeKind::Block && !text.starts_with("...") && !is_cut && !is_math()
             }
             // `{ name, id }` on the left side of `=` is a pattern, and the attributes of an element are not a value.
@@ -461,9 +471,8 @@ impl<'a> Code<'a> {
 
     /// Whether `at` is like `if (user === undefined) return;`, which tells the code after it what the local is.
     pub(crate) fn settles(&self, at: usize, local: u64) -> bool {
-        let names = |node: usize| self.kind(node) == CodeKind::Local && self.node(node).label == local;
         self.kind(at) == CodeKind::Statement
-            && self.subtree(at).any(|node| names(node) && self.is_test_part(node, at))
+            && self.subtree(at).any(|node| self.names(node, local) && self.is_test_part(node, at))
             && self.kids(at).into_iter().skip(1).any(|arm| self.always_leaves(arm))
     }
 
@@ -499,4 +508,17 @@ impl<'a> Code<'a> {
         }
         false
     }
+}
+
+/// Whether `?.` may end the chain itself, unlike the one in `users.map((user) => user.team?.name)`.
+fn may_stop(chain: &str) -> bool {
+    let mut depth = 0usize;
+    chain.char_indices().any(|(at, c)| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && chain.get(at..).is_some_and(|rest| rest.starts_with("?."))
+    })
 }

@@ -65,8 +65,7 @@ impl Param {
     pub(super) fn local(a: &Place<'_, '_>, x: u64, b: &Place<'_, '_>, y: u64) -> Option<Self> {
         let uses = |place: &Place<'_, '_>, local: u64| -> BTreeSet<usize> {
             let code = place.code;
-            let is_use = |&at: &usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
-            place.nodes.clone().filter(is_use).collect()
+            place.nodes.clone().filter(|&at| code.names(at, local)).collect()
         };
         let (places, others) = (uses(a, x), uses(b, y));
         let (own, other) = (a.code.text(*places.first()?), b.code.text(*others.first()?));
@@ -227,11 +226,12 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
     }
     // A check of a value has to name it.
     let is_checked = |member: usize| {
-        let root = code.subtree(member).find(|&node| code.kind(node) == CodeKind::Local);
-        let names = |node: usize, root: usize| {
-            code.kind(node) == CodeKind::Local && code.node(node).label == code.node(root).label
+        // `index >= 0` makes `users[index]` safe too.
+        let mut locals = code.subtree(member).filter(|&node| code.kind(node) == CodeKind::Local).peekable();
+        let is_named = |local: usize| {
+            range.clone().take_while(|&node| node < at).any(|node| code.names(node, code.node(local).label))
         };
-        root.is_none_or(|root| range.clone().take_while(|&node| node < at).any(|node| names(node, root)))
+        locals.peek().is_none() || locals.any(is_named)
     };
     // `if (enabled) return user!.name` only claims that there is a user.
     let top = code.parent(range.start);
