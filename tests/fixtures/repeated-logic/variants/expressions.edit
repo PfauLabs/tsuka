@@ -47,6 +47,19 @@ export function isFirst(users: User[] | undefined, limit: number): boolean {
   log("first", limit);
   return found === 0;
 }
+--- src/brackets.ts
++++
+import { log, type User } from "./lib.js";
+declare function read(name: string): User[] | undefined;
+
+export function countRead(limit: number): number | undefined {
+  return read("[")?.filter((user) => user.id > limit && user.name.length > 3).map((user) => user.name.trim().toUpperCase()).slice(1, limit + 2).length;
+}
+
+export function lastRead(limit: number): string | undefined {
+  log("last", limit);
+  return read("[")?.filter((user) => user.id > limit && user.name.length > 3).map((user) => user.name.trim().toUpperCase()).slice(1, limit + 2).at(-1);
+}
 --- src/checks.ts
 +++
 import { log, send, type User } from "./lib.js";

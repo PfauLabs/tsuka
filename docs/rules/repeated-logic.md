@@ -25,7 +25,7 @@ warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 place
 
 Names of locals, quotes, parentheses, braces around a single statement, type annotations, and the order of properties in objects and elements do not matter. Everything else is compared by what it resolves to, so the same text that calls two different functions is different code. Methods, accessors, functions in class fields, and callbacks at the top of a file, such as route handlers, are compared too.
 
-The precision is from 139 findings in 4 open-source projects that were not used to tune the rule, judged by reading the source without knowing what reported them. The other 28 were real copies that a good engineer would leave alone. None were wrong. In these projects the rule finds about two thirds of the copies worth sharing that it or a loose text search turned up.
+The precision is from 139 findings in 4 open-source projects that were not used to tune the rule. AI reviewers judged them by reading the source, without knowing what reported them, before the last changes to the rule, which made it a little quieter. The other 28 were real copies that a good engineer would leave alone. None were wrong. In these projects the rule finds about two thirds of the copies worth sharing that it or a loose text search turned up.
 
 ## When it stays silent
 

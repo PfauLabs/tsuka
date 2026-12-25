@@ -317,7 +317,7 @@ impl<'a> Code<'a> {
                 // In `users?.filter(isNew).length` nothing after `?.` runs without users.
                 let rest = self.text(above).strip_prefix(text).map_or("", str::trim_start);
                 let goes_on = rest.starts_with(['.', '[']) || rest.starts_with("?.") || rest.starts_with("!.");
-                let is_cut = goes_on && may_stop(text);
+                let is_cut = goes_on && self.may_stop(at);
                 self.kind(above) != CodeKind::Block && !text.starts_with("...") && !is_cut && !is_math()
             }
             // `{ name, id }` on the left side of `=` is a pattern, and the attributes of an element are not a value.
@@ -330,6 +330,22 @@ impl<'a> Code<'a> {
     /// Whether the code at `at` declares a local that code around it may use.
     pub(super) fn binds(&self, at: usize) -> bool {
         self.subtree(at).any(|node| self.kind(node) == CodeKind::Binding && !self.is_deferred(node, at))
+    }
+
+    /// Whether `?.` may end the chain at `at` itself, unlike the one in `users.map((user) => user.team?.name)`.
+    fn may_stop(&self, at: usize) -> bool {
+        let is_link = |&at: &usize| matches!(self.kind(at), CodeKind::Call | CodeKind::Member | CodeKind::Operator);
+        std::iter::successors(Some(at), |&at| Some(at + 1)).take_while(is_link).any(|at| {
+            let rest = self.text(at).strip_prefix(self.text(at + 1)).map_or("", str::trim_start);
+            rest.starts_with("?.")
+        })
+    }
+
+    /// Whether it is what a `describe(...)` holds, also with `.skip`, `.only` or `.each`.
+    pub(super) fn is_suite(&self) -> bool {
+        let before = self.source.get(..self.node(0).start as usize).unwrap_or("");
+        let line = before.rsplit('\n').next().unwrap_or("").trim_start();
+        line.strip_prefix("describe").is_some_and(|rest| rest.starts_with(['(', '.']))
     }
 
     /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.
@@ -508,17 +524,4 @@ impl<'a> Code<'a> {
         }
         false
     }
-}
-
-/// Whether `?.` may end the chain itself, unlike the one in `users.map((user) => user.team?.name)`.
-fn may_stop(chain: &str) -> bool {
-    let mut depth = 0usize;
-    chain.char_indices().any(|(at, c)| {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        depth == 0 && chain.get(at..).is_some_and(|rest| rest.starts_with("?."))
-    })
 }
