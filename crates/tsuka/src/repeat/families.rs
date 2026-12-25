@@ -169,7 +169,7 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls_of: &[Repeat<'t, 'a>]) ->
         let mut family = Family { center, others: Vec::new(), params: Vec::new(), shared: usize::MAX };
         let mut files = BTreeSet::from([center.file()]);
         // The last state in which it was worth it: the price of a group holds once it is one.
-        let mut settled = 0;
+        let mut settled = (0, usize::MAX);
         for (&other, (shared, params)) in near {
             let all = joined(&family.params, params);
             let shared = family.shared.min(*shared);
@@ -178,12 +178,13 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls_of: &[Repeat<'t, 'a>]) ->
                 family.others.push((other, params.clone()));
                 (family.params, family.shared) = (all, shared);
                 if is_worth_it(family.shared, &family.params, family.others.len() + 1) {
-                    settled = family.others.len();
+                    settled = (family.others.len(), shared);
                 }
             }
         }
-        if settled < family.others.len() {
-            family.others.truncate(settled);
+        if settled.0 < family.others.len() {
+            family.others.truncate(settled.0);
+            family.shared = settled.1;
             family.params = family.others.iter().fold(Vec::new(), |all, (_, params)| joined(&all, params));
         }
         family.others.sort_by_key(|&(other, _)| other);

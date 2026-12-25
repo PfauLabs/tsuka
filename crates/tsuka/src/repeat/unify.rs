@@ -299,7 +299,13 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 pairs.extend(in_place(self.align(rest, others)));
                 return Some(pairs);
             }
-            CodeKind::Build if let Some(pairs) = fields(a, &kids_a, b, &kids_b) => return Some(pairs),
+            // A call that replaces an object has to run its values in their order.
+            CodeKind::Build
+                if self.arguments.is_none()
+                    && let Some(pairs) = fields(a, &kids_a, b, &kids_b) =>
+            {
+                return Some(pairs);
+            }
             // Which type a parameter or a variable has makes no difference to what the code does.
             CodeKind::Other | CodeKind::Let | CodeKind::Call if kids_a.len() != kids_b.len() => {
                 let is_type = |code: &Code<'_>, kids: &[usize]| kids.iter().any(|&at| code.kind(at) == CodeKind::Type);

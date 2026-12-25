@@ -233,6 +233,9 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
         };
         root.is_none_or(|root| range.clone().take_while(|&node| node < at).any(|node| names(node, root)))
     };
+    // `if (enabled) return user!.name` only claims that there is a user.
+    let top = code.parent(range.start);
+    let is_claimed = |member: usize| code.text(member).contains("!.") && code.is_conditional(member, top);
     // `typeof value === kind` no longer tells which type the value has.
     let above = code.parent(at);
     let is_typeof = |&part: &usize| part != at && code.text(part).starts_with("typeof ");
@@ -252,7 +255,9 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
                 Need::Function
             }
             // `state.user.name` may only be there after a check that the shared code makes.
-            CodeKind::Member if runs_now && code.may_be_missing(node + 1) && is_checked(node) => Need::Function,
+            CodeKind::Member if runs_now && code.may_be_missing(node + 1) && (is_checked(node) || is_claimed(node)) => {
+                Need::Function
+            }
             CodeKind::Call if code.is_translation(node) => Need::Key,
             // Its effects belong where they are.
             CodeKind::Call | CodeKind::Assign | CodeKind::Await if runs_now => Need::Function,

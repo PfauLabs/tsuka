@@ -1,0 +1,38 @@
+The `catch` would read the old total when the shared function throws. The same code outside of a `try` is reported.
+
+--- src/totals.ts
++++
+import { log, send, type User } from "./lib.js";
+
+export async function sendTotal(users: User[], limit: number): Promise<number> {
+  let total = 0;
+  try {
+    log("total", users.length);
+    for (const user of users.filter((user) => user.id > limit && user.tags.length > 0)) {
+      total = total * 2 + user.id - limit;
+      await send(`${user.name} of ${total}`);
+    }
+  } catch {
+    log("stopped at", total);
+  }
+  return total;
+}
+
+export async function sendSum(users: User[], limit: number): Promise<number> {
+  let sum = 1;
+  log("sum", sum);
+  for (const user of users.filter((user) => user.id > limit && user.tags.length > 0)) {
+    sum = sum * 2 + user.id - limit;
+    await send(`${user.name} of ${sum}`);
+  }
+  return sum;
+}
+
+export async function sendRest(users: User[], limit: number): Promise<string> {
+  let rest = 2;
+  for (const user of users.filter((user) => user.id > limit && user.tags.length > 0)) {
+    rest = rest * 2 + user.id - limit;
+    await send(`${user.name} of ${rest}`);
+  }
+  return `${rest} left`;
+}

@@ -45,11 +45,13 @@ fn gives_back(place: &Place<'_, '_>) -> Vec<String> {
         Some(if place.binds(local) { format!("`{name}`") } else { format!("the new `{name}`") })
     };
     let mut values: Vec<String> = outcome.outputs.iter().filter_map(name).collect();
-    if outcome.may_return {
-        let has_value = |at: usize| code.kind(at) == CodeKind::Return && code.size(at) > 1;
-        let block = code.parent(place.nodes.start);
-        let is_value = place.nodes.clone().any(|at| has_value(at) && !code.is_deferred(at, block));
-        values.push(if is_value { "what to return, if anything" } else { "whether to return" }.to_owned());
+    let block = code.parent(place.nodes.start);
+    let is_value = |at: usize| code.kind(at) == CodeKind::Return && code.size(at) > 1 && !code.is_deferred(at, block);
+    match (place.nodes.clone().any(is_value), outcome.may_return) {
+        (true, true) => values.push("what to return, if anything".to_owned()),
+        (true, false) => values.push("what to return".to_owned()),
+        (false, true) => values.push("whether to return".to_owned()),
+        (false, false) => {}
     }
     values
 }
@@ -350,21 +352,25 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
         return None;
     }
     let mut outputs = place.outputs()?;
+    let is_use = |at: usize, local: u64| code.kind(at) == CodeKind::Local && code.node(at).label == local;
+    let written = || code.written(nodes()).into_iter().filter(|&local| !place.binds(local));
+    // When the shared function throws, a handler around the call would read the old value.
+    let above = std::iter::successors(Some(block), |&at| (at > 0).then(|| code.parent(at)));
+    let handlers = above
+        .filter(|&at| code.kind(at) == CodeKind::Statement && code.text(at).starts_with("try"))
+        .flat_map(|at| code.end(at + 1)..code.end(at));
+    if handlers.into_iter().any(|at| written().any(|local| is_use(at, local))) {
+        return None;
+    }
     // `query = filter(query, name)`: one variable of the caller can get a new value, if nothing else comes back.
     // One that nobody reads later is a local of the shared function.
-    let is_read = |local: u64| {
-        let later = place.nodes.end..code.len();
-        let is_use = |at: usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
-        code.runs_again(place.nodes.start) || later.into_iter().any(is_use)
-    };
-    let written = code.written(nodes()).into_iter().filter(|&local| !place.binds(local));
-    let outside: BTreeSet<u64> = written.filter(|&local| !is_end && is_read(local)).collect();
+    let is_read =
+        |local: u64| code.runs_again(place.nodes.start) || (place.nodes.end..code.len()).any(|at| is_use(at, local));
+    let outside: BTreeSet<u64> = written().filter(|&local| !is_end && is_read(local)).collect();
     if !outside.is_empty() {
         // A callback that was there before may read it while the shared function runs.
-        let is_shared = |at: usize| {
-            let is_written = code.kind(at) == CodeKind::Local && outside.contains(&code.node(at).label);
-            is_written && code.is_deferred(at, code.block())
-        };
+        let is_shared =
+            |at: usize| code.is_deferred(at, code.block()) && outside.iter().any(|&local| is_use(at, local));
         if outside.len() > 1 || !outputs.is_empty() || (code.block()..place.nodes.start).any(is_shared) {
             return None;
         }
