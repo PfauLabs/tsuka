@@ -196,14 +196,6 @@ impl<'a> Code<'a> {
             .count()
     }
 
-    /// Whether the nodes, of which `shared` are in both copies, only hand values to other functions. A route that
-    /// checks access and runs a query has its logic in those already. When there is a lot of it, that does not matter.
-    pub(crate) fn hands_over(&self, nodes: Range<usize>, shared: usize) -> bool {
-        const FEW: usize = 4;
-        const MANY: usize = 80;
-        shared < MANY && self.decisions(nodes) < FEW
-    }
-
     /// How much the nodes decide and compute themselves.
     pub(crate) fn decisions(&self, range: Range<usize>) -> usize {
         let of = |at: usize| match self.kind(at) {
@@ -297,6 +289,12 @@ impl<'a> Code<'a> {
         const NAMES: &[&str] =
             &["t", "$t", "_", "msg", "gettext", "localize", "localize2", "defineMessage", "formatMessage"];
         self.kind(at) == CodeKind::Call && NAMES.contains(&self.text(at + 1).rsplit('.').next().unwrap_or(""))
+    }
+
+    /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.
+    pub(crate) fn passed(&self, at: usize) -> usize {
+        let above = self.parent(at);
+        if self.is_element(above) && self.text(above).starts_with("<Trans>") { above } else { at }
     }
 
     /// Whether `at` is an element of JSX.

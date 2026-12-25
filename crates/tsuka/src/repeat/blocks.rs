@@ -20,14 +20,38 @@ pub(crate) struct Block<'t, 'a> {
     /// How many statements there are.
     pub(crate) length: usize,
     pub(crate) is_jsx: bool,
-    /// What the code after the statements needs to hear from the shared function, besides the locals they declare.
-    pub(crate) gives_back: Option<String>,
 }
 
 impl<'t, 'a> Block<'t, 'a> {
-    pub(crate) fn places(&self) -> impl Iterator<Item = &Place<'t, 'a>> {
+    pub(crate) fn places(&self) -> impl DoubleEndedIterator<Item = &Place<'t, 'a>> {
         std::iter::once(&self.first).chain(self.others.iter().map(|(place, _)| place))
     }
+
+    /// What the code after the statements needs from the shared function, in the first place that needs the most.
+    pub(crate) fn gives_back(&self) -> Vec<String> {
+        self.places().map(gives_back).rev().max_by_key(Vec::len).unwrap_or_default()
+    }
+}
+
+fn gives_back(place: &Place<'_, '_>) -> Vec<String> {
+    let code = place.code;
+    let Some(outcome) = outcome(place) else {
+        return Vec::new();
+    };
+    let name = |&local: &u64| {
+        let names =
+            |&at: &usize| matches!(code.kind(at), CodeKind::Binding | CodeKind::Local) && code.node(at).label == local;
+        let name = code.text(place.nodes.clone().find(names)?);
+        Some(if place.binds(local) { format!("`{name}`") } else { format!("the new `{name}`") })
+    };
+    let mut values: Vec<String> = outcome.outputs.iter().filter_map(name).collect();
+    if outcome.may_return {
+        let has_value = |at: usize| code.kind(at) == CodeKind::Return && code.size(at) > 1;
+        let block = code.parent(place.nodes.start);
+        let is_value = place.nodes.clone().any(|at| has_value(at) && !code.is_deferred(at, block));
+        values.push(if is_value { "what to return, if anything" } else { "whether to return" }.to_owned());
+    }
+    values
 }
 
 /// Too little code for a function of its own.
@@ -118,8 +142,7 @@ pub(super) fn find<'t, 'a>(
             continue;
         };
         let is_jsx = run.a.code.kind(first.nodes.start) == CodeKind::Build;
-        let gives_back = outcome(&first).and_then(|outcome| outcome.gives_back(&first));
-        let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx, gives_back };
+        let mut block = Block { first, others: Vec::new(), params: Vec::new(), length: run.length, is_jsx };
         let mut shared = usize::MAX;
         let mut files = BTreeSet::from([run.a.code.file()]);
         // Every other place that starts like the first one.
@@ -268,18 +291,6 @@ struct Outcome {
     may_return: bool,
 }
 
-impl Outcome {
-    fn gives_back(&self, place: &Place<'_, '_>) -> Option<String> {
-        let code = place.code;
-        let assigned = self.outputs.iter().find(|&&local| !place.binds(local));
-        let name = assigned.and_then(|&local| {
-            let names = |&at: &usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
-            place.nodes.clone().find(names).map(|at| format!("the new `{}`", code.text(at)))
-        });
-        name.or_else(|| self.may_return.then(|| "what to return, if anything".to_owned()))
-    }
-}
-
 /// `None` when no function can hold the statements.
 fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
     let code = place.code;
@@ -304,7 +315,8 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
     }
     // Nothing runs after the statements: the function ends with them, or they always return.
     let is_last = place.nodes.end == code.end(block) && code.kind(code.parent(block)) == CodeKind::Function;
-    let may_return = !is_last && !code.always_leaves(place.last) && code.returns(nodes(), block);
+    let is_end = is_last || code.always_leaves(place.last);
+    let may_return = !is_end && code.returns(nodes(), block);
     // The caller would not see the new value of its own variable, and a callback in the shared function would not see
     // the values that the caller gives it later.
     let written = code.written(0..code.len());
@@ -318,10 +330,24 @@ fn outcome(place: &Place<'_, '_>) -> Option<Outcome> {
     }
     let mut outputs = place.outputs()?;
     // `query = filter(query, name)`: one variable of the caller can get a new value, if nothing else comes back.
-    let outside: BTreeSet<u64> = code.written(nodes()).into_iter().filter(|&local| !place.binds(local)).collect();
-    if !outside.is_empty() && (outside.len() > 1 || !outputs.is_empty() || may_return) {
-        return None;
+    // One that nobody reads later is a local of the shared function.
+    let is_read = |local: u64| {
+        let later = place.nodes.end..code.len();
+        let is_use = |at: usize| code.kind(at) == CodeKind::Local && code.node(at).label == local;
+        code.runs_again(place.nodes.start) || later.into_iter().any(is_use)
+    };
+    let written = code.written(nodes()).into_iter().filter(|&local| !place.binds(local));
+    let outside: BTreeSet<u64> = written.filter(|&local| !is_end && is_read(local)).collect();
+    if !outside.is_empty() {
+        // A callback that was there before may read it while the shared function runs.
+        let is_shared = |at: usize| {
+            let is_written = code.kind(at) == CodeKind::Local && outside.contains(&code.node(at).label);
+            is_written && code.is_deferred(at, code.block())
+        };
+        if outside.len() > 1 || !outputs.is_empty() || (code.block()..place.nodes.start).any(is_shared) {
+            return None;
+        }
+        outputs.extend(outside);
     }
-    outputs.extend(outside);
     if may_return && !outputs.is_empty() { None } else { Some(Outcome { outputs, may_return }) }
 }

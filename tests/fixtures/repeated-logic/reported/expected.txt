@@ -16,6 +16,6 @@ error[repeated-logic]: `mailReport` and `countReport` share 3 statements
   --> src/reports.ts:5:3
    = evidence: src/reports.ts:5-13: `mailReport`
    = evidence: src/reports.ts:18-26: `countReport`
-   = fix: extract them into a function in this file, and use it in each
+   = fix: extract them into a function that gives back `lines`, in this file, and use it in each
    = legit if: the places are alike by chance and each will change for reasons of its own
 

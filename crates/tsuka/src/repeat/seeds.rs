@@ -31,9 +31,7 @@ pub(super) fn lists<'t, 'a>(codes: &'t Codes<'a>) -> Vec<(&'t Code<'a>, Vec<usiz
     let of = |code: &'t Code<'a>| {
         code.own_nodes().filter_map(move |at| match code.kind(at) {
             CodeKind::Block => Some((code, code.kids(at))),
-            CodeKind::Build if code.size(at) >= MIN_SHARED_BY_MANY && code.text(at).starts_with('<') => {
-                Some((code, vec![at]))
-            }
+            _ if code.is_element(at) && code.size(at) >= MIN_SHARED_BY_MANY => Some((code, vec![at])),
             _ => None,
         })
     };
@@ -102,14 +100,11 @@ pub(super) fn alike<'l, 't, 'a>(lists: &'l [(&'t Code<'a>, Vec<usize>)]) -> BTre
                 }
                 // The smaller one may be a part of something as large as the other.
                 let (is_small, is_large) = (a.size(x) * 2 < b.size(y), b.size(y) * 2 < a.size(x));
-                if !is_large && x > 0 {
+                if !is_large {
                     left = around(a, a.parent(x));
                 }
-                if !is_small && y > 0 {
+                if !is_small {
                     right = around(b, b.parent(y));
-                }
-                if left.is_some_and(|(_, next)| next == x) && right.is_some_and(|(_, next)| next == y) {
-                    break;
                 }
             }
         }

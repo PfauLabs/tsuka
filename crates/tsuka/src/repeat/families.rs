@@ -38,7 +38,7 @@ impl<'t, 'a> Family<'t, 'a> {
         if is_markup {
             self.shared >= MIN_MARKUP || cost(&self.params) <= CHEAP
         } else {
-            !code.hands_over(body(), self.shared)
+            self.shared >= MANY || code.decisions(body()) >= FEW
         }
     }
 
@@ -63,6 +63,10 @@ const MAX_PARAMS: usize = 6;
 const PER_PARAM: usize = 50;
 const MORE_PARAMS: usize = 6;
 
+/// A route that checks access and runs a query decides less than this: its logic is in what it calls. That does not
+/// matter when there is a lot of it.
+const FEW: usize = 4;
+const MANY: usize = 80;
 /// Elements with fewer nodes and several differences are easier to read where they are.
 const MIN_MARKUP: usize = 50;
 const CHEAP: usize = 2;

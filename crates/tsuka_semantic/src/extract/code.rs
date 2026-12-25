@@ -369,7 +369,9 @@ impl Extractor<'_> {
                 self.function_code(builder, node, 3);
                 builder.close(at);
             }
-            Kind::PropertyAssignment | Kind::ShorthandPropertyAssignment => self.field_code(builder, node),
+            Kind::PropertyAssignment | Kind::ShorthandPropertyAssignment | Kind::JsxAttribute => {
+                self.field_code(builder, node);
+            }
             Kind::BindingElement => {
                 // `{ name }` and `{ title }` read different properties, whatever the locals are called.
                 let in_object = node.parent().is_some_and(|parent| parent.kind() == Kind::ObjectBindingPattern);
@@ -381,14 +383,6 @@ impl Extractor<'_> {
                 self.computed_name(builder, name);
                 for part in node.name().into_iter().chain(node.initializer()) {
                     self.code_node(builder, part);
-                }
-                builder.close(at);
-            }
-            Kind::JsxAttribute => {
-                let own = label(&node.name().map(source_text));
-                let at = builder.open(CodeKind::Field, own, own, node);
-                if let Some(value) = node.initializer() {
-                    self.code_node(builder, value);
                 }
                 builder.close(at);
             }

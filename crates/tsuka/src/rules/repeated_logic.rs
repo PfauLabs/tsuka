@@ -213,9 +213,13 @@ impl Wording<'_> {
                 "extract {them} into a {}{}{} {}, and use it in each",
                 if block.is_jsx { "component" } else { self.noun(block.places().map(|place| place.code)) },
                 takes(&block.params),
-                block.gives_back.as_ref().map_or(String::new(), |value| {
-                    format!(" {} gives back {value},", if block.params.is_empty() { "that" } else { "and" })
-                }),
+                match block.gives_back() {
+                    values if values.is_empty() => String::new(),
+                    values => {
+                        let word = if block.params.is_empty() { "that" } else { "and" };
+                        format!(" {word} gives back {},", values.join(" and "))
+                    }
+                },
                 self.home(block.places().map(|place| place.code))
             ),
             legit_if: "the places are alike by chance and each will change for reasons of its own".to_owned(),
@@ -328,8 +332,10 @@ fn takes(params: &[Param]) -> String {
         .map(|param| {
             let text = snippet(if param.a.is_empty() { &param.b } else { &param.a }, MAX_TEXT);
             match param.need {
-                // `t("Save")` stays with its text.
-                Need::Key if text.ends_with(')') => format!("a value for `{text}`"),
+                // `t("Save")` stays with its text, and so does an object that has it.
+                Need::Key if text.starts_with(['<', '{']) || text.ends_with([')', '`']) => {
+                    format!("a value for `{text}`")
+                }
                 Need::Value => format!("a value for `{text}`"),
                 Need::Key => format!("a name or function for `{text}`"),
                 Need::Type if text.is_empty() => "a type that fits all of them".to_owned(),

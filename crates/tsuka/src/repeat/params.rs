@@ -128,7 +128,7 @@ pub(crate) fn params(
     let mut params: Vec<Param> = Vec::new();
     for hole in &shared.holes {
         let text = |code: &Code<'_>, at: Option<usize>| {
-            let text = at.map_or("", |at| code.text(at)).split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = at.map_or("", |at| code.text(code.passed(at))).split_whitespace().collect::<Vec<_>>().join(" ");
             // A piece of a template comes with the marks around it.
             let piece = text.strip_prefix(['`', '}']).filter(|piece| piece.ends_with("${") || piece.ends_with('`'));
             match piece.map(|piece| piece.trim_end_matches("${").trim_end_matches('`')) {
@@ -218,7 +218,14 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
         };
         root.is_none_or(|root| range.clone().take_while(|&node| node < at).any(|node| names(node, root)))
     };
-    let mut need = Need::Value;
+    // `typeof value === kind` no longer tells which type the value has.
+    let above = code.parent(at);
+    let is_typeof = |&part: &usize| part != at && code.text(part).starts_with("typeof ");
+    let mut need = if code.kind(above) == CodeKind::Operator && code.kids(above).iter().any(is_typeof) {
+        Need::Function
+    } else {
+        Need::Value
+    };
     for node in nodes.clone() {
         let runs_now = !code.is_deferred(node, at);
         need = need.max(match code.kind(node) {

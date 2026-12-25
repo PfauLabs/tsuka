@@ -89,7 +89,7 @@ Supports `--profile` (`slop`, `architecture`, `experimental`, `all`), `--only`, 
 
 ## Measured on 989K lines of TypeScript
 
-Measured across **17 real-world TypeScript repositories** (**989K LOC** of production TypeScript), after tuning and hand-labeling **447 findings** across a 41-project corpus. Speed (`v0.3.1`, all 17 rules, Apple Silicon): `valibot` (59K LOC) in **0.19s**, `continue/core` (87K LOC) in **0.22s**, `Roo-Code` (80K LOC, full `node_modules`) in **0.44s**, `outline` (286K LOC, source-only) in **0.73s**.
+Measured across **17 real-world TypeScript repositories** (**989K LOC** of production TypeScript), after tuning and hand-labeling **700 findings** across a 41-project corpus. Speed (`v0.3.1`, all 17 rules, Apple Silicon): `valibot` (59K LOC) in **0.19s**, `continue/core` (87K LOC) in **0.22s**, `Roo-Code` (80K LOC, full `node_modules`) in **0.44s**, `outline` (286K LOC, source-only) in **0.73s**.
 
 <p align="center">
   <picture>
@@ -131,7 +131,7 @@ Hand-labeled post-fix precision (700 audited findings across the 41-project corp
 | `overwide-contract` | `slop` | 12 | 15 | **80%** | Ref noise −45% after unchecked-index & Drizzle guards |
 | `pass-through` | `slop` | 16 | 20 | **80%** | Local closures & callback `new` factories excluded |
 | `invariant-argument` | `experimental` | 11 | 14 | **79%** | Ambient DI defaults & `T \| undefined` excluded |
-| `repeated-logic` | `experimental` | 299 | 355 | **84%** | 7 projects; the other 56 were real copies not worth sharing |
+| `repeated-logic` | `experimental` | 298 | 354 | **84%** | 7 projects; the other 56 were real copies not worth sharing |
 | `stringly-matched-error` | `experimental` | 7 | 7 | **100%** | `v0.3.0` 31-package audit (`zod`, `Roo-Code`, `cline`) |
 | `fake-implementation` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`continue`, `cline`) |
 | `inert-config-field` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`immich`, `cline`) |

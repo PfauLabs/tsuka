@@ -246,33 +246,21 @@ impl<'t, 'a> Unifier<'t, 'a> {
         } else {
             self.size += 1;
         }
-        match self.together(x, y) {
-            Some(pairs) => {
-                for pair in pairs {
-                    match pair {
-                        (Some(x), Some(y)) if left.kind != CodeKind::Build || self.go_together(x, y) => {
-                            self.unify(x, y);
-                        }
-                        (x, y) => self.part(x, y),
-                    }
-                }
-            }
+        let pairs = match self.together(x, y) {
+            Some(pairs) => pairs,
             // An `if` with an `else` that the other lacks.
-            None if left.kind != CodeKind::Statement => {
+            None if left.kind == CodeKind::Statement => side_by_side(&kids_a, &kids_b),
+            None => {
                 self.restore(before);
                 self.hole(if is_step(left.kind) { What::Step } else { What::Value }, x, y);
                 return;
             }
-            None => {
-                for (&kid_a, &kid_b) in kids_a.iter().zip(&kids_b) {
-                    self.unify(kid_a, kid_b);
-                }
-                for &kid in kids_a.iter().skip(kids_b.len()) {
-                    self.holes.push(Hole { what: What::Step, a: Some(kid), b: None });
-                }
-                for &kid in kids_b.iter().skip(kids_a.len()) {
-                    self.holes.push(Hole { what: What::Step, a: None, b: Some(kid) });
-                }
+        };
+        for pair in pairs {
+            match pair {
+                (Some(x), Some(y)) if left.kind != CodeKind::Build || self.go_together(x, y) => self.unify(x, y),
+                (a, b) if left.kind == CodeKind::Statement => self.holes.push(Hole { what: What::Step, a, b }),
+                (x, y) => self.part(x, y),
             }
         }
         // An expression with little in common is one difference, not several, and nothing can stand for a lone property
@@ -298,17 +286,18 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let (a, b) = (self.a, self.b);
         let (mut kids_a, mut kids_b) = (a.kids(x), b.kids(y));
         match a.kind(x) {
-            CodeKind::Build if a.text(x).starts_with('<') && b.text(y).starts_with('<') => {
-                // The tag with its attributes, then the children.
-                let (Some((&first, rest)), Some((&second, others))) = (kids_a.split_first(), kids_b.split_first())
-                else {
-                    return (kids_a.is_empty() && kids_b.is_empty()).then(Vec::new);
-                };
-                if a.kind(first) == CodeKind::Other && b.kind(second) == CodeKind::Other {
-                    let mut pairs = vec![(Some(first), Some(second))];
-                    pairs.extend(in_place(self.align(rest, others)));
-                    return Some(pairs);
-                }
+            // The tag with its attributes, then the children.
+            CodeKind::Build
+                if a.is_element(x)
+                    && b.is_element(y)
+                    && let (Some((&first, rest)), Some((&second, others))) =
+                        (kids_a.split_first(), kids_b.split_first())
+                    && a.kind(first) == CodeKind::Other
+                    && b.kind(second) == CodeKind::Other =>
+            {
+                let mut pairs = vec![(Some(first), Some(second))];
+                pairs.extend(in_place(self.align(rest, others)));
+                return Some(pairs);
             }
             CodeKind::Build if let Some(pairs) = fields(a, &kids_a, b, &kids_b) => return Some(pairs),
             // Which type a parameter or a variable has makes no difference to what the code does.
@@ -322,8 +311,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
                 // `load(id)` and `load(id, true)`.
                 let is_same_callee = a.node(x + 1).label == b.node(y + 1).label && a.kind(x + 1) == b.kind(y + 1);
                 if a.kind(x) == CodeKind::Call && is_same_callee && kids_a.len().min(kids_b.len()) > 1 {
-                    let longest = kids_a.len().max(kids_b.len());
-                    return Some((0..longest).map(|at| (kids_a.get(at).copied(), kids_b.get(at).copied())).collect());
+                    return Some(side_by_side(&kids_a, &kids_b));
                 }
             }
             _ => {}
@@ -380,12 +368,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
 
     /// Statements between two that go together: each two that stand in the same place are one difference.
     fn steps(&mut self, a: &mut Vec<usize>, b: &mut Vec<usize>) {
-        let (mut own, mut others) = (a.drain(..), b.drain(..));
-        loop {
-            let (x, y) = (own.next(), others.next());
-            if x.is_none() && y.is_none() {
-                return;
-            }
+        for (x, y) in side_by_side(a, b) {
             // Two results of a callback are two values.
             let value = |code: &Code<'_>, at: Option<usize>| {
                 at.filter(|&at| code.kind(at) == CodeKind::Return && code.size(at) > 1).map(|at| at + 1)
@@ -396,6 +379,8 @@ impl<'t, 'a> Unifier<'t, 'a> {
             };
             self.holes.push(hole);
         }
+        a.clear();
+        b.clear();
     }
 
     /// The items of both lists in order: together where that gives the most code in common, else alone.
@@ -464,7 +449,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
             let known = self.other_types;
             let pairs = self.together(x, y);
             self.other_types = known;
-            pairs.unwrap_or_else(|| kids_a.into_iter().map(Some).zip(kids_b.into_iter().map(Some)).collect())
+            pairs.unwrap_or_else(|| side_by_side(&kids_a, &kids_b))
         };
         let shared = 1 + pairs.into_iter().filter_map(|(i, j)| Some(self.estimate(i?, j?))).sum::<usize>();
         let shared = if shared * 2 >= large { shared } else { 0 };
@@ -515,13 +500,18 @@ struct State {
     other_types: bool,
 }
 
+/// The items of two lists by their places. The shorter one has none for the rest.
+fn side_by_side(own: &[usize], others: &[usize]) -> Pairs {
+    let longest = own.len().max(others.len());
+    (0..longest).map(|at| (own.get(at).copied(), others.get(at).copied())).collect()
+}
+
 /// Those between two that go together are each in the place of another.
 fn in_place(pairs: Pairs) -> Pairs {
     let mut all = Pairs::new();
     let (mut own, mut others) = (Vec::new(), Vec::new());
     let flush = |all: &mut Pairs, own: &mut Vec<usize>, others: &mut Vec<usize>| {
-        let longest = own.len().max(others.len());
-        all.extend((0..longest).map(|at| (own.get(at).copied(), others.get(at).copied())));
+        all.extend(side_by_side(own, others));
         own.clear();
         others.clear();
     };
@@ -555,8 +545,7 @@ fn fields(a: &Code<'_>, own: &[usize], b: &Code<'_>, others: &[usize]) -> Option
             None => alone.push(x),
         }
     }
-    let longest = alone.len().max(left.len());
-    pairs.extend((0..longest).map(|at| (alone.get(at).copied(), left.get(at).copied())));
+    pairs.extend(side_by_side(&alone, &left));
     Some(pairs)
 }
 
