@@ -218,9 +218,10 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
             _ => {}
         }
     }
-    let has_test_marker = [".test.", ".spec.", ".test-d.", ".spec-d.", ".smoke.", ".vitest.", ".jest."]
-        .iter()
-        .any(|marker| file_name.contains(marker));
+    // `speed-test.ts` may be a part of the product, `api.integration-test.ts` is not.
+    let markers = [".test.", ".spec.", ".test-d.", ".spec-d.", ".smoke.", ".vitest.", ".jest."];
+    let kinds = ["integration-test.", "unit-test."];
+    let has_test_marker = markers.iter().chain(&kinds).any(|marker| file_name.contains(marker));
     let e2e = in_e2e_dir
         || file_name.contains(".e2e.")
         || file_name.contains("-e2e.")

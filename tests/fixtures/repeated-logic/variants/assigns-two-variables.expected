@@ -1,0 +1,2 @@
+- error[repeated-logic]: `mailReport` and `countReport` share 3 statements
++ error[repeated-logic]: `mailReport` and `countReport` share 2 statements

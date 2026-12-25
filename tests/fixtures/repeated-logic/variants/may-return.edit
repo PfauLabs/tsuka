@@ -1,0 +1,26 @@
+The caller goes on when the shared code has nothing to return.
+
+--- src/access.ts
++++
+import { log, type User } from "./lib.js";
+
+export function readName(user: User, limit: number): string {
+  if (user.id < 0 || user.tags.includes("blocked")) {
+    log("blocked", user.id * 2);
+    if (user.tags.length > limit) {
+      return `blocked by ${user.tags.length - limit} tags`;
+    }
+  }
+  return user.name;
+}
+
+export function readTags(user: User, limit: number): string {
+  log("tags", limit);
+  if (user.id < 0 || user.tags.includes("blocked")) {
+    log("blocked", user.id * 2);
+    if (user.tags.length > limit) {
+      return `blocked by ${user.tags.length - limit} tags`;
+    }
+  }
+  return user.tags.join();
+}

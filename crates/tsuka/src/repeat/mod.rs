@@ -8,6 +8,7 @@ mod files;
 mod params;
 mod passing;
 mod place;
+mod seeds;
 mod tree;
 mod unify;
 
@@ -134,6 +135,11 @@ fn are_variants(a: &str, b: &str) -> bool {
         return true;
     }
     let parts = |path| str::split(path, ['/', '.', '-', '_']);
+    // `legacy-insert-field.ts` stays as it is for what depends on it.
+    let is_frozen = |path| parts(path).any(|part| part == "legacy");
+    if is_frozen(a) != is_frozen(b) {
+        return true;
+    }
     parts(a).zip(parts(b)).any(|(x, y)| are_versions(x, y))
 }
 

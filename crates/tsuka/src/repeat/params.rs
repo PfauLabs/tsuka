@@ -14,6 +14,8 @@ pub(crate) enum Need {
     Value,
     /// The name of a property.
     Key,
+    /// A property, an argument or a child element that only one copy has.
+    Part,
     /// A type parameter, or a type that both fit.
     Type,
     /// A function for a step in the middle.
@@ -31,7 +33,7 @@ impl Need {
     const fn cost(self) -> usize {
         match self {
             Need::Value => 1,
-            Need::Key | Need::Type => 2,
+            Need::Key | Need::Part | Need::Type => 2,
             Need::Function => 3,
             Need::Base => 4,
             Need::Step => 5,
@@ -185,6 +187,7 @@ fn need(a: &Code<'_>, b: &Code<'_>, hole: &Hole, ranges: &(Range<usize>, Range<u
             Need::Value if !sides.clone().any(|(code, at, _)| code.is_assigned(at)) => Need::Value,
             _ => Need::Key,
         },
+        What::Part => of(value).max(Need::Part),
         What::Operator => Need::Function,
         What::Type => Need::Type,
         What::Step => {
@@ -207,6 +210,14 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
     if code.is_translation(at) {
         return Need::Key;
     }
+    // A check of a value has to name it.
+    let is_checked = |member: usize| {
+        let root = code.subtree(member).find(|&node| code.kind(node) == CodeKind::Local);
+        let names = |node: usize, root: usize| {
+            code.kind(node) == CodeKind::Local && code.node(node).label == code.node(root).label
+        };
+        root.is_none_or(|root| range.clone().take_while(|&node| node < at).any(|node| names(node, root)))
+    };
     let mut need = Need::Value;
     for node in nodes.clone() {
         let runs_now = !code.is_deferred(node, at);
@@ -219,7 +230,7 @@ fn value(code: &Code<'_>, at: usize, range: &Range<usize>) -> Need {
                 Need::Function
             }
             // `state.user.name` may only be there after a check that the shared code makes.
-            CodeKind::Member if runs_now && code.may_be_missing(node + 1) => Need::Function,
+            CodeKind::Member if runs_now && code.may_be_missing(node + 1) && is_checked(node) => Need::Function,
             CodeKind::Call if code.is_translation(node) => Need::Key,
             // Its effects belong where they are.
             CodeKind::Call | CodeKind::Assign | CodeKind::Await if runs_now => Need::Function,

@@ -384,6 +384,14 @@ impl Extractor<'_> {
                 }
                 builder.close(at);
             }
+            Kind::JsxAttribute => {
+                let own = label(&node.name().map(source_text));
+                let at = builder.open(CodeKind::Field, own, own, node);
+                if let Some(value) = node.initializer() {
+                    self.code_node(builder, value);
+                }
+                builder.close(at);
+            }
             Kind::PropertyAccessExpression => self.member_code(builder, node),
             Kind::ReturnStatement => self.parts(builder, CodeKind::Return, 0, 0, node),
             Kind::BreakStatement | Kind::ContinueStatement => {
@@ -433,6 +441,7 @@ impl Extractor<'_> {
             | Kind::TemplateExpression
             | Kind::JsxElement
             | Kind::JsxSelfClosingElement
+            | Kind::JsxAttributes
             | Kind::JsxFragment => self.parts(builder, CodeKind::Build, label(&kind), label(&kind), node),
             _ if ast::is_statement(node) => self.parts(builder, CodeKind::Statement, label(&kind), label(&kind), node),
             _ if ast::is_expression(node) => self.parts(builder, CodeKind::Operator, label(&kind), 0, node),

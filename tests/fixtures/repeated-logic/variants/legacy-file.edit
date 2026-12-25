@@ -1,0 +1,29 @@
+A file named `legacy` stays as it is, so it is left out of the group.
+
+--- src/slugs.ts
++++
+export function toSlug(text: string): string {
+  const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+  if (words.length > 6) {
+    return words.slice(0, 6).join("-") + "-more";
+  }
+  return words.join("-");
+}
+--- src/paths.ts
++++
+export function toPath(text: string): string {
+  const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+  if (words.length > 6) {
+    return words.slice(0, 6).join("/") + "/more";
+  }
+  return words.join("/");
+}
+--- src/legacy-names.ts
++++
+export function toName(text: string): string {
+  const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+  if (words.length > 6) {
+    return words.slice(0, 6).join("_") + "_more";
+  }
+  return words.join("_");
+}

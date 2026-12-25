@@ -1,2 +1,1 @@
-+ error[repeated-logic]: `tagPrice` and `tagTotal` are the same code but for 1 place
 + error[semantic-clone]: `showAnnotated` repeats the logic of `formatAnnotated` in src/billing/price.ts

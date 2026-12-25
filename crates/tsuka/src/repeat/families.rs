@@ -27,7 +27,19 @@ impl<'t, 'a> Family<'t, 'a> {
     pub(super) fn is_worth_it(&self) -> bool {
         let is_pair_in_file =
             self.others.len() == 1 && self.members().all(|member| member.file() == self.center.file());
-        self.shared >= if is_pair_in_file { MIN_SHARED_IN_FILE } else { MIN_SHARED }
+        self.shared >= if is_pair_in_file { MIN_SHARED_IN_FILE } else { MIN_SHARED } && self.has_own_logic()
+    }
+
+    /// Whether there is more to the code than handing values to other functions.
+    fn has_own_logic(&self) -> bool {
+        let code = self.center;
+        let body = || code.subtree(code.block());
+        let is_markup = body().any(|at| code.is_element(at));
+        if is_markup {
+            self.shared >= MIN_MARKUP || cost(&self.params) <= CHEAP
+        } else {
+            !code.hands_over(body(), self.shared)
+        }
     }
 
     pub(crate) fn members(&self) -> impl Iterator<Item = &'t Code<'a>> + '_ {
@@ -38,11 +50,22 @@ impl<'t, 'a> Family<'t, 'a> {
 /// Too little code for a function of its own.
 const MIN_SHARED: usize = 30;
 const MIN_LOGIC: usize = 6;
+/// Enough when so much code is left after what it takes to share it.
+const LEAST_LOGIC: usize = 3;
+const MUCH: usize = 32;
 /// A pair needs this many shared nodes for each point of cost, a larger group fewer: each more copy is one more that
 /// the shared function saves.
 const PER_COST_PAIR: usize = 9;
 const PER_COST_GROUP: usize = 6;
+const PER_COST_CROWD: usize = 5;
 const MAX_PARAMS: usize = 6;
+/// A large function may take one more for so many nodes.
+const PER_PARAM: usize = 50;
+const MORE_PARAMS: usize = 6;
+
+/// Elements with fewer nodes and several differences are easier to read where they are.
+const MIN_MARKUP: usize = 50;
+const CHEAP: usize = 2;
 
 type Likeness = (usize, Vec<Param>);
 
@@ -64,7 +87,8 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
         return None;
     }
     let ranges = (left.subtree(left.block()), right.subtree(right.block()));
-    if left.logic(ranges.0.clone()) < MIN_LOGIC {
+    let logic = left.logic(ranges.0.clone());
+    if logic < LEAST_LOGIC {
         return None;
     }
     let read = |shared: Unifier<'_, '_>| {
@@ -93,13 +117,18 @@ fn likeness(codes: &Codes<'_>, left: &Code<'_>, right: &Code<'_>) -> Option<Like
     if params.iter().any(|param| param.need == Need::Impossible) {
         return None;
     }
-    (size >= PER_COST_GROUP * cost(&params)).then_some((size, params))
+    let is_much = logic >= MIN_LOGIC || size >= MUCH + LEAST_LOGIC * cost(&params);
+    (is_much && size >= PER_COST_CROWD * cost(&params)).then_some((size, params))
 }
 
 fn is_worth_it(shared: usize, params: &[Param], members: usize) -> bool {
-    let per_cost = if members > 2 { PER_COST_GROUP } else { PER_COST_PAIR };
+    let per_cost = match members {
+        0..=2 => PER_COST_PAIR,
+        3 => PER_COST_GROUP,
+        _ => PER_COST_CROWD,
+    };
     let values = params.iter().filter(|param| param.need != Need::Type).count();
-    values <= MAX_PARAMS && shared >= per_cost * cost(params)
+    values <= MAX_PARAMS + (shared / PER_PARAM).min(MORE_PARAMS) && shared >= per_cost * cost(params)
 }
 
 /// `calls_of` are the functions that write out what another one does: they should call it.
@@ -135,13 +164,23 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls_of: &[Repeat<'t, 'a>]) ->
         near.sort_by_key(|&(&other, (_, params))| (cost(params), other));
         let mut family = Family { center, others: Vec::new(), params: Vec::new(), shared: usize::MAX };
         let mut files = BTreeSet::from([center.file()]);
+        // The last state in which it was worth it: the price of a group holds once it is one.
+        let mut settled = 0;
         for (&other, (shared, params)) in near {
             let all = joined(&family.params, params);
             let shared = family.shared.min(*shared);
-            if is_worth_it(shared, &all, family.others.len() + 2) && codes.joins(&mut files, other) {
+            // As if in a group: more of them may follow.
+            if is_worth_it(shared, &all, usize::MAX) && codes.joins(&mut files, other) {
                 family.others.push((other, params.clone()));
                 (family.params, family.shared) = (all, shared);
+                if is_worth_it(family.shared, &family.params, family.others.len() + 1) {
+                    settled = family.others.len();
+                }
             }
+        }
+        if settled < family.others.len() {
+            family.others.truncate(settled);
+            family.params = family.others.iter().fold(Vec::new(), |all, (_, params)| joined(&all, params));
         }
         family.others.sort_by_key(|&(other, _)| other);
         // Those that it did not take in may still go with each other.
@@ -161,13 +200,6 @@ pub(super) fn find<'t, 'a>(codes: &'t Codes<'a>, calls_of: &[Repeat<'t, 'a>]) ->
 /// Leaves out the functions inside functions that are reported themselves.
 fn without_nested<'t, 'a>(families: Vec<Family<'t, 'a>>) -> Vec<Family<'t, 'a>> {
     let reported: BTreeSet<&Code<'_>> = families.iter().flat_map(Family::members).collect();
-    let is_inside = |inner: &Code<'_>| {
-        let (from, to) = (inner.node(0).start, inner.node(0).stop);
-        let around = |outer: &&Code<'_>| {
-            let root = outer.node(0);
-            *outer != inner && outer.body.at.file == inner.body.at.file && root.start <= from && to <= root.stop
-        };
-        inner.body.nested && reported.iter().any(around)
-    };
+    let is_inside = |inner: &Code<'_>| inner.body.nested && reported.iter().any(|outer| outer.holds(inner));
     families.into_iter().filter(|family| !family.members().all(is_inside)).collect()
 }

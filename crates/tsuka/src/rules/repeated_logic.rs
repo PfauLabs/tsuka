@@ -210,9 +210,12 @@ impl Wording<'_> {
             },
             evidence,
             fix: format!(
-                "extract {them} into a {}{} {}, and use it in each",
+                "extract {them} into a {}{}{} {}, and use it in each",
                 if block.is_jsx { "component" } else { self.noun(block.places().map(|place| place.code)) },
                 takes(&block.params),
+                block.gives_back.as_ref().map_or(String::new(), |value| {
+                    format!(" {} gives back {value},", if block.params.is_empty() { "that" } else { "and" })
+                }),
                 self.home(block.places().map(|place| place.code))
             ),
             legit_if: "the places are alike by chance and each will change for reasons of its own".to_owned(),
@@ -333,7 +336,7 @@ fn takes(params: &[Param]) -> String {
                 Need::Type => format!("a type for `{text}`"),
                 Need::Function => format!("a callback for `{text}`"),
                 Need::Base => format!("a base class with `{text}`"),
-                Need::Step | Need::Impossible => format!("an option for `{text}`"),
+                Need::Part | Need::Step | Need::Impossible => format!("an option for `{text}`"),
             }
         })
         .collect();

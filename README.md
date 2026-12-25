@@ -121,7 +121,7 @@ Measured across **17 real-world TypeScript repositories** (**989K LOC** of produ
 | [`browserbase/stagehand`](https://github.com/browserbase/stagehand) (`packages/cli`) | agent | 14.4 | 13 | 0.91 | 4 | 0.04s |
 | [`RooCodeInc/Roo-Code`](https://github.com/RooCodeInc/Roo-Code) (`src`) | agent | 80.5 | 74 | 0.92 | 14 | 0.25s |
 
-Hand-labeled post-fix precision (447 audited findings across the 41-project corpus + `v0.3.0` spot audits):
+Hand-labeled post-fix precision (700 audited findings across the 41-project corpus + `v0.3.0` spot audits):
 
 | Rule | Profile | Audited TP | Audited Total | Precision | Notes |
 |---|---|---:|---:|---:|---|
@@ -131,7 +131,7 @@ Hand-labeled post-fix precision (447 audited findings across the 41-project corp
 | `overwide-contract` | `slop` | 12 | 15 | **80%** | Ref noise −45% after unchecked-index & Drizzle guards |
 | `pass-through` | `slop` | 16 | 20 | **80%** | Local closures & callback `new` factories excluded |
 | `invariant-argument` | `experimental` | 11 | 14 | **79%** | Ambient DI defaults & `T \| undefined` excluded |
-| `repeated-logic` | `experimental` | 82 | 102 | **80%** | 17 projects; the other 20 were real copies not worth sharing |
+| `repeated-logic` | `experimental` | 299 | 355 | **84%** | 7 projects; the other 56 were real copies not worth sharing |
 | `stringly-matched-error` | `experimental` | 7 | 7 | **100%** | `v0.3.0` 31-package audit (`zod`, `Roo-Code`, `cline`) |
 | `fake-implementation` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`continue`, `cline`) |
 | `inert-config-field` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`immich`, `cline`) |

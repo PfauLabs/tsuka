@@ -49,7 +49,8 @@ impl Place<'_, '_> {
             deferred.flat_map(|at| code.written(code.subtree(at))).any(|local| outputs.contains(&local));
         let open = after.iter().filter(|&&local| code.local(local).is_some_and(|local| local.is_union));
         let open: Vec<u64> = open.copied().filter(|local| !bound.contains(local)).collect();
-        let settles = |at: usize| open.iter().any(|&local| code.settles(at, local));
+        // A check inside of a callback or another check says nothing about the code after them.
+        let settles = |at: usize| code.parent(at) == block && open.iter().any(|&local| code.settles(at, local));
         // It would be disposed of before the code after it runs.
         let is_short_lived = self.nodes.end < code.end(block)
             && self.nodes.clone().any(|at| {

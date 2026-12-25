@@ -10,6 +10,8 @@ use super::tree::Code;
 /// Two functions that need more are too large to line up.
 const MOST_ESTIMATES: usize = 1_000_000;
 const LONGEST_LIST: usize = 300;
+/// An object with a property of its own has to share this much to be the same one.
+const PER_PART: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum What {
@@ -21,6 +23,8 @@ pub(crate) enum What {
     /// The property that is read.
     Member,
     Type,
+    /// A property, an argument or a child element that only one has, or another one in its place.
+    Part,
     /// A statement that only one has, or two that have nothing in common.
     Step,
     /// Something that no parameter can stand for, such as a pattern.
@@ -33,6 +37,11 @@ pub(crate) struct Hole {
     pub(crate) a: Option<usize>,
     pub(crate) b: Option<usize>,
 }
+
+/// Stands for a local that the other code has no counterpart of.
+const NOBODY: u64 = u64::MAX;
+
+type Pairs = Vec<(Option<usize>, Option<usize>)>;
 
 pub(crate) struct Unifier<'t, 'a> {
     a: &'t Code<'a>,
@@ -134,8 +143,9 @@ impl<'t, 'a> Unifier<'t, 'a> {
         self
     }
 
-    pub(crate) fn locals(&self) -> &[(u64, u64)] {
-        &self.locals
+    /// The locals that stand for each other.
+    pub(crate) fn locals(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.locals.iter().copied().filter(|&(x, y)| x != NOBODY && y != NOBODY)
     }
 
     /// Lets each parameter of `a` stand for whatever `b` has in its place.
@@ -236,32 +246,116 @@ impl<'t, 'a> Unifier<'t, 'a> {
         } else {
             self.size += 1;
         }
-        let same_length = kids_a.len() == kids_b.len();
-        // An `if` with an `else` that the other lacks.
-        if !same_length && left.kind != CodeKind::Statement {
-            self.restore(before);
-            self.hole(if is_step(left.kind) { What::Step } else { What::Value }, x, y);
-            return;
-        }
-        for (&kid_a, &kid_b) in kids_a.iter().zip(&kids_b) {
-            self.unify(kid_a, kid_b);
-        }
-        for &kid in kids_a.iter().skip(kids_b.len()) {
-            self.holes.push(Hole { what: What::Step, a: Some(kid), b: None });
-        }
-        for &kid in kids_b.iter().skip(kids_a.len()) {
-            self.holes.push(Hole { what: What::Step, a: None, b: Some(kid) });
+        match self.together(x, y) {
+            Some(pairs) => {
+                for pair in pairs {
+                    match pair {
+                        (Some(x), Some(y)) if left.kind != CodeKind::Build || self.go_together(x, y) => {
+                            self.unify(x, y);
+                        }
+                        (x, y) => self.part(x, y),
+                    }
+                }
+            }
+            // An `if` with an `else` that the other lacks.
+            None if left.kind != CodeKind::Statement => {
+                self.restore(before);
+                self.hole(if is_step(left.kind) { What::Step } else { What::Value }, x, y);
+                return;
+            }
+            None => {
+                for (&kid_a, &kid_b) in kids_a.iter().zip(&kids_b) {
+                    self.unify(kid_a, kid_b);
+                }
+                for &kid in kids_a.iter().skip(kids_b.len()) {
+                    self.holes.push(Hole { what: What::Step, a: Some(kid), b: None });
+                }
+                for &kid in kids_b.iter().skip(kids_a.len()) {
+                    self.holes.push(Hole { what: What::Step, a: None, b: Some(kid) });
+                }
+            }
         }
         // An expression with little in common is one difference, not several, and nothing can stand for a lone property
         // of an object.
         let holes = self.holes.get(before.holes..).unwrap_or_default();
         let is_part = |kind: CodeKind| matches!(kind, CodeKind::Field | CodeKind::Other);
         let lone = holes.iter().any(|hole| hole.a.is_some_and(|at| hole.what == What::Value && is_part(a.kind(at))));
+        // A small object with other properties is another value.
+        let parts = holes.iter().filter(|hole| hole.what == What::Part).count();
+        let is_pattern = kids_a.iter().any(|&kid| binds(a, kid));
+        let lone = lone || left.kind == CodeKind::Build && !is_pattern && self.size - before.size < PER_PART * parts;
         // Neither can anything stand for a part of a text that has to be a literal.
         let is_whole = !holes.is_empty() && (a.is_translation(x) || a.is_tagged(x));
         if !is_step(left.kind) && (lone || is_whole || holes.len() > 1 && self.size - before.size < 3 * holes.len()) {
             self.restore(before);
             self.hole(What::Value, x, y);
+        }
+    }
+
+    /// The parts of two nodes of the same kind that go together. `None` when they have different numbers of them and
+    /// nothing tells which belong to each other.
+    fn together(&mut self, x: usize, y: usize) -> Option<Pairs> {
+        let (a, b) = (self.a, self.b);
+        let (mut kids_a, mut kids_b) = (a.kids(x), b.kids(y));
+        match a.kind(x) {
+            CodeKind::Build if a.text(x).starts_with('<') && b.text(y).starts_with('<') => {
+                // The tag with its attributes, then the children.
+                let (Some((&first, rest)), Some((&second, others))) = (kids_a.split_first(), kids_b.split_first())
+                else {
+                    return (kids_a.is_empty() && kids_b.is_empty()).then(Vec::new);
+                };
+                if a.kind(first) == CodeKind::Other && b.kind(second) == CodeKind::Other {
+                    let mut pairs = vec![(Some(first), Some(second))];
+                    pairs.extend(in_place(self.align(rest, others)));
+                    return Some(pairs);
+                }
+            }
+            CodeKind::Build if let Some(pairs) = fields(a, &kids_a, b, &kids_b) => return Some(pairs),
+            // Which type a parameter or a variable has makes no difference to what the code does.
+            CodeKind::Other | CodeKind::Let | CodeKind::Call if kids_a.len() != kids_b.len() => {
+                let is_type = |code: &Code<'_>, kids: &[usize]| kids.iter().any(|&at| code.kind(at) == CodeKind::Type);
+                if is_type(a, &kids_a) != is_type(b, &kids_b) {
+                    kids_a.retain(|&at| a.kind(at) != CodeKind::Type);
+                    kids_b.retain(|&at| b.kind(at) != CodeKind::Type);
+                    self.other_types |= a.kind(x) == CodeKind::Call;
+                }
+                // `load(id)` and `load(id, true)`.
+                let is_same_callee = a.node(x + 1).label == b.node(y + 1).label && a.kind(x + 1) == b.kind(y + 1);
+                if a.kind(x) == CodeKind::Call && is_same_callee && kids_a.len().min(kids_b.len()) > 1 {
+                    let longest = kids_a.len().max(kids_b.len());
+                    return Some((0..longest).map(|at| (kids_a.get(at).copied(), kids_b.get(at).copied())).collect());
+                }
+            }
+            _ => {}
+        }
+        (kids_a.len() == kids_b.len()).then(|| kids_a.into_iter().map(Some).zip(kids_b.into_iter().map(Some)).collect())
+    }
+
+    /// Whether two parts of an object or an element can be one: fields need the same name.
+    fn go_together(&self, x: usize, y: usize) -> bool {
+        let (left, right) = (self.a.node(x), self.b.node(y));
+        !(left.kind == CodeKind::Field && right.kind == CodeKind::Field) || left.label == right.label
+    }
+
+    /// Parts that do not go together, or one that only one side has.
+    fn part(&mut self, x: Option<usize>, y: Option<usize>) {
+        let names = |code: &Code<'_>, at: Option<usize>| -> Option<u64> {
+            let at = at.filter(|&at| code.kind(at) == CodeKind::Field)?;
+            (code.kind(at + 1) == CodeKind::Binding).then(|| code.node(at + 1).label)
+        };
+        match (names(self.a, x), names(self.b, y)) {
+            // `{ id, name }` beside `{ id }`: what the code does with `name` is the difference.
+            (Some(own), None) if y.is_none() => self.locals.push((own, NOBODY)),
+            (None, Some(own)) if x.is_none() => self.locals.push((NOBODY, own)),
+            // `{ name }` and `{ title }`.
+            (Some(own), Some(other)) if self.pair(own, other) => {
+                self.holes.push(Hole { what: What::Part, a: x, b: y });
+            }
+            (None, None) => {
+                let is_pattern = x.is_some_and(|x| binds(self.a, x)) || y.is_some_and(|y| binds(self.b, y));
+                self.holes.push(Hole { what: if is_pattern { What::Pattern } else { What::Part }, a: x, b: y });
+            }
+            _ => self.holes.push(Hole { what: What::Pattern, a: x, b: y }),
         }
     }
 
@@ -288,16 +382,24 @@ impl<'t, 'a> Unifier<'t, 'a> {
     fn steps(&mut self, a: &mut Vec<usize>, b: &mut Vec<usize>) {
         let (mut own, mut others) = (a.drain(..), b.drain(..));
         loop {
-            let hole = Hole { what: What::Step, a: own.next(), b: others.next() };
-            if hole.a.is_none() && hole.b.is_none() {
+            let (x, y) = (own.next(), others.next());
+            if x.is_none() && y.is_none() {
                 return;
             }
+            // Two results of a callback are two values.
+            let value = |code: &Code<'_>, at: Option<usize>| {
+                at.filter(|&at| code.kind(at) == CodeKind::Return && code.size(at) > 1).map(|at| at + 1)
+            };
+            let hole = match (value(self.a, x), value(self.b, y)) {
+                (Some(x), Some(y)) => Hole { what: What::Value, a: Some(x), b: Some(y) },
+                _ => Hole { what: What::Step, a: x, b: y },
+            };
             self.holes.push(hole);
         }
     }
 
     /// The items of both lists in order: together where that gives the most code in common, else alone.
-    fn align(&mut self, a: &[usize], b: &[usize]) -> Vec<(Option<usize>, Option<usize>)> {
+    fn align(&mut self, a: &[usize], b: &[usize]) -> Pairs {
         let mut steps = Vec::new();
         let (mut left_a, mut left_b) = (a, b);
         // For each pair of tails, how much they share, from the shortest tails of `a` up.
@@ -334,6 +436,14 @@ impl<'t, 'a> Unifier<'t, 'a> {
         steps
     }
 
+    /// Whether two statements of different shapes are mostly the same.
+    pub(crate) fn are_alike(&mut self, x: usize, y: usize) -> bool {
+        // `const id = next()` is like any other.
+        const SMALLEST: usize = 10;
+        let (small, large) = (self.a.size(x).min(self.b.size(y)), self.a.size(x).max(self.b.size(y)));
+        small >= SMALLEST && self.estimate(x, y) * 3 >= large * 2
+    }
+
     /// About how many nodes two pieces of code share. Zero when they have less than half in common.
     fn estimate(&mut self, x: usize, y: usize) -> usize {
         let (a, b) = (self.a, self.b);
@@ -348,12 +458,15 @@ impl<'t, 'a> Unifier<'t, 'a> {
             return known;
         }
         let (kids_a, kids_b) = (a.kids(x), b.kids(y));
-        let shared = 1 + if a.kind(x) == CodeKind::Block {
-            let steps = self.align(&kids_a, &kids_b);
-            steps.into_iter().filter_map(|(i, j)| Some(self.estimate(i?, j?))).sum()
+        let pairs = if a.kind(x) == CodeKind::Block {
+            self.align(&kids_a, &kids_b)
         } else {
-            kids_a.iter().zip(&kids_b).map(|(&i, &j)| self.estimate(i, j)).sum::<usize>()
+            let known = self.other_types;
+            let pairs = self.together(x, y);
+            self.other_types = known;
+            pairs.unwrap_or_else(|| kids_a.into_iter().map(Some).zip(kids_b.into_iter().map(Some)).collect())
         };
+        let shared = 1 + pairs.into_iter().filter_map(|(i, j)| Some(self.estimate(i?, j?))).sum::<usize>();
         let shared = if shared * 2 >= large { shared } else { 0 };
         self.estimates.insert((x, y), shared);
         shared
@@ -400,6 +513,51 @@ struct State {
     holes: usize,
     locals: usize,
     other_types: bool,
+}
+
+/// Those between two that go together are each in the place of another.
+fn in_place(pairs: Pairs) -> Pairs {
+    let mut all = Pairs::new();
+    let (mut own, mut others) = (Vec::new(), Vec::new());
+    let flush = |all: &mut Pairs, own: &mut Vec<usize>, others: &mut Vec<usize>| {
+        let longest = own.len().max(others.len());
+        all.extend((0..longest).map(|at| (own.get(at).copied(), others.get(at).copied())));
+        own.clear();
+        others.clear();
+    };
+    for pair in pairs {
+        if let (Some(_), Some(_)) = pair {
+            flush(&mut all, &mut own, &mut others);
+            all.push(pair);
+        } else {
+            own.extend(pair.0);
+            others.extend(pair.1);
+        }
+    }
+    flush(&mut all, &mut own, &mut others);
+    all
+}
+
+/// The properties of two objects, patterns or elements by their names. `None` when `...rest` makes their order matter,
+/// or when they are not all named.
+fn fields(a: &Code<'_>, own: &[usize], b: &Code<'_>, others: &[usize]) -> Option<Pairs> {
+    let is_named = |code: &Code<'_>, at: usize| code.kind(at) == CodeKind::Field && !code.text(at).starts_with("...");
+    let is_plain = own.iter().all(|&at| is_named(a, at)) && others.iter().all(|&at| is_named(b, at));
+    if !is_plain || own.is_empty() || others.is_empty() {
+        return None;
+    }
+    let mut left: Vec<usize> = others.to_vec();
+    let mut pairs = Pairs::new();
+    let mut alone = Vec::new();
+    for &x in own {
+        match left.iter().position(|&y| b.node(y).label == a.node(x).label) {
+            Some(at) => pairs.push((Some(x), Some(left.remove(at)))),
+            None => alone.push(x),
+        }
+    }
+    let longest = alone.len().max(left.len());
+    pairs.extend((0..longest).map(|at| (alone.get(at).copied(), left.get(at).copied())));
+    Some(pairs)
 }
 
 fn is_step(kind: CodeKind) -> bool {

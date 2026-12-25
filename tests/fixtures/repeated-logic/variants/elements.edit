@@ -1,0 +1,39 @@
+Elements go together by the names of their properties, wherever those stand and whichever one lacks one.
+
+--- src/fields.tsx
++++
+import { log, type User } from "./lib.js";
+
+export function NameField({ user, onChange }: { user: User; onChange: (text: string) => void }) {
+  log("name", user.id);
+  return (
+    <label className="field" htmlFor="name">
+      <span className="title">Name</span>
+      <input id="name" type="text" value={user.name.trim()} onChange={(event) => onChange(event.target.value.trim())} />
+      <button type="button" className="clear" onClick={() => onChange("")} disabled={user.name.length === 0}>
+        Clear
+      </button>
+      <small className="hint" title="At most 40 characters, without spaces around them">
+        <strong>40</strong> characters
+      </small>
+      {user.name.length > 40 && <em className="error">{user.name.length - 40} too many</em>}
+    </label>
+  );
+}
+
+export function TagField({ user, onChange }: { user: User; onChange: (text: string) => void }) {
+  const text = user.tags.join(" ");
+  return (
+    <label htmlFor="tags" className="field">
+      <span className="title">Tags</span>
+      <input type="text" id="tags" disabled value={text.trim()} onChange={(event) => onChange(event.target.value.trim())} />
+      <button className="clear" type="button" disabled={text.length === 0} onClick={() => onChange("")}>
+        Clear
+      </button>
+      <small className="hint" title="At most 40 characters, without spaces around them">
+        <strong>40</strong> characters
+      </small>
+      {text.length > 40 && <em className="error">{text.length - 40} too many</em>}
+    </label>
+  );
+}

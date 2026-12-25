@@ -1,3 +1,2 @@
-+ error[repeated-logic]: `AlphaList.summarize`, `BytesList.summarize` and `AccessorList.summarize` are the same code but for 2 places
 + error[semantic-clone]: `BetaList.summarize` repeats the logic of `AlphaList.summarize` in src/billing/price.ts
 + error[semantic-clone]: `BetaPrivate.render` repeats the logic of `AlphaPrivate.render` in src/billing/price.ts

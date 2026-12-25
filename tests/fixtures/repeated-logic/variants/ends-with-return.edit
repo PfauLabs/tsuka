@@ -1,0 +1,31 @@
+Statements that always return at the end can be a call after `return`.
+
+--- src/keys.ts
++++
+import { log, type User } from "./lib.js";
+
+export function firstKey(users: User[], prefix: string): string {
+  for (const user of users) {
+    if (user.name.startsWith(prefix)) {
+      const parts = user.name.split("-").filter((part) => part.length > 2 && part !== prefix);
+      log("parts", parts.length * 2 + 1);
+      if (parts.length > 3) {
+        return parts.slice(0, 3).join("-");
+      }
+      return parts.join("-") + prefix;
+    }
+  }
+  return prefix;
+}
+
+export function keyOf(user: User, prefix: string, isShort: boolean): string {
+  if (isShort) {
+    const parts = user.name.split("-").filter((part) => part.length > 2 && part !== prefix);
+    log("parts", parts.length * 2 + 1);
+    if (parts.length > 3) {
+      return parts.slice(0, 3).join("-");
+    }
+    return parts.join("-") + prefix;
+  }
+  return user.tags.join("-");
+}
