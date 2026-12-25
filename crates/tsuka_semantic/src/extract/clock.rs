@@ -701,7 +701,7 @@ fn references_symbol(checker: &mut Checker, node: P<Node>, target: P<Symbol>) ->
 
 /// Whether `callee` invokes `it`, `test`, `describe` or `suite` (including `.only`, `.each(...)`,
 /// parenthesized expressions, and conditional expressions like `(isLinux ? test : test.skip)`).
-fn is_test_case_callee(node: P<Node>) -> bool {
+pub(super) fn is_test_case_callee(node: P<Node>) -> bool {
     is_test_case_callee_capped(node, 0)
 }
 
@@ -714,6 +714,10 @@ fn is_test_case_callee_capped(node: P<Node>, depth: u32) -> bool {
         Kind::Identifier => matches!(node.text(), "it" | "test" | "describe" | "suite"),
         Kind::ParenthesizedExpression | Kind::PropertyAccessExpression | Kind::CallExpression => {
             node.expression().is_some_and(|inner| is_test_case_callee_capped(inner, depth + 1))
+        }
+        // describe.each`...`
+        Kind::TaggedTemplateExpression => {
+            is_test_case_callee_capped(node.as_tagged_template_expression().tag, depth + 1)
         }
         Kind::ConditionalExpression => {
             let data = node.as_conditional_expression();

@@ -39,8 +39,9 @@ describe("names", () => {
 --- src/more.clienttest.ts
 +++
 declare const describe: {
+  (name: string, run: () => void): void;
   skip(name: string, run: () => void): void;
-  each(rows: number[][]): (name: string, run: (row: number) => void) => void;
+  each(rows: number[][] | TemplateStringsArray, ...cells: number[]): (name: string, run: (row: number) => void) => void;
 };
 declare function check(actual: string, wanted: string): void;
 
@@ -82,3 +83,32 @@ describe.each([[5, 6]])(
     check(toColumn("One Two"), "one;two");
   },
 );
+
+const title = "titled";
+describe(
+  title,
+  () => {
+    const toTitled = (text: string): string => {
+      const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "titled");
+      if (words.length > 10) {
+        return words.slice(0, 10).join(":") + ":more";
+      }
+      return words.join(":");
+    };
+    check(toTitled("One Two"), "one:two");
+  },
+);
+
+describe.each`
+  row
+  ${1}
+`("table", () => {
+  const toCell = (text: string): string => {
+    const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "cell");
+    if (words.length > 11) {
+      return words.slice(0, 11).join("+") + "+more";
+    }
+    return words.join("+");
+  };
+  check(toCell("One Two"), "one+two");
+});

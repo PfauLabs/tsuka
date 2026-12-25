@@ -341,24 +341,6 @@ impl<'a> Code<'a> {
         })
     }
 
-    /// Whether it is what a `describe(...)` holds, also with `.skip`, `.only` or `.each`.
-    pub(super) fn is_suite(&self) -> bool {
-        /// A longer table of cases is rare.
-        const LINES: usize = 200;
-        let before = self.source.get(..self.node(0).start as usize).unwrap_or("");
-        let mut indent = usize::MAX;
-        // The call may start lines above, as in `describe.each([` with a case on each line.
-        let mut lines = before.rsplit('\n').take(LINES).filter(|line| !line.trim().is_empty());
-        let start = lines.find_map(|line| {
-            let text = line.trim_start();
-            let is_out = line.len() - text.len() <= indent;
-            indent = indent.min(line.len() - text.len());
-            let is_name = text.starts_with(char::is_alphabetic) && !text.starts_with("async");
-            (is_out && is_name).then_some(text)
-        });
-        start.and_then(|text| text.strip_prefix("describe")).is_some_and(|rest| rest.starts_with(['(', '.']))
-    }
-
     /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.
     pub(crate) fn passed(&self, at: usize) -> usize {
         let above = self.parent(at);

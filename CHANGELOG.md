@@ -15,7 +15,7 @@ All notable changes to `tsuka` are documented here. The format follows
 ### Fixed
 
 - `*.integration-test.ts` and `*.unit-test.ts` count as test files.
-- `repeated-logic` leaves out the code inside `describe(...)`, whatever the file is called.
+- `repeated-logic` leaves out the code inside `describe(...)`, `it(...)` and `test(...)`, whatever the file is called.
 
 ## [0.6.0] - 2026-12-24
 

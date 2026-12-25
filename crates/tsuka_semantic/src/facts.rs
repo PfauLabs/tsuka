@@ -962,6 +962,8 @@ pub struct BodyShape {
     pub class: Option<SymbolKey>,
     /// It has several signatures, or other declarations are merged with it.
     pub overloaded: bool,
+    /// It is what a call such as `describe(...)` or `it.each(rows)(...)` runs.
+    pub in_test: bool,
     pub tree: Option<CodeTree>,
 }
 

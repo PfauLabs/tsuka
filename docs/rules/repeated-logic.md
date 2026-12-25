@@ -39,7 +39,7 @@ The precision is from 139 findings in 4 open-source projects that were not used 
 - Functions in packages that cannot import from each other and have no workspace package in common.
 - Different algorithms for the same result: the rule compares code.
 - Files whose header says where the code was ported from (`Ported from https://...`), migrations, and functions that code turns into text with `toString()` to run them somewhere else.
-- Test, support, generated, and vendored files, and whatever a `describe` holds. See [`tests/fixtures/repeated-logic/variants/`](../../tests/fixtures/repeated-logic/variants/).
+- Test, support, generated, and vendored files, and whatever a `describe`, `it` or `test` holds. See [`tests/fixtures/repeated-logic/variants/`](../../tests/fixtures/repeated-logic/variants/).
 
 ## Suppressing
 
