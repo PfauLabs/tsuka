@@ -1,0 +1,34 @@
+The same mapping is a function, whatever is around it. Arithmetic alone is not.
+
+--- src/rows.ts
++++
+import { log, send, type User } from "./lib.js";
+
+export async function sendRow(user: User): Promise<void> {
+  log("row", user.id);
+  await send(
+    JSON.stringify({
+      id: user.id,
+      name: user.name.trim().toLowerCase(),
+      tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2),
+      isNew: user.id > 1000,
+    }),
+  );
+}
+
+export function rowsOf(users: User[]): object[] {
+  return users.map((user) => ({
+    id: user.id,
+    name: user.name.trim().toLowerCase(),
+    tags: user.tags.map((tag) => tag.trim()).filter((tag) => tag.length > 2),
+    isNew: user.id > 1000,
+  }));
+}
+
+export function area(a: number, b: number, c: number, d: number): string {
+  return `area ${(a - c) * (b - d) + (a - d) * (b - c) - (a * a + b * b) / (c * c + d * d + 1) + a * b * c * d}`;
+}
+
+export function weight(a: number, b: number, c: number, d: number): number[] {
+  return [(a - c) * (b - d) + (a - d) * (b - c) - (a * a + b * b) / (c * c + d * d + 1) + a * b * c * d];
+}

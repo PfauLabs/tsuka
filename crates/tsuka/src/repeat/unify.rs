@@ -226,7 +226,7 @@ impl<'t, 'a> Unifier<'t, 'a> {
         let (left, right) = (a.node(x), b.node(y));
         let (kids_a, kids_b) = (a.kids(x), b.kids(y));
         let before = self.state();
-        if left.label != right.label {
+        if left.label != right.label && !(left.kind == CodeKind::Function && self.are_async_twins(x, y)) {
             if left.kind == CodeKind::Member && (left.label ^ right.label) & 1 != 0 {
                 self.hole(What::Operator, x, y);
             }
@@ -278,6 +278,29 @@ impl<'t, 'a> Unifier<'t, 'a> {
             self.restore(before);
             self.hole(What::Value, x, y);
         }
+    }
+
+    /// Whether two callbacks differ only in an `async` that waits for nothing.
+    fn are_async_twins(&self, x: usize, y: usize) -> bool {
+        let (a, b) = (self.a, self.b);
+        let plain = |code: &Code<'a>, at: usize| {
+            let text = code.text(at);
+            let rest = text.strip_prefix("async").map_or(text, str::trim_start);
+            (text.len() != rest.len(), rest.starts_with("function"), rest.starts_with("function*"))
+        };
+        let waits = |code: &Code<'_>, at: usize| {
+            code.subtree(at).any(|node| code.kind(node) == CodeKind::Await && !code.is_deferred(node, at + 1))
+        };
+        let (left, right) = (plain(a, x), plain(b, y));
+        // A call keeps whether an error is thrown or rejects.
+        self.arguments.is_none()
+            && x > 0
+            && y > 0
+            && left.0 != right.0
+            && left.1 == right.1
+            && left.2 == right.2
+            && !waits(a, x)
+            && !waits(b, y)
     }
 
     /// The parts of two nodes of the same kind that go together. `None` when they have different numbers of them and

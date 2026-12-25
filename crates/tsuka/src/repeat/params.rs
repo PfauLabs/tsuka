@@ -151,7 +151,21 @@ pub(crate) fn params(
                 _ => text,
             }
         };
-        let mut param = Param::new(need(a, b, hole, ranges), text(a, hole.a), text(b, hole.b));
+        // `file.name` where the other has `row.name`, and both use `file` elsewhere: only the name differs.
+        let member = |code: &Code<'_>, at: usize| {
+            let above = code.parent(at);
+            let is_read = code.kind(above) == CodeKind::Member && !code.is_callee(above) && !code.is_assigned(above);
+            (code.kind(at) == CodeKind::Local && is_read).then_some(above)
+        };
+        let wider = || {
+            let (x, y) = (hole.a?, hole.b?);
+            let (own, other) = (member(a, x)?, member(b, y)?);
+            let (left, right) = (a.node(x).label, b.node(y).label);
+            let is_used = shared.locals().any(|(known, stands)| (known == left) != (stands == right));
+            (is_used && a.node(own).label == b.node(other).label).then_some((Some(own), Some(other)))
+        };
+        let (own, other) = wider().unwrap_or((hole.a, hole.b));
+        let mut param = Param::new(need(a, b, hole, ranges), text(a, own), text(b, other));
         param.places.extend(hole.a);
         match params.iter_mut().find(|known| known.a == param.a && known.b == param.b) {
             Some(known) => {

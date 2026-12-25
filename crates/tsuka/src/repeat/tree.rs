@@ -7,6 +7,9 @@ use std::ops::Range;
 use tsuka_semantic::code::{CodeKind, CodeNode, CodeTree, Local, location};
 use tsuka_semantic::facts::{BodyShape, Location};
 
+/// The least that several places have to share.
+pub(super) const MIN_SHARED_BY_MANY: usize = 18;
+
 pub(crate) struct Code<'a> {
     pub(crate) body: &'a BodyShape,
     tree: &'a CodeTree,
@@ -289,6 +292,17 @@ impl<'a> Code<'a> {
         const NAMES: &[&str] =
             &["t", "$t", "_", "msg", "gettext", "localize", "localize2", "defineMessage", "formatMessage"];
         self.kind(at) == CodeKind::Call && NAMES.contains(&self.text(at + 1).rsplit('.').next().unwrap_or(""))
+    }
+
+    /// Whether `at` is an expression that may be worth a function or a component of its own.
+    pub(super) fn is_large_value(&self, at: usize) -> bool {
+        let is_value = match self.kind(at) {
+            CodeKind::Call | CodeKind::Operator => true,
+            // `{ name, id }` on the left side of `=` is a pattern.
+            CodeKind::Build => !self.kids(at).iter().any(|&kid| self.kind(kid + 1) == CodeKind::Binding),
+            _ => false,
+        };
+        is_value && self.size(at) >= MIN_SHARED_BY_MANY && !self.is_callee(at) && !self.is_assigned(at)
     }
 
     /// The element around a text such as `<Trans>Save</Trans>`, which has to be passed as a whole, or `at` itself.

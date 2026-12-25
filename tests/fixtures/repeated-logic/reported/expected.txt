@@ -1,3 +1,10 @@
+error[repeated-logic]: `watch` and `update` share 3 statements
+  --> src/anchors.ts:5:3
+   = evidence: src/anchors.ts:5-7: `watch`
+   = evidence: src/anchors.ts:10-12: `update` has its own `sizes`, its own `height`
+   = fix: extract them into a function that takes a value for `sizes`, a value for `height` in this file, and use it in each
+   = legit if: the places are alike by chance and each will change for reasons of its own
+
 error[repeated-logic]: `minutes` and `hours` are the same code but for 2 places
   --> src/durations.ts:1:17
    = evidence: 38 of the 40 nodes of `minutes` are in all of them
@@ -17,5 +24,12 @@ error[repeated-logic]: `mailReport` and `countReport` share 3 statements
    = evidence: src/reports.ts:5-13: `mailReport`
    = evidence: src/reports.ts:18-26: `countReport`
    = fix: extract them into a function that gives back `lines`, in this file, and use it in each
+   = legit if: the places are alike by chance and each will change for reasons of its own
+
+error[repeated-logic]: `finish` and `retry` share 2 statements
+  --> src/uploads.ts:13:3
+   = evidence: src/uploads.ts:13-14: `finish`
+   = evidence: src/uploads.ts:19-20: `retry` has `queued.name` for `upload.name`
+   = fix: extract them into a function that takes a value for `upload.name` in this file, and use it in each
    = legit if: the places are alike by chance and each will change for reasons of its own
 

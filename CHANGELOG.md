@@ -8,13 +8,14 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ### Changed
 
-- `repeated-logic` finds almost twice as many copies worth sharing. It now compares statements that are almost the same, matches properties of objects and JSX elements by name, and accepts statements that end with a `return`, return early, or give one variable of the caller a new value. A type annotation, a destructured property more or an optional argument no longer hides a copy. vscode gets 1002 warnings instead of 641.
+- `repeated-logic` finds about twice as many copies worth sharing. It now compares statements that are almost the same, matches properties of objects and JSX elements by name, and accepts statements that end with a `return`, return early, or give one variable of the caller a new value. A type annotation, a destructured property more or an optional argument no longer hides a copy. It also compares large expressions, such as the mapping of an object, and reports smaller copies when they have logic of their own and few differences. vscode gets 1605 warnings instead of 641.
 - `repeated-logic` leaves out functions that only hand values to others, such as thin route handlers and query hooks, small JSX with several differences, and files named `legacy` beside the ones that replaced them.
 - `repeated-logic` suggests a plain value where it used to suggest a callback for a property that was checked before the shared code, and says what the shared function gives back.
 
 ### Fixed
 
 - `*.integration-test.ts` and `*.unit-test.ts` count as test files.
+- `repeated-logic` leaves out the code inside `describe(...)`, whatever the file is called.
 
 ## [0.6.0] - 2026-12-24
 

@@ -1,0 +1,38 @@
+What a `describe` holds is a test, whatever the file is called.
+
+--- src/slugs.ts
++++
+export function toSlug(text: string): string {
+  const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+  if (words.length > 6) {
+    return words.slice(0, 6).join("-") + "-more";
+  }
+  return words.join("-");
+}
+--- src/paths.ts
++++
+export function toPath(text: string): string {
+  const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+  if (words.length > 6) {
+    return words.slice(0, 6).join("/") + "/more";
+  }
+  return words.join("/");
+}
+--- src/names.clienttest.ts
++++
+declare function describe(name: string, run: () => void): void;
+declare function it(name: string, run: () => void): void;
+declare function check(actual: string, wanted: string): void;
+
+describe("names", () => {
+  const toName = (text: string): string => {
+    const words = text.toLowerCase().split(" ").filter((word) => word.length > 1 && word !== "the");
+    if (words.length > 6) {
+      return words.slice(0, 6).join("_") + "_more";
+    }
+    return words.join("_");
+  };
+  it("joins", () => {
+    check(toName("One Two"), "one_two");
+  });
+});

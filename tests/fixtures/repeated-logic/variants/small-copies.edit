@@ -1,0 +1,20 @@
+Two small functions with one difference are a copy when they decide something themselves.
+
+--- src/keys.ts
++++
+export function userKey(id: number): string {
+  if (id < 1) {
+    return "none";
+  }
+  const text = String(id).padStart(8, "0");
+  return `user-${text.slice(0, 4)}-${text.slice(4)}`;
+}
+--- src/tags.ts
++++
+export function tagKey(id: number): string {
+  if (id < 1) {
+    return "none";
+  }
+  const text = String(id).padStart(8, "0");
+  return `tag-${text.slice(0, 4)}-${text.slice(4)}`;
+}
