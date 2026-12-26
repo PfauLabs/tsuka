@@ -6,4 +6,4 @@ A loop that only counts is still a fixed delay.
   const started = performance.now();
   if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
 +++
-  for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  for (let i = 1; i < 9; i *= 2) await new Promise((resolve) => setTimeout(resolve, 20));

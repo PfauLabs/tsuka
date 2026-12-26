@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use tsrs_core::{CompilerOptions, P, RESOLUTION_MODE_COMMON_JS, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{DefaultResolver, ResolutionHost, ResolverOptions, new_resolver};
+use tsrs_scanner::skip_trivia;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::FS;
 
@@ -172,8 +173,7 @@ pub(crate) fn is_unread(name: &str) -> bool {
 }
 
 /// Collects the files below `dir` whose names `source` accepts, but for those in directories that `skipped` accepts by
-/// path, in dependencies and in hidden directories. A linked directory is left out: its files have a place of their own,
-/// and a link to a directory above it has no end.
+/// path, in dependencies and in hidden directories.
 pub(crate) fn walk(
     dir: &str,
     fs: &dyn FS,
@@ -181,18 +181,36 @@ pub(crate) fn walk(
     source: &dyn Fn(&str) -> bool,
     out: &mut Vec<String>,
 ) {
+    walk_into(dir, fs, skipped, source, &mut vec![fs.realpath(dir)], out);
+}
+
+/// `walked` holds the real paths of the directory where the walk started and of the links it followed. A link to a place in
+/// or above one of them leads to files that are found anyway, or has no end.
+fn walk_into(
+    dir: &str,
+    fs: &dyn FS,
+    skipped: &dyn Fn(&str) -> bool,
+    source: &dyn Fn(&str) -> bool,
+    walked: &mut Vec<String>,
+    out: &mut Vec<String>,
+) {
     let entries = fs.get_accessible_entries(dir);
     out.extend(entries.files.iter().filter(|name| source(name)).map(|name| tspath::combine_paths(dir, &[name])));
-    let linked = |name: &String| entries.symlinks.as_ref().is_some_and(|links| links.contains(name));
-    for name in entries
-        .directories
-        .iter()
-        .filter(|name| name.as_str() != "node_modules" && !name.starts_with('.') && !linked(name))
-    {
+    for name in entries.directories.iter().filter(|name| name.as_str() != "node_modules" && !name.starts_with('.')) {
         let path = tspath::combine_paths(dir, &[name]);
-        if !skipped(&path) {
-            walk(&path, fs, skipped, source, out);
+        if skipped(&path) {
+            continue;
         }
+        if entries.symlinks.as_ref().is_some_and(|links| links.contains(name)) {
+            let real = fs.realpath(&path);
+            let overlaps =
+                |seen: &String| crate::under_root(seen, &real).is_some() || crate::under_root(&real, seen).is_some();
+            if walked.iter().any(overlaps) {
+                continue;
+            }
+            walked.push(real);
+        }
+        walk_into(&path, fs, skipped, source, walked, out);
     }
 }
 
@@ -217,7 +235,7 @@ pub(crate) fn imports(text: &str) -> impl Iterator<Item = (ImportedNames, &str)>
             else {
                 continue;
             };
-            let after = skip_comments(after);
+            let after = after.get(skip_trivia(after, 0) as usize..).unwrap_or_default();
             let Some(quote) = after.chars().next().filter(|quote| matches!(quote, '"' | '\'' | '`')) else {
                 continue;
             };
@@ -243,15 +261,6 @@ pub(crate) fn imports(text: &str) -> impl Iterator<Item = (ImportedNames, &str)>
     })
 }
 
-/// `text` from its first character that is not a space or in a comment.
-fn skip_comments(text: &str) -> &str {
-    let mut rest = text.trim_start();
-    while let Some(end) = comment_end(rest) {
-        rest = rest.get(end..).unwrap_or_default().trim_start();
-    }
-    rest
-}
-
 /// Where the comment that starts `text` ends.
 fn comment_end(text: &str) -> Option<usize> {
     let (body, close) = match text.strip_prefix("//") {
@@ -273,19 +282,26 @@ pub(crate) fn without_comments(text: &str) -> String {
             rest = found.get(end..).unwrap_or_default();
             continue;
         }
-        let mut chars = found.chars();
-        let quote = chars.next().unwrap_or_default();
-        let end = match quote {
-            '/' => None,
-            '`' => chars.as_str().find(quote),
-            _ => chars.as_str().find([quote, '\n']),
-        };
-        let (kept, tail) = found.split_at_checked(end.map_or(1, |end| end + 2)).unwrap_or((found, ""));
+        let (kept, tail) = found.split_at_checked(string_end(found).unwrap_or(1)).unwrap_or((found, ""));
         code.push_str(kept);
         rest = tail;
     }
     code.push_str(rest);
     code
+}
+
+/// Where the string that starts `text` ends: after its closing quote, or after the line for one that has none.
+fn string_end(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    let (_, quote) = chars.next().filter(|&(_, quote)| quote != '/')?;
+    while let Some((at, char)) = chars.next() {
+        if char == '\\' {
+            chars.next();
+        } else if char == quote || (char == '\n' && quote != '`') {
+            return Some(at + 1);
+        }
+    }
+    None
 }
 
 /// The names of the import or export clause that ends `text`: `type A, { b as c }` is `default` and `b`. `None` when it
@@ -308,7 +324,7 @@ fn imported_names(text: &str) -> Option<ImportedNames> {
     let is_name = |text: &str| !text.contains(|other: char| other.is_ascii() && !is_word(other as u8));
     let default = match default.strip_prefix("type").map_or(default, str::trim_start) {
         "" => None,
-        _ if is_name(default.strip_prefix("type ").unwrap_or(default).trim_start()) => Some("default".to_owned()),
+        name if is_name(name) => Some("default".to_owned()),
         _ => return None,
     };
     let listed = listed.split(',').filter_map(|item| {

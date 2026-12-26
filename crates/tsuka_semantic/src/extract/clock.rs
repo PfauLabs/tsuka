@@ -725,7 +725,11 @@ fn stepped(node: P<Node>) -> Option<P<Node>> {
         }
         Kind::BinaryExpression => {
             let data = node.as_binary_expression();
-            matches!(data.operator_token.kind(), Kind::PlusEqualsToken | Kind::MinusEqualsToken).then_some(data.left)
+            matches!(
+                data.operator_token.kind(),
+                Kind::PlusEqualsToken | Kind::MinusEqualsToken | Kind::AsteriskEqualsToken | Kind::SlashEqualsToken
+            )
+            .then_some(data.left)
         }
         _ => None,
     }

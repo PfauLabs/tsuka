@@ -97,7 +97,7 @@ mod tests {
     use crate::tests::TempDir;
     use crate::{Options, analyze};
 
-    fn public_names(name: &str, manifest: &str, files: &[(&str, &str)]) -> Vec<String> {
+    fn workspace(name: &str, manifest: &str, files: &[(&str, &str)]) -> TempDir {
         let dir = TempDir::new(name);
         let shared = [
             ("pnpm-workspace.yaml", "packages: [packages/*]"),
@@ -109,8 +109,16 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let facts = analyze(&dir.path().join("packages/lib"), &Options::default()).unwrap();
+        dir
+    }
+
+    fn public(workspace: &TempDir) -> Vec<String> {
+        let facts = analyze(&workspace.path().join("packages/lib"), &Options::default()).unwrap();
         facts.public.iter().map(|key| key.name.to_string()).collect()
+    }
+
+    fn public_names(name: &str, manifest: &str, files: &[(&str, &str)]) -> Vec<String> {
+        public(&workspace(name, manifest, files))
     }
 
     #[test]
@@ -150,24 +158,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_the_workspace_has_an_end() {
-        let dir = TempDir::new("workspace-links");
-        let lib = dir.path().join("packages/lib");
-        std::fs::create_dir_all(lib.join("src")).unwrap();
-        std::fs::create_dir_all(dir.path().join("packages/web")).unwrap();
-        for link in ["a", "b"] {
-            std::os::unix::fs::symlink(dir.path(), dir.path().join("packages/web").join(link)).unwrap();
+    fn links_are_followed_out_of_the_workspace_only() {
+        let shared = TempDir::new("workspace-links-shared");
+        std::fs::write(shared.path().join("main.ts"), "import { save } from '@app/lib/src/save';\n").unwrap();
+        let dir = workspace(
+            "workspace-links",
+            r#"{ "name": "@app/lib", "private": true }"#,
+            &[
+                ("packages/lib/src/load.ts", "export function load() {}\n"),
+                ("packages/lib/src/save.ts", "export function save() {}\n"),
+                ("packages/lib/src/main.ts", "import { load } from '@app/lib/src/load';\nload();\n"),
+                ("packages/web/main.ts", ""),
+            ],
+        );
+        for (link, target) in [("a", dir.path()), ("b", dir.path()), ("shared", shared.path())] {
+            std::os::unix::fs::symlink(target, dir.path().join("packages/web").join(link)).unwrap();
         }
-        for (path, text) in [
-            ("package.json", r#"{ "name": "@app/lib", "private": true }"#),
-            ("tsconfig.json", r#"{ "include": ["src"] }"#),
-            ("src/load.ts", "export function load() {}\n"),
-            ("src/main.ts", "import { load } from '@app/lib/src/load';\nload();\n"),
-        ] {
-            std::fs::write(lib.join(path), text).unwrap();
-        }
-        std::fs::write(dir.path().join("pnpm-workspace.yaml"), "packages: [packages/*]").unwrap();
-        assert!(analyze(&lib, &Options::default()).unwrap().public.is_empty());
+        std::os::unix::fs::symlink(shared.path(), shared.path().join("self")).unwrap();
+        assert_eq!(public(&dir), ["save"]);
     }
 
     #[test]

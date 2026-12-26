@@ -570,41 +570,16 @@ fn fake_timers_everywhere(root: &str, fs: &dyn FS) -> bool {
     }
     ["jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs"].into_iter().any(|file| {
         fs.read_file(&tspath::combine_paths(root, &[file])).is_some_and(|config| {
-            let compact = compact_js_without_line_comments(&config);
+            let compact = compact_js(&config);
             ["enableGlobally:true", "timers:fake", "timers:modern"].iter().any(|setting| compact.contains(setting))
         })
     })
 }
 
-/// Strips `//` line comments (outside string/template literals), whitespace, and quotes for lightweight JS config matching.
-fn compact_js_without_line_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == q {
-                    quote = None;
-                }
-            } else if matches!(b, b'"' | b'\'' | b'`') {
-                quote = Some(b);
-            } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                break;
-            }
-            i += 1;
-        }
-        // A backslash ending the line steps `i` past its end; the whole line is code then.
-        let code = line.get(..i).unwrap_or(line);
-        out.extend(code.chars().filter(|&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'')));
-    }
-    out
+/// A configuration file in JavaScript without comments, spaces and quotes, to look for a setting in it.
+fn compact_js(text: &str) -> String {
+    let code = importers::without_comments(text);
+    code.chars().filter(|&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'')).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -944,10 +919,13 @@ pub(crate) mod tests {
         assert!(json_enables_fake_timers(&modern));
 
         let commented = "export default {\n  // enableGlobally: true,\n  timers: 'real',\n};\n";
-        assert!(!compact_js_without_line_comments(commented).contains("enableGlobally:true"));
+        assert!(!compact_js(commented).contains("enableGlobally:true"));
+        assert!(!compact_js("export default { /* timers: 'fake' */ };\n").contains("timers:fake"));
+        let quoted = "export default { note: 'it\\'s // here', timers: 'fake' };\n";
+        assert!(compact_js(quoted).contains("timers:fake"));
         let active = "export default { fakeTimers: { enableGlobally: true } };\n";
-        assert!(compact_js_without_line_comments(active).contains("enableGlobally:true"));
+        assert!(compact_js(active).contains("enableGlobally:true"));
         let continued = "export default { timers: 'fake', note: 'line \\\n  continues' };\n";
-        assert!(compact_js_without_line_comments(continued).contains("timers:fake"));
+        assert!(compact_js(continued).contains("timers:fake"));
     }
 }
