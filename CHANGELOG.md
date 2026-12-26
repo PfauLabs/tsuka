@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-26
+
 ### Changed
 
 - `pass-through` and `undistinguished-error` are off by default. Their findings are right, but fewer than half are worth a change. Turn one on in `tsuka.toml` with `[rules.pass-through]` and `enabled = true`. They are in the new `optional` profile and are warnings now; `--profile all` still runs every rule, `--profile slop` no longer includes them, and `tsuka fix` removes wrappers only when `pass-through` is on.
@@ -293,7 +295,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.1...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/OneMoreLint/tsuka/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/OneMoreLint/tsuka/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/OneMoreLint/tsuka/compare/v0.5.0...v0.5.1
