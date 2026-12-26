@@ -25,6 +25,14 @@ const SOURCE_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const NON_SOURCE_MODULE_EXTENSIONS: &[&str] = &[".d.ts", ".d.mts", ".d.cts", ".js", ".mjs", ".cjs"];
 const EMIT_PREFIXES: &[&str] = &["dist/", "lib/", "build/", "out/"];
 
+const BUNDLER_CONFIGS: &[&str] = &[
+    "tsup.config.ts",
+    "tsup.config.js",
+    "tsup.config.mjs",
+    "tsdown.config.ts",
+    "tsdown.config.js",
+    "tsdown.config.mjs",
+];
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 const SERVER_DEPS: &[&str] = &[
@@ -312,6 +320,7 @@ impl EntryCollector<'_> {
             }
         }
 
+        entries.extend(self.bundled(pkg_dir));
         let mut any_matched = false;
         let mut fallback_needed = false;
         for group in &groups {
@@ -347,6 +356,23 @@ impl EntryCollector<'_> {
         if is_ancestor && !any_matched && fallback_needed {
             entries.extend(pkg_files.iter().copied());
         }
+    }
+}
+
+impl EntryCollector<'_> {
+    /// The source files that the configuration of tsup or tsdown names: the entries it bundles.
+    fn bundled(&self, pkg_dir: &str) -> Vec<P<SourceFile>> {
+        let configs =
+            BUNDLER_CONFIGS.iter().filter_map(|name| self.fs.read_file(&tspath::combine_paths(pkg_dir, &[name])));
+        configs
+            .flat_map(|config| {
+                let literals = config.split(['"', '\'', '`']).skip(1).step_by(2);
+                literals
+                    .filter(|text| SOURCE_EXTENSIONS.iter().any(|extension| text.ends_with(extension)))
+                    .filter_map(|path| resolve_entry(pkg_dir, path, self.by_output))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 }
 

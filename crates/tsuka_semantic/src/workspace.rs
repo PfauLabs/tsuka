@@ -138,4 +138,18 @@ mod tests {
         );
         assert_eq!(names, ["useThrottle"]);
     }
+
+    #[test]
+    fn a_bundler_config_names_entry_points() {
+        let names = public_names(
+            "bundler-config",
+            r#"{ "name": "app", "private": true }"#,
+            &[
+                ("packages/lib/tsup.config.js", "export default { entry: ['src/index.ts', '!src/**/*.test.ts'] };\n"),
+                ("packages/lib/src/index.ts", "export { button } from './button';\n"),
+                ("packages/lib/src/button.ts", "export function button() {}\nexport function inner() {}\n"),
+            ],
+        );
+        assert_eq!(names, ["button"]);
+    }
 }

@@ -240,6 +240,8 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
             "__tests__" | "test" | "tests" => in_test_dir = true,
             "storybook" | "stories" | "fixtures" | "__fixtures__" | "__mocks__" | "mocks" | "test-helpers"
             | "test-utils" | "bench" | "benchmarks" | "examples" => in_support_dir = true,
+            // `routes/storybook.charts/route.tsx`
+            _ if segment.starts_with("storybook.") => in_support_dir = true,
             _ => {}
         }
     }
@@ -1275,6 +1277,7 @@ mod tests {
         assert_eq!(classify_path("tests/db.mock.ts", false), FileKind::Support);
         assert_eq!(classify_path("tests/db.ts", false), FileKind::Test);
         assert_eq!(classify_path("src/app.ts", false), FileKind::Production);
+        assert_eq!(classify_path("app/routes/storybook.charts/route.tsx", false), FileKind::Support);
         assert_eq!(classify_path("src/types.test-d.ts", false), FileKind::Test);
         assert_eq!(classify_path("src/types.spec-d.ts", false), FileKind::Test);
         assert_eq!(classify_path("tests/e2e.test.ts", false), FileKind::Support);
