@@ -1,8 +1,8 @@
 # module-cycle
 
-**Profile:** architecture · **Severity:** warning · **Category:** State & layers
+**Profile:** architecture · **Severity:** warning · **Category:** State & layers · **Worth fixing:** 71% (12/17)
 
-Catches static runtime import cycles between files or sibling directories, seeing through barrel re-exports. Reports the weakest edge — the one needing the fewest declarations moved to break the cycle.
+Catches static runtime import cycles between files, seeing through barrel re-exports. Reports the weakest edge — the one needing the fewest declarations moved to break the cycle.
 
 ```text
 warning[module-cycle]: modules depend on each other in a cycle: src/a.ts → src/b.ts → src/a.ts
@@ -19,7 +19,9 @@ warning[module-cycle]: modules depend on each other in a cycle: src/a.ts → src
 ## When it stays silent
 
 - Type-only edges (`import type`, `implements`, type annotations, and property/method access on objects typed via `import type`).
-- Dynamic `import()`, unused imports, one-way directory dependencies, and barrels that do not create a real cycle once re-exports are resolved.
+- Dynamic `import()`, unused imports, and barrels that do not create a real cycle once re-exports are resolved.
+- Functions of two files that call each other, such as the two halves of a walk over a tree, unless a longer cycle runs through them.
+- Directories that import each other through different files: no file is part of a cycle then.
 - Generated, vendored, test, and support files. See [`tests/fixtures/module-cycle/variants/`](../../tests/fixtures/module-cycle/variants/).
 
 ## Suppressing

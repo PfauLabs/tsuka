@@ -1,0 +1,22 @@
+Two functions of two files call each other: a walk over a tree needs both, and moving one breaks nothing.
+
+--- src/a.ts
+export function label(id: number): string {
+  return format(id).trim();
+}
++++
+export function label(id: number): string {
+  return id > 0 ? format(id - 1).trim() : PREFIX;
+}
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+import { label } from "./a.js";
+
+export function format(id: number): string {
+  return `${label(id)}${id}`;
+}

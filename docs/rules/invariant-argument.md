@@ -1,6 +1,6 @@
 # invariant-argument
 
-**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Autofix:** yes · **Precision:** 79% (11/14)
+**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Autofix:** yes · **Worth fixing:** 49% (19/39)
 
 Catches parameters on functions and eligible class methods where every production call (`>= 2`) passes the same constant, optional/defaulted parameters no call passes, or defaults overridden by every call. Tests count as call-site variation.
 
@@ -24,6 +24,7 @@ warning[invariant-argument]: every call of `fetchUser` passes `3` as `retries`
 
 - Single-call functions, runtime/computed arguments, shared mutable objects, spread calls, and any parameter varied by a test.
 - Ambient/DI defaults (`Date.now()`, `process.env`, service singletons), optional `= {}` DI bags with function/module fields, empty `{}`/`[]` options defaults, `T | undefined` arguments that may trigger the default, and `_`-prefixed placeholders.
+- Optional parameters that no call passes, when a function beside this one takes the same parameter of the same named type and gets it (`options?: QueryOptions` of a family of hooks).
 - Functions exported from an entry point (including namespace exports) or passed around as callback values.
 - Generated, vendored, and support files. See [`tests/fixtures/invariant-argument/variants/`](../../tests/fixtures/invariant-argument/variants/).
 

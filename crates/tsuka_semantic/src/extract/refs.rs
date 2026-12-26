@@ -1284,6 +1284,12 @@ impl Extractor<'_> {
         {
             out.push(key);
         }
+        if t.flags().intersects(TypeFlags::UnionOrIntersection) {
+            for &part in t.types() {
+                self.collect_whole_read_type(part, out);
+            }
+            return;
+        }
         if let Some(symbol) =
             t.symbol().filter(|symbol| symbol.flags().intersects(SymbolFlags::Class | SymbolFlags::Interface))
         {
@@ -1295,18 +1301,25 @@ impl Extractor<'_> {
             }
             return;
         }
-        // For inferred Zod schema output types (`z.infer<typeof ConfigSchema>`), properties carry the
-        // `PropertyAssignment` declarations inside the schema's object literal; mark the enclosing schema variable
-        // as read whole when the parsed config object escapes to external code or is spread.
+        // A type made from another carries the declarations of its properties. `Readonly<Props>` has those of `Props`,
+        // and an inferred Zod schema output type (`z.infer<typeof ConfigSchema>`) has the `PropertyAssignment`s inside
+        // the schema's object literal, which stand for the schema variable.
         if t.flags().contains(TypeFlags::Object) {
             for &prop in self.checker.get_properties_of_type_exported(t) {
-                if let Some(&decl) = prop.declarations().first()
-                    && decl.kind() == Kind::PropertyAssignment
-                    && let Some(var_decl) = enclosing_top_level_var(decl)
-                    && let Some(key) = self.decl_key(var_decl)
+                let Some(&decl) = prop.declarations().first() else {
+                    continue;
+                };
+                let owner = match decl.kind() {
+                    Kind::PropertyAssignment => enclosing_top_level_var(decl),
+                    Kind::PropertySignature => {
+                        decl.parent().filter(|parent| parent.kind() == Kind::InterfaceDeclaration)
+                    }
+                    _ => None,
+                };
+                if let Some(key) = owner.and_then(|owner| self.decl_key(owner))
+                    && !out.contains(&key)
                 {
                     out.push(key);
-                    break;
                 }
             }
         }

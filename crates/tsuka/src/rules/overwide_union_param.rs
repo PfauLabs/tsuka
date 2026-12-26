@@ -32,7 +32,9 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let invariant = invariant_argument::invariant_positions_for(function, &production, &in_tests);
         let mut display: Option<String> = None;
         for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
-            if param.union_arms.is_empty() || !param.union_narrowed || invariant.contains(&position) {
+            // JSON turns dates into strings, whatever the types of the callers say.
+            let is_date = matches!(&param.union_arms[..], [a, b] if [a.as_str(), b] == ["Date", "string"] || [a.as_str(), b] == ["string", "Date"]);
+            if param.union_arms.is_empty() || !param.union_narrowed || is_date || invariant.contains(&position) {
                 continue;
             }
             if production.iter().filter(|call| call_supplies(call, position)).count() < 2 {

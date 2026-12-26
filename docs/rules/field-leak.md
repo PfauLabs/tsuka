@@ -1,6 +1,6 @@
 # field-leak
 
-**Profile:** architecture · **Severity:** warning · **Category:** State & layers
+**Profile:** architecture · **Severity:** warning · **Category:** State & layers · **Worth fixing:** 40% (4/10)
 
 Catches class fields mutated from another module (directly or through a returned collection) and exported `const` objects, arrays, or collections mutated across modules. Reading is never a leak.
 

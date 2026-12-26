@@ -90,6 +90,8 @@ pub(crate) struct FileContext<'a> {
     pub(crate) outside: bool,
     /// Whether `noUncheckedIndexedAccess` is enabled in the TypeScript compiler options.
     pub(crate) no_unchecked_indexed_access: bool,
+    /// Whether types tell `null` and `undefined` apart from other values.
+    pub(crate) strict_null_checks: bool,
     /// Keep the trees of functions, for the rule that compares code that differs.
     pub(crate) code: bool,
     /// The project file that a module specifier names from a containing file.
@@ -106,8 +108,17 @@ pub(crate) fn file_facts(
     file: P<SourceFile>,
     cache: &mut CheckerCache,
 ) -> FileFacts {
-    let FileContext { root, public, outside, no_unchecked_indexed_access, code, own_module, files, structural_owners } =
-        *context;
+    let FileContext {
+        root,
+        public,
+        outside,
+        no_unchecked_indexed_access,
+        strict_null_checks,
+        code,
+        own_module,
+        files,
+        structural_owners,
+    } = *context;
     let path = relative(root, file.file_name());
     let kind = match classify_path(&path, is_generated(file)) {
         // Code that `tsconfig.json` leaves out is evidence like a test: it varies arguments, but its own bodies,
@@ -132,12 +143,21 @@ pub(crate) fn file_facts(
         files,
         structural_owners,
         path: intern(&path),
-        facts: FileFacts { kind, directives, path, outside, ported: is_ported(file), ..FileFacts::default() },
+        facts: FileFacts {
+            kind,
+            directives,
+            real_services: kind == FileKind::Test && is_integration_test(&path),
+            path,
+            outside,
+            ported: is_ported(file),
+            ..FileFacts::default()
+        },
         enclosing: None,
         anon_async: None,
         in_async: false,
         has_aliased_import,
         no_unchecked_indexed_access,
+        strict_null_checks,
         code,
         in_unnamed: false,
         test_helper_edges: Vec::new(),
@@ -199,6 +219,11 @@ fn renamed_lib_symbol(checker: &mut Checker, symbol: P<Symbol>, name: &str) -> b
     target.name() != name && declared_in_libs(target)
 }
 
+/// `api.integration.test.ts`, `api.servertest.ts`, `test/integration/api.test.ts`.
+fn is_integration_test(path: &str) -> bool {
+    path.split(['/', '.', '-']).any(|word| matches!(word, "integration" | "servertest"))
+}
+
 fn classify_path(path: &str, generated_header: bool) -> FileKind {
     if generated_header {
         return FileKind::Generated;
@@ -215,6 +240,8 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
             "__tests__" | "test" | "tests" => in_test_dir = true,
             "storybook" | "stories" | "fixtures" | "__fixtures__" | "__mocks__" | "mocks" | "test-helpers"
             | "test-utils" | "bench" | "benchmarks" | "examples" => in_support_dir = true,
+            // `routes/storybook.charts/route.tsx`
+            _ if segment.starts_with("storybook.") => in_support_dir = true,
             _ => {}
         }
     }
@@ -227,6 +254,8 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
         ".smoke.",
         ".vitest.",
         ".jest.",
+        ".clienttest.",
+        ".servertest.",
         "integration-test.",
         "unit-test.",
     ]
@@ -292,6 +321,7 @@ struct Extractor<'a> {
     in_async: bool,
     has_aliased_import: bool,
     no_unchecked_indexed_access: bool,
+    strict_null_checks: bool,
     code: bool,
     /// Inside a function whose tree is recorded, though it has no name of its own.
     in_unnamed: bool,
@@ -364,6 +394,13 @@ impl Extractor<'_> {
             return None;
         }
         decl.initializer()
+    }
+
+    /// The `const` variable that `node` names.
+    pub(super) fn const_key(&mut self, node: P<Node>) -> Option<SymbolKey> {
+        self.resolve_const_initializer(node)?;
+        let declaration = self.resolve_decl(peel_type_wrappers(node)?)?;
+        self.decl_key(declaration)
     }
 
     /// Reads a string literal directly or through one hop to a `const` variable initializer.
@@ -629,12 +666,14 @@ impl Extractor<'_> {
             Kind::CaseClause => self.name_compare(node),
             Kind::PropertyAssignment => {
                 if self.facts.kind == FileKind::Test {
-                    self.test_name_property(node);
+                    self.asserted_property(node);
                 }
                 if non_gen {
                     self.enum_open_origin_expr(node);
                 }
             }
+            Kind::ShorthandPropertyAssignment if self.facts.kind == FileKind::Test => self.asserted_property(node),
+            Kind::StringLiteral => self.type_name_literal(node),
             _ => {}
         }
         let outer = entered.map(|entry| self.enclosing.replace(entry));
@@ -709,37 +748,58 @@ impl Extractor<'_> {
         }
     }
 
-    /// In test files, records `name: "..."` inside object matchers like `toMatchObject`, `objectContaining`,
-    /// `toEqual`, and `toStrictEqual` so `undistinguished-error` treats that error name as asserted.
-    fn test_name_property(&mut self, node: P<Node>) {
-        let Some(name) = node.name() else {
+    /// `expect(error).toMatchObject({ code: "busy" })` reads `code`, of a value that it says nothing about, and one of
+    /// `{ name: "busy" }` compares the name of an error.
+    fn asserted_property(&mut self, property: P<Node>) {
+        let Some(name) = property.name().filter(|name| matches!(name.kind(), Kind::Identifier | Kind::StringLiteral))
+        else {
             return;
         };
-        if !matches!(name.kind(), Kind::Identifier | Kind::StringLiteral) || name.text() != "name" {
+        let expected = std::iter::successors(property.parent(), |node| node.parent()).find(|node| {
+            !matches!(
+                node.kind(),
+                Kind::ObjectLiteralExpression | Kind::ArrayLiteralExpression | Kind::PropertyAssignment
+            )
+        });
+        let matcher = expected
+            .filter(|node| node.kind() == Kind::CallExpression)
+            .and_then(|call| member_or_ident(call.expression()?))
+            .is_some_and(|callee| {
+                matches!(callee.text(), "toMatchObject" | "objectContaining" | "toEqual" | "toStrictEqual")
+            });
+        if !matcher {
             return;
         }
-        let Some(value) = node.initializer().and_then(string_literal) else {
+        if name.text() == "name"
+            && property.kind() == Kind::PropertyAssignment
+            && let Some(value) = property.initializer().and_then(string_literal)
+        {
+            self.facts.name_compares.push(value.to_owned());
+        }
+        if !self.facts.untyped_reads.contains(name.text()) {
+            self.facts.untyped_reads.insert(name.text().to_owned());
+        }
+    }
+
+    /// A string that names a type, such as `"NotFoundError"`, in a test, or in a list of production code. Either is
+    /// compared with the `name` of an error somewhere, directly or as a row of a table.
+    fn type_name_literal(&mut self, node: P<Node>) {
+        let text = node.text();
+        let names_type = text.starts_with(|first: char| first.is_ascii_uppercase())
+            && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        let Some(parent) = node.parent().filter(|_| names_type) else {
             return;
         };
-        let mut cur = node.parent();
-        for _ in 0..=4 {
-            let Some(parent) = cur else {
-                return;
-            };
-            match parent.kind() {
-                Kind::ObjectLiteralExpression | Kind::ArrayLiteralExpression | Kind::PropertyAssignment => {
-                    cur = parent.parent();
-                }
-                Kind::CallExpression => {
-                    if parent.expression().and_then(member_or_ident).is_some_and(|callee| {
-                        matches!(callee.text(), "toMatchObject" | "objectContaining" | "toEqual" | "toStrictEqual")
-                    }) {
-                        self.facts.name_compares.push(value.to_owned());
-                    }
-                    return;
-                }
-                _ => return,
+        let compared = match self.facts.kind {
+            // `describe("NotFoundError", ...)` is a title.
+            FileKind::Test => {
+                parent.kind() != Kind::CallExpression || !parent.expression().is_some_and(clock::is_test_case_callee)
             }
+            FileKind::Production => parent.kind() == Kind::ArrayLiteralExpression,
+            _ => false,
+        };
+        if compared {
+            self.facts.name_compares.push(text.to_owned());
         }
     }
 
@@ -758,8 +818,9 @@ impl Extractor<'_> {
     /// plus detection of Node `worker_threads` worker entry files (`parentPort` / `workerData`).
     fn import_declaration(&mut self, node: P<Node>) {
         let import_data = node.as_import_declaration();
-        let is_worker_module = string_literal(import_data.module_specifier)
-            .is_some_and(|spec| matches!(spec, "worker_threads" | "node:worker_threads"));
+        let module = string_literal(import_data.module_specifier).unwrap_or_default();
+        let is_worker_module = matches!(module, "worker_threads" | "node:worker_threads");
+        self.facts.real_services |= module.contains("testcontainers");
         let Some(clause) = import_data.import_clause else {
             return;
         };
@@ -1227,6 +1288,7 @@ mod tests {
         assert_eq!(classify_path("tests/db.mock.ts", false), FileKind::Support);
         assert_eq!(classify_path("tests/db.ts", false), FileKind::Test);
         assert_eq!(classify_path("src/app.ts", false), FileKind::Production);
+        assert_eq!(classify_path("app/routes/storybook.charts/route.tsx", false), FileKind::Support);
         assert_eq!(classify_path("src/types.test-d.ts", false), FileKind::Test);
         assert_eq!(classify_path("src/types.spec-d.ts", false), FileKind::Test);
         assert_eq!(classify_path("tests/e2e.test.ts", false), FileKind::Support);

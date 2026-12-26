@@ -1,0 +1,6 @@
+Without `strictNullChecks` no type says whether a value may be `null`.
+
+--- tsconfig.json
+"strict": true
++++
+"strict": true, "strictNullChecks": false

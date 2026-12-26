@@ -10,10 +10,13 @@ use tsrs_core::context::Context;
 use tsrs_core::tspath;
 use tsrs_tsoptions::outputpaths::{ForceEmitPaths, get_output_paths_for};
 use tsrs_vfs::FS;
+use tsrs_vfs::vfsmatch::{Usage, new_spec_matcher};
 
 use crate::Error;
 use crate::extract::{enum_decl_of_type, key_of_declaration, resolve_alias};
 use crate::facts::{Package, SymbolKey};
+use crate::importers::{ImportedNames, UnreadImport, without_comments};
+use crate::workspace::{self, is_repository_root, is_workspace_manifest};
 
 const ASSET_EXTENSIONS: &[&str] = &[
     ".json", ".css", ".scss", ".less", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".wasm", ".md", ".txt",
@@ -22,6 +25,16 @@ const ASSET_EXTENSIONS: &[&str] = &[
 const SOURCE_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const NON_SOURCE_MODULE_EXTENSIONS: &[&str] = &[".d.ts", ".d.mts", ".d.cts", ".js", ".mjs", ".cjs"];
 const EMIT_PREFIXES: &[&str] = &["dist/", "lib/", "build/", "out/"];
+
+const BUNDLER_CONFIGS: &[&str] = &[
+    "tsup.config.ts",
+    "tsup.config.js",
+    "tsup.config.mjs",
+    "tsdown.config.ts",
+    "tsdown.config.js",
+    "tsdown.config.mjs",
+];
+const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 const SERVER_DEPS: &[&str] = &[
     "express",
@@ -59,20 +72,22 @@ pub(crate) fn public_declarations(
     program: &Program,
     ctx: &Context,
     files: &[P<SourceFile>],
+    unread: &[UnreadImport],
 ) -> Result<PackageSurface, Error> {
     let packages = group_by_package(root, fs, files);
-    if packages.is_empty() {
-        return Ok(PackageSurface {
-            public: BTreeSet::new(),
-            public_inputs: BTreeSet::new(),
-            cli_only_packages: BTreeSet::new(),
-            packages: BTreeMap::new(),
-        });
-    }
-
     let by_output = files_by_output_path(program, files);
     let collector = EntryCollector { root, fs, by_output: &by_output };
     let mut entries = Vec::new();
+    let mut imported: Vec<(P<SourceFile>, ImportedNames)> = Vec::new();
+    for import in unread {
+        if let Some(&file) = by_output.get(&import.file) {
+            imported.push((file, import.names.clone()));
+        }
+    }
+    // File-based routers call what a route file exports under the name of a method.
+    imported.extend(
+        files.iter().filter(|file| is_route_file(file.file_name())).map(|&file| (file, ImportedNames::listed(METHODS))),
+    );
     let mut cli_only_packages = BTreeSet::new();
     let mut listed = BTreeMap::new();
     for (pkg_dir, pkg_files) in &packages {
@@ -95,13 +110,20 @@ pub(crate) fn public_declarations(
         if is_cli_only_manifest(&manifest) {
             cli_only_packages.insert(rel.unwrap_or("").to_owned());
         }
+        if is_root {
+            let package = manifest.get("name").and_then(Value::as_str).unwrap_or("");
+            imported.extend(workspace::imports_of(package, pkg_dir, fs).into_iter().filter_map(|(names, path)| {
+                let path = if path.is_empty() { "index" } else { &path };
+                Some((resolve_entry(pkg_dir, path, &by_output)?, names))
+            }));
+        }
         if nested && private {
             continue;
         }
         collector.collect(pkg_dir, is_ancestor, &manifest, private, pkg_files, &mut entries);
     }
 
-    if entries.is_empty() {
+    if entries.is_empty() && imported.is_empty() {
         return Ok(PackageSurface {
             public: BTreeSet::new(),
             public_inputs: BTreeSet::new(),
@@ -119,7 +141,12 @@ pub(crate) fn public_declarations(
         if visited.insert(file.get().file_name())
             && let Some(module) = file.symbol()
         {
-            collect_exports(root, &mut checker, module, &mut visited, &mut public, &mut exported);
+            collect_exports(root, &mut checker, module, &ImportedNames::All, &mut visited, &mut public, &mut exported);
+        }
+    }
+    for (file, names) in imported {
+        if let Some(module) = file.symbol() {
+            collect_exports(root, &mut checker, module, &names, &mut visited, &mut public, &mut exported);
         }
     }
     let mut exposure = Exposure {
@@ -133,6 +160,10 @@ pub(crate) fn public_declarations(
     };
     exposure.run(exported);
     Ok(PackageSurface { public, public_inputs, cli_only_packages, packages: listed })
+}
+
+fn is_route_file(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| matches!(name, "route.ts" | "route.tsx"))
 }
 
 /// The packages that may be missing: no place for code that this one needs.
@@ -210,11 +241,8 @@ fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<Stri
         if fs.file_exists(&manifest) && !(above_root && is_workspace_manifest(fs, &manifest)) {
             break Some(cur);
         }
-        if above_root || under == Some("") {
-            let git = tspath::combine_paths(&cur, &[".git"]);
-            if fs.directory_exists(&git) || fs.file_exists(&git) {
-                break None;
-            }
+        if (above_root || under == Some("")) && is_repository_root(fs, &cur) {
+            break None;
         }
         let parent = tspath::get_directory_path(&cur);
         if parent == cur {
@@ -226,12 +254,6 @@ fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<Stri
         cache.insert(ancestor, found.clone());
     }
     found
-}
-
-fn is_workspace_manifest(fs: &dyn FS, manifest_path: &str) -> bool {
-    fs.read_file(manifest_path)
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .is_some_and(|manifest| manifest.get("workspaces").is_some())
 }
 
 struct EntryCollector<'a> {
@@ -252,35 +274,26 @@ impl EntryCollector<'_> {
     ) {
         let mut groups: Vec<Vec<&str>> = Vec::new();
         let mut root_group = Vec::new();
+        // Package managers put the fields of `publishConfig` in place of the ones beside it when they publish.
+        let manifests = [Some(manifest), manifest.get("publishConfig")];
         for field in ["main", "module", "types", "typings"] {
-            if let Some(value) = manifest.get(field) {
+            for value in manifests.into_iter().flatten().filter_map(|manifest| manifest.get(field)) {
                 collect_strings(value, &mut root_group);
             }
         }
         if !root_group.is_empty() {
             groups.push(root_group);
         }
-        if let Some(exports) = manifest.get("exports") {
-            collect_export_groups(exports, &mut groups);
-        }
+        let [own, published] = manifests.map(|manifest| manifest?.get("exports"));
+        own.into_iter().for_each(|exports| collect_export_groups(exports, &mut groups));
+        let own_groups = groups.len();
+        published.into_iter().for_each(|exports| collect_export_groups(exports, &mut groups));
 
-        // `bin` targets are CLI executables rather than library API surfaces: resolve matching source files if any,
-        // without treating a JS wrapper shim as an unknown library export surface.
-        if let Some(bin) = manifest.get("bin") {
-            let mut bins = Vec::new();
-            collect_strings(bin, &mut bins);
-            for specifier in bins {
-                if !specifier.contains('*')
-                    && let Some(file) = resolve_entry(pkg_dir, specifier, self.by_output)
-                {
-                    entries.push(file);
-                }
-            }
-        }
-
+        entries.extend(self.executables(pkg_dir, manifest));
+        entries.extend(self.bundled(pkg_dir, pkg_files));
         let mut any_matched = false;
         let mut fallback_needed = false;
-        for group in &groups {
+        for (position, group) in groups.iter().enumerate() {
             let code: Vec<&str> = group.iter().copied().filter(|s| is_code_specifier(s)).collect();
             if code.is_empty() {
                 continue;
@@ -300,7 +313,9 @@ impl EntryCollector<'_> {
                     any_matched = true;
                 }
                 entries.extend(matched);
-            } else if !private {
+            } else if !private && (position < own_groups || own_groups == 0) {
+                // The package is published, and its entry points are unknown. When only the ones of `publishConfig` are,
+                // the fields beside it name the same modules.
                 if !is_ancestor {
                     entries.extend(pkg_files.iter().copied());
                     return;
@@ -313,6 +328,42 @@ impl EntryCollector<'_> {
         if is_ancestor && !any_matched && fallback_needed {
             entries.extend(pkg_files.iter().copied());
         }
+    }
+
+    /// The source files of `bin`. These are CLI executables, not an API: one that has no source file, such as a JavaScript
+    /// wrapper, does not make the entry points unknown.
+    fn executables(&self, pkg_dir: &str, manifest: &Value) -> Vec<P<SourceFile>> {
+        let mut bins = Vec::new();
+        manifest.get("bin").into_iter().for_each(|bin| collect_strings(bin, &mut bins));
+        let paths = bins.into_iter().filter(|specifier| !specifier.contains('*'));
+        paths.filter_map(|specifier| resolve_entry(pkg_dir, specifier, self.by_output)).collect()
+    }
+
+    /// The source files that the configuration of tsup or tsdown names: the entries it bundles.
+    fn bundled(&self, pkg_dir: &str, pkg_files: &[P<SourceFile>]) -> Vec<P<SourceFile>> {
+        let configs =
+            BUNDLER_CONFIGS.iter().filter_map(|name| self.fs.read_file(&tspath::combine_paths(pkg_dir, &[name])));
+        configs
+            .flat_map(|config| {
+                let config = without_comments(&config);
+                let literals = config.split(['"', '\'', '`']).skip(1).step_by(2);
+                let (patterns, paths): (Vec<&str>, Vec<&str>) = literals
+                    .filter(|text| SOURCE_EXTENSIONS.iter().any(|extension| text.ends_with(extension)))
+                    .filter(|text| !text.starts_with('!'))
+                    .partition(|text| text.contains('*'));
+                let matcher =
+                    new_spec_matcher(&patterns, pkg_dir, Usage::Files, self.fs.use_case_sensitive_file_names());
+                let matched = pkg_files
+                    .iter()
+                    .copied()
+                    .filter(|file| matcher.as_ref().is_some_and(|matcher| matcher.match_string(file.file_name())));
+                paths
+                    .into_iter()
+                    .filter_map(|path| resolve_entry(pkg_dir, path, self.by_output))
+                    .chain(matched)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 }
 
@@ -496,30 +547,34 @@ fn files_by_output_path(program: &Program, files: &[P<SourceFile>]) -> BTreeMap<
     by_path
 }
 
-/// Adds what `module` exports to `public`, with the exports of the modules and namespaces it exports in turn.
+/// Adds what `module` exports under one of `names` to `public`, with the exports of the modules and namespaces it exports in turn.
 fn collect_exports(
     root: &str,
     checker: &mut Checker,
     module: P<Symbol>,
+    names: &ImportedNames,
     visited: &mut BTreeSet<&'static str>,
     public: &mut BTreeSet<SymbolKey>,
     exported: &mut Vec<P<Symbol>>,
 ) {
     for export in checker.get_exports_of_module_exported(module) {
+        if matches!(names, ImportedNames::Listed(names) if !names.iter().any(|name| name == export.name())) {
+            continue;
+        }
         let target = resolve_alias(checker, export);
         let Some(&declaration) = target.declarations().first() else {
             continue;
         };
         if declaration.kind() == Kind::SourceFile {
             if visited.insert(declaration.as_source_file_p().get().file_name()) {
-                collect_exports(root, checker, target, visited, public, exported);
+                collect_exports(root, checker, target, &ImportedNames::All, visited, public, exported);
             }
         } else if let Some(key) = key_of_declaration(root, declaration)
             && public.insert(key)
         {
             exported.push(target);
             if target.flags().intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule) {
-                collect_exports(root, checker, target, visited, public, exported);
+                collect_exports(root, checker, target, &ImportedNames::All, visited, public, exported);
             }
         }
     }

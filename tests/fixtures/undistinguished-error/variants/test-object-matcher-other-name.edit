@@ -1,0 +1,21 @@
+An error name need not look like a class name.
+
+--- src/errors.ts
+    this.name = "ValidationError";
++++
+    this.name = "validation-error";
+--- test/main.test.ts
++++
+import { find } from "../src/main.js";
+
+declare function expect(value: unknown): {
+  toMatchObject(expected: Record<string, unknown>): void;
+};
+
+try {
+  find("");
+} catch (error) {
+  expect(error).toMatchObject({ name: "validation-error" });
+  const name = "other";
+  expect({ name }).toMatchObject({ name });
+}

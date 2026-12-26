@@ -5,10 +5,3 @@ error[module-cycle]: modules depend on each other in a cycle: src/a.ts → src/b
    = fix: break the cycle where `src/a.ts` uses `src/b.ts`: it needs only `format`; move it out of `src/b.ts`, into `src/a.ts` or into a new module that does not depend on `src/a.ts`
    = legit if: the files are one unit that is always loaded and changed together
 
-error[module-cycle]: directories depend on each other in a cycle: src/orders → src/users → src/orders
-  --> src/orders/model.ts:4:25
-   = evidence: `src/orders` uses `GUEST` from `src/users`
-   = evidence: `src/users` uses `loadOrders` from `src/orders`
-   = fix: break the cycle where `src/orders` uses `src/users`: it needs only `GUEST`; move it out of `src/users`, into `src/orders` or into a new module that does not depend on `src/orders`
-   = legit if: the files are one unit that is always loaded and changed together
-

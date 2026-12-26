@@ -1,0 +1,12 @@
+A test reads `label` with an object matcher.
+
+--- test/counter.test.ts
++++
+import { Counter } from "../src/counter.js";
+
+declare function it(name: string, body: () => void): void;
+declare function expect(value: unknown): { toMatchObject(expected: object): void };
+
+it("keeps its label", () => {
+  expect(new Counter("runs")).toMatchObject({ label: "runs" });
+});

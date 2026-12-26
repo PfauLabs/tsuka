@@ -1,6 +1,6 @@
 # single-impl-abstraction
 
-**Profile:** architecture · **Severity:** warning · **Category:** Hollow layers
+**Profile:** architecture · **Severity:** warning · **Category:** Hollow layers · **Worth fixing:** 42% (8/19)
 
 Catches internal interfaces and abstract classes with exactly one implementation in the project, no test double or mock, and no dependency-inversion boundary.
 
@@ -15,6 +15,8 @@ warning[single-impl-abstraction]: abstract class `Handler` has one subclass, `Up
    = fix: move the members of `Handler` into `UpperHandler` and remove `Handler`
    = legit if: a second implementation is planned, or code outside the project implements `Handler`; then export it from an entry point
 ```
+
+Six or more interfaces that repeat their only class (`IUserStore` of `UserStore`) are one finding: the convention is the thing to decide on.
 
 ## When it stays silent
 

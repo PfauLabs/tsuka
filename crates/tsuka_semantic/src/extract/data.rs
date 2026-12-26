@@ -130,6 +130,10 @@ impl Extractor<'_> {
         if targets.is_empty() {
             return;
         }
+        // Whoever gets `content={<Tooltip />}` or `{ icon: <Icon /> }` may clone the element with more props.
+        if is_handed_over(node) {
+            self.mark_targets_open(&targets);
+        }
         let at = self.loc(node);
         if self.is_production() {
             self.facts.constructed_interfaces.extend(targets.iter().map(|target| target.key.clone()));
@@ -602,12 +606,16 @@ impl Extractor<'_> {
         let Some(expr) = ret.expression() else {
             return;
         };
-        if !may_be_non_literal_inflow(expr) {
-            return;
-        }
         let Some(func) = ast::get_containing_function(ret) else {
             return;
         };
+        // The framework that reads the decorators calls the method and gets the result, as with `@Get()`.
+        if ast::has_decorators(func) {
+            self.passed_out(expr);
+        }
+        if !may_be_non_literal_inflow(expr) {
+            return;
+        }
         let Some(type_node) = func.type_node() else {
             return;
         };
@@ -1471,6 +1479,20 @@ fn is_intrinsic_jsx_tag(tag: P<Node>) -> bool {
         Kind::JsxNamespacedName => true,
         _ => false,
     }
+}
+
+/// Whether the element that `tag` opens is the value of a property instead of a child of another element.
+fn is_handed_over(tag: P<Node>) -> bool {
+    let element = if tag.kind() == Kind::JsxOpeningElement { tag.parent() } else { Some(tag) };
+    let mut value = element.and_then(|element| element.parent());
+    while let Some(wrapper) = value.filter(|node| node.kind() == Kind::ParenthesizedExpression) {
+        value = wrapper.parent();
+    }
+    value.is_some_and(|value| match value.kind() {
+        Kind::PropertyAssignment => true,
+        Kind::JsxExpression => value.parent().is_some_and(|parent| parent.kind() == Kind::JsxAttribute),
+        _ => false,
+    })
 }
 
 fn has_meaningful_jsx_children(jsx_element: P<Node>) -> bool {

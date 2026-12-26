@@ -6,6 +6,26 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Fewer findings that are not worth your time. We had 671 findings of the other 19 rules reviewed in 17 open-source projects and fixed what was behind most of the bad ones. On those projects the rules report 1663 findings instead of 2665. About 5% of them are false, before it was 15%. The README lists how often a finding of each rule is worth fixing.
+- What other packages of a workspace import from the project counts as public, also through a deep path such as `@app/lib/server/load` or `../lib/src/load`, and so does what `.vue`, `.svelte`, `.astro` and `.mdx` files import. tsuka cannot see how that code uses it. Entry points in `publishConfig` and in the configuration of tsup and tsdown count too, and the `GET`, `POST` and other methods of a `route.ts`.
+- `module-cycle` no longer reports directories that import each other through different files, only cycles of files. It leaves out two functions that call each other from two files, unless a longer cycle runs through them.
+- `single-impl-abstraction` reports six or more interfaces that repeat their only class (`IUserStore` of `UserStore`) as one finding. Interfaces that a comment silences do not count.
+- `time-in-test` leaves out integration tests that run a real database or server, loops that wait for a condition, and helpers without a delay by default.
+- `overwide-contract` leaves out optional parameters whose type has only optional members, `unsupplied-option` leaves out `className`, `style` and the props of elements passed as values, `overwide-union-param` leaves out `Date | string`, `write-only-state` leaves out the fields of errors, `semantic-clone` leaves out migrations, `pass-through` leaves out several exported names of one private function, and `invariant-argument` leaves out an option that a function beside it takes and gets.
+
+### Fixed
+
+- `overwide-contract` and the unused defaults of `invariant-argument` no longer say that no call passes `null` in projects with `strictNullChecks` off.
+- `stringly-matched-error` no longer warns about a message that the `throw` and the check take from one `const`.
+- `undistinguished-error` sees names of errors in the rows of a test table and in `expect(error.name).toBe("...")`.
+- `write-only-state` and `unread-data-field` count what a test names in `toMatchObject`, `toEqual` or `objectContaining`. `unread-data-field` also counts a spread behind `Readonly<T>`, a rest pattern or a union, and what a decorated method returns.
+- `unused-contract-member` no longer advises removing a member from the classes when a subclass or another package uses it.
+- `speculative-generic` and `pass-through` say nothing when a type comes from a package that is not installed.
+- `semantic-clone` no longer advises calling a function of a migration.
+- `*.clienttest.ts` and `*.servertest.ts` count as test files, and `storybook.*` directories as support code.
+
 ## [0.6.1] - 2026-12-25
 
 ### Changed

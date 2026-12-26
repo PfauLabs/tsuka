@@ -1,0 +1,29 @@
+Functions beside each other take the same `options`, and some call passes them. `verbose` of a plain type is no such
+signature.
+
+--- src/api.ts
+export function draw(shape: string, { color }: { color?: string } = {}): string {
+  return `${shape}:${color}`;
+}
++++
+export interface QueryOptions {
+  enabled: boolean;
+}
+
+export function draw(shape: string, options?: QueryOptions): string {
+  return `${shape}:${options?.enabled}`;
+}
+
+export function paint(shape: string, options?: QueryOptions): string {
+  return `${shape}:${options?.enabled}`;
+}
+--- src/page.ts
+import { draw, fetchUser, format, run, Mode, RETRIES } from "./api.js";
++++
+import { draw, fetchUser, format, paint, run, Mode, RETRIES } from "./api.js";
+--- src/page.ts
+  run("y", Mode.Fast, RETRIES);
++++
+  run("y", Mode.Fast, RETRIES);
+  paint("box", { enabled: true });
+  paint("circle");

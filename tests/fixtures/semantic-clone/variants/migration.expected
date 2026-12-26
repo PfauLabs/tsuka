@@ -1,0 +1,1 @@
+- error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/billing/price.ts

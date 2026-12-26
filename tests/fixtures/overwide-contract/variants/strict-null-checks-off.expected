@@ -1,0 +1,3 @@
+- error[overwide-contract]: `punctuation` of `greet` is optional, but every call passes it
+- error[overwide-contract]: `requireUser` declares `User | undefined`, but never returns `null` or `undefined`
+- error[overwide-contract]: `user` of `greet` admits `null` or `undefined`, but no call passes either

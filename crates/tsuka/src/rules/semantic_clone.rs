@@ -2,6 +2,7 @@ use tsuka_semantic::facts::{BodyShape, Callee};
 
 use super::{Check, callable_key, callable_name, distinct_keys, list};
 use crate::index::Index;
+use crate::repeat::is_migration;
 use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
@@ -16,7 +17,9 @@ pub(super) const RULE: Rule = Rule {
 /// Clones in tests and generated code are left alone: that code is not checked.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for copies in index.exact_copies() {
+    for mut copies in index.exact_copies() {
+        // A migration stays as it ran.
+        copies.retain(|copy| !is_migration(&copy.key.file));
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };

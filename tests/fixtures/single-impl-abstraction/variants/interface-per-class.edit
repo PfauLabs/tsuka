@@ -1,0 +1,74 @@
+An interface for every class is one decision, so it is one finding.
+
+--- src/stores.ts
++++
+export interface IUsers {
+  load(): string;
+}
+
+export class Users implements IUsers {
+  load(): string {
+    return "users";
+  }
+}
+
+export interface IOrders {
+  load(): string;
+}
+
+export class Orders implements IOrders {
+  load(): string {
+    return "orders";
+  }
+}
+
+export interface ICarts {
+  load(): string;
+}
+
+export class Carts implements ICarts {
+  load(): string {
+    return "carts";
+  }
+}
+
+export interface IItems {
+  load(): string;
+}
+
+export class Items implements IItems {
+  load(): string {
+    return "items";
+  }
+}
+
+export interface ITaxes {
+  load(): string;
+}
+
+export class Taxes implements ITaxes {
+  load(): string {
+    return "taxes";
+  }
+}
+
+export interface IRates {
+  load(): string;
+}
+
+export class Rates implements IRates {
+  load(): string {
+    return "rates";
+  }
+}
+--- src/page.ts
++++
+import { Users, Orders, Carts, Items, Taxes, Rates, type IUsers, type IOrders, type ICarts, type IItems, type ITaxes, type IRates } from "./stores.js";
+
+const users: IUsers = new Users();
+const orders: IOrders = new Orders();
+const carts: ICarts = new Carts();
+const items: IItems = new Items();
+const taxes: ITaxes = new Taxes();
+const rates: IRates = new Rates();
+console.log(users.load(), orders.load(), carts.load(), items.load(), taxes.load(), rates.load());

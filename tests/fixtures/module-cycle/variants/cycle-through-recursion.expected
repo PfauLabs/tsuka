@@ -1,0 +1,2 @@
+- error[module-cycle]: modules depend on each other in a cycle: src/a.ts → src/b.ts → src/a.ts
++ error[module-cycle]: modules depend on each other in a cycle: src/b.ts → src/c.ts → src/a.ts → src/b.ts

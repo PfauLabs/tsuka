@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{Class, Import, Location, RefKind, SymbolKey};
 
-use super::{Check, HOLLOW, key, list};
+use super::{Check, HOLLOW, key, list, list_names};
 use crate::graph::{self, Graph};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
@@ -40,6 +40,48 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             Some(report(index, key, at, only))
         })
         .collect()
+}
+
+/// This many interfaces named after their class are one decision about the project, not a mistake in each place.
+const CONVENTION: usize = 6;
+
+/// Makes one finding of the interfaces named after their only class, `IStore` of `Store`, when there are many. It takes
+/// what is left once suppressed and excluded findings are out: a silenced interface neither counts nor hides the others.
+pub(crate) fn merge_convention(index: &Index<'_>, findings: &mut Vec<Finding>) {
+    let mirrors: BTreeMap<&Location, &str> = index
+        .interfaces
+        .values()
+        .filter(|interface| {
+            let only = index.implementers.get(&interface.key).and_then(|classes| classes.first());
+            only.is_some_and(|only| interface.key.name.strip_prefix('I') == Some(&only.key.name))
+        })
+        .map(|interface| (&interface.at, interface.key.name.as_ref()))
+        .collect();
+    let is_mirror = |finding: &Finding| finding.rule.name == RULE.name && mirrors.contains_key(&finding.at);
+    if findings.iter().filter(|finding| is_mirror(finding)).count() < CONVENTION {
+        return;
+    }
+    let merged: Vec<Location> =
+        findings.extract_if(.., |finding| is_mirror(finding)).map(|finding| finding.at).collect();
+    findings.extend(report_convention(&merged, &mirrors));
+}
+
+fn report_convention(interfaces: &[Location], names: &BTreeMap<&Location, &str>) -> Option<Finding> {
+    let names = list_names(interfaces.iter().filter_map(|at| names.get(at).copied()).collect::<Vec<_>>());
+    Some(Finding {
+        rule: &RULE,
+        key: "convention:I".to_owned(),
+        at: interfaces.iter().min()?.clone(),
+        message: format!("{} interfaces repeat the one class that implements each: {names}", interfaces.len()),
+        evidence: vec![
+            format!("declared at {}", list(interfaces)),
+            "each has one implementation, tests included, and none is reachable from an entry point".to_owned(),
+        ],
+        fix: "name the classes where the interfaces are named, and remove the interfaces".to_owned(),
+        legit_if: "the project pairs every class with an interface on purpose; then turn the rule off in `tsuka.toml`"
+            .to_owned(),
+        autofix: Vec::new(),
+    })
 }
 
 /// Whether `only` is the sole implementation of a closed abstraction: a module-level production class, with no

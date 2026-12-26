@@ -1,0 +1,5 @@
++ error[single-impl-abstraction]: `ICarts` has one implementation, `Carts`
++ error[single-impl-abstraction]: `IItems` has one implementation, `Items`
++ error[single-impl-abstraction]: `IOrders` has one implementation, `Orders`
++ error[single-impl-abstraction]: `IRates` has one implementation, `Rates`
++ error[single-impl-abstraction]: `ITaxes` has one implementation, `Taxes`

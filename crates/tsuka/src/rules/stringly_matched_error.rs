@@ -175,9 +175,14 @@ fn matches_part(check: &ErrorTextCheck, needle: &str, part: &str) -> bool {
 }
 
 fn matches_thrown(check: &ErrorTextCheck, needle: &str, thrown: &ThrownError) -> bool {
+    // Both sides name one `const`, so a new wording reaches both.
+    if matches!(&thrown.message, ErrorMessage::Exact { constant: Some(constant), .. } if check.constant.as_ref() == Some(constant))
+    {
+        return false;
+    }
     match check.method {
         TextMatchMethod::Equals => match &thrown.message {
-            ErrorMessage::Exact(msg) => matches_part(check, needle, msg),
+            ErrorMessage::Exact { text, .. } => matches_part(check, needle, text),
             ErrorMessage::Parts(_) => false,
         },
         TextMatchMethod::StartsWith => {

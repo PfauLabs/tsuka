@@ -15,6 +15,8 @@ use crate::facts::{
 struct TextMatch {
     method: TextMatchMethod,
     needles: Vec<String>,
+    /// The `const` that holds the needle.
+    constant: Option<SymbolKey>,
     case_insensitive: bool,
 }
 
@@ -312,7 +314,8 @@ impl Extractor<'_> {
     fn extract_message(&mut self, node: P<Node>) -> Option<ErrorMessage> {
         let target = self.resolve_const_initializer(node).unwrap_or(node);
         if let Some(exact) = string_literal(target) {
-            return (!exact.is_empty()).then(|| ErrorMessage::Exact(exact.to_owned()));
+            let constant = self.const_key(node);
+            return (!exact.is_empty()).then(|| ErrorMessage::Exact { text: exact.to_owned(), constant });
         }
         let mut parts = Vec::new();
         collect_static_chunks(target, &mut parts);
@@ -400,6 +403,7 @@ impl Extractor<'_> {
                 at: self.loc(node),
                 method: m.method,
                 needles: m.needles,
+                constant: m.constant,
                 case_insensitive: m.case_insensitive,
                 source: ErrorCheckSource::Catch {
                     try_callees: scope.try_callees.to_vec(),
@@ -460,6 +464,7 @@ impl Extractor<'_> {
                 at: self.loc(node),
                 method: m.method,
                 needles: m.needles,
+                constant: m.constant,
                 case_insensitive: m.case_insensitive,
                 source: ErrorCheckSource::Param { param_index },
                 holder: Some(holder.clone()),
@@ -538,8 +543,7 @@ impl Extractor<'_> {
         }
         let receiver = ast::skip_parentheses(callee.expression()?);
         let case_insensitive = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
-        let needle = self.const_string_literal(*call.arguments().first()?)?.to_owned();
-        Some(TextMatch { method, needles: vec![needle], case_insensitive })
+        self.text_match(method, *call.arguments().first()?, case_insensitive)
     }
 
     fn check_text_equality(&mut self, binary: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
@@ -555,16 +559,14 @@ impl Extractor<'_> {
                 let ci = self.error_text_expr(right, scope.error_param, scope.text_vars, 0)?;
                 (ci, left)
             };
-        let needle = self.const_string_literal(needle_node)?.to_owned();
-        Some(TextMatch { method: TextMatchMethod::Equals, needles: vec![needle], case_insensitive })
+        self.text_match(TextMatchMethod::Equals, needle_node, case_insensitive)
     }
 
     fn check_text_case(&mut self, clause: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
         let switch = clause.parent()?.parent()?;
         let expr = switch.expression()?;
         let case_insensitive = self.error_text_expr(expr, scope.error_param, scope.text_vars, 0)?;
-        let needle = clause.expression().and_then(|node| self.const_string_literal(node))?.to_owned();
-        Some(TextMatch { method: TextMatchMethod::Equals, needles: vec![needle], case_insensitive })
+        self.text_match(TextMatchMethod::Equals, clause.expression()?, case_insensitive)
     }
 
     fn check_text_call(&mut self, call: P<Node>, scope: &ErrorTextScope<'_>) -> Option<TextMatch> {
@@ -583,6 +585,7 @@ impl Extractor<'_> {
             return Some(TextMatch {
                 method: TextMatchMethod::RegexTest,
                 needles,
+                constant: None,
                 case_insensitive: ci_expr || ci_regex,
             });
         }
@@ -593,8 +596,12 @@ impl Extractor<'_> {
             _ => return None,
         };
         let case_insensitive = self.error_text_expr(receiver, scope.error_param, scope.text_vars, 0)?;
-        let needle = self.const_string_literal(*call.arguments().first()?)?.to_owned();
-        Some(TextMatch { method, needles: vec![needle], case_insensitive })
+        self.text_match(method, *call.arguments().first()?, case_insensitive)
+    }
+
+    fn text_match(&mut self, method: TextMatchMethod, needle: P<Node>, case_insensitive: bool) -> Option<TextMatch> {
+        let text = self.const_string_literal(needle)?.to_owned();
+        Some(TextMatch { method, needles: vec![text], constant: self.const_key(needle), case_insensitive })
     }
 
     /// Reads a `RegularExpressionLiteral` directly or through one hop to a `const` variable initializer.

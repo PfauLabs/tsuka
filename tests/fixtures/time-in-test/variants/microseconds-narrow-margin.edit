@@ -1,0 +1,10 @@
+A margin of 10,000 microseconds is 10 ms.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const until = Date.now() * 1000 + 10_000;
+  if (!until) throw new Error("no time");

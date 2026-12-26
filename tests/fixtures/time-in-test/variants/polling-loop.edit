@@ -1,0 +1,14 @@
+A loop that sleeps between two looks at a condition waits for the event, not for the time.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  let ready = 0;
+  while (stamp() < 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  for (;;) {
+    if (ready++ > 3) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }

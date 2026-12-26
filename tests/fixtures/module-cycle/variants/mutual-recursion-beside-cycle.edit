@@ -1,0 +1,32 @@
+The two halves of a walk over a tree need each other. The cycle through `src/c.ts` stays.
+
+--- src/a.ts
+export function label(id: number): string {
+  return format(id).trim();
+}
++++
+export function label(id: number): string {
+  return id > 0 ? format(id - 1).trim() : PREFIX;
+}
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+import { label } from "./a.js";
+import { suffix } from "./c.js";
+
+export const WIDTH = 3;
+
+export function format(id: number): string {
+  return `${label(id)}${id}${suffix()}`;
+}
+--- src/c.ts
++++
+import { WIDTH } from "./b.js";
+
+export function suffix(): string {
+  return " ".repeat(WIDTH);
+}

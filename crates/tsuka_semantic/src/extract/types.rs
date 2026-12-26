@@ -43,6 +43,10 @@ impl Extractor<'_> {
     }
 
     fn expr_may_be_nullish(&mut self, expression: P<Node>, nullish: TypeFlags, depth: u32) -> bool {
+        // Without `strictNullChecks` every type hides them.
+        if !self.strict_null_checks {
+            return true;
+        }
         let value = self.checker.get_type_at_location(expression);
         type_may_be_nullish(value, nullish) || self.hidden_nullish(expression, nullish, depth)
     }
@@ -132,7 +136,7 @@ impl Extractor<'_> {
     /// functions, or inside `Promise<...>` for `async` functions), and whether the body can give either.
     /// Generators are left out.
     pub(super) fn returns(&mut self, function: P<Node>) -> Option<Returns> {
-        let annotation = function.type_node()?;
+        let annotation = function.type_node().filter(|_| self.strict_null_checks)?;
         let flags = ast::get_function_flags(Some(function));
         let is_async = if flags.is_empty() {
             false
@@ -571,6 +575,28 @@ impl Extractor<'_> {
         let parts =
             if flags.intersects(TypeFlags::UnionOrIntersection) { t.types() } else { self.reference_arguments(t) };
         parts.iter().any(|&part| self.opaque(part, depth + 1))
+    }
+
+    /// Whether a value of type `t` is `any`, holds it, or returns it when called.
+    pub(super) fn gives_any(&mut self, t: P<Type>, depth: u32) -> bool {
+        const DEEPEST: u32 = 4;
+        let flags = t.flags();
+        if flags.contains(TypeFlags::Any) {
+            return true;
+        }
+        if depth > DEEPEST {
+            return false;
+        }
+        let parts =
+            if flags.intersects(TypeFlags::UnionOrIntersection) { t.types() } else { self.reference_arguments(t) };
+        if parts.iter().any(|&part| self.gives_any(part, depth + 1)) {
+            return true;
+        }
+        let calls = self.checker.get_signatures_of_type_exported(t, SignatureKind::Call);
+        calls.iter().any(|&call| {
+            let returned = self.checker.get_return_type_of_signature_exported(call);
+            self.gives_any(returned, depth + 1)
+        })
     }
 
     /// The type arguments of an instantiated generic object type, such as `T` in `Array<T>` or `Promise<T>`.

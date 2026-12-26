@@ -45,6 +45,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             .take_while(|(_, param)| !param.rest)
             .filter(|&(position, param)| {
                 param.nullable
+                    && !param.all_optional
                     && param.default.is_none()
                     && !param.key.as_ref().is_some_and(|key| index.is_reassigned_nullish(key))
                     && calls.iter().all(|call| call.args.get(position).is_some_and(|arg| !arg.maybe_nullish))

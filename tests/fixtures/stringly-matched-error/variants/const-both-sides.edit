@@ -1,0 +1,55 @@
+The `throw` and the check name one `const`, so a new wording reaches both. A literal of the same text would not follow.
+
+--- src/session.ts
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
++++
+export const NO_GRAMMAR = "missing grammar";
+
+export function loadGrammar(lang: string): string {
+  if (!lang) {
+    throw new Error("missing grammar");
+  }
+  if (lang === "xx") {
+    throw new Error(NO_GRAMMAR);
+  }
+  return lang;
+}
+
+export function loadTheme(name: string): string {
+  if (!name) {
+    throw new Error(NO_GRAMMAR);
+  }
+  return name;
+}
+
+export async function fetchSession(token: string): Promise<string> {
+  return openSession(token);
+}
+--- src/handler.ts
+import { fetchSession, openSession } from "./session.js";
++++
+import { fetchSession, loadGrammar, loadTheme, NO_GRAMMAR, openSession } from "./session.js";
+
+export function handleTheme(name: string): string {
+  try {
+    return loadTheme(name);
+  } catch (err) {
+    if (err instanceof Error && err.message === NO_GRAMMAR) {
+      return "fallback";
+    }
+    throw err;
+  }
+}
+
+export function handleGrammar(lang: string): string {
+  try {
+    return loadGrammar(lang);
+  } catch (err) {
+    if (err instanceof Error && err.message === NO_GRAMMAR) {
+      return "fallback";
+    }
+    throw err;
+  }
+}

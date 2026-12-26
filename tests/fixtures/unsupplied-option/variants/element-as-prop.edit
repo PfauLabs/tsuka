@@ -1,0 +1,38 @@
+A component that gets `icon={<Icon />}` may clone the element with more props. A child is rendered as it is, so the
+missing prop of `Badge` is reported.
+
+--- tsconfig.json
+"noEmit": true
++++
+"noEmit": true, "jsx": "preserve"
+--- src/page.tsx
++++
+declare global {
+  namespace JSX {
+    interface IntrinsicElements {
+      div: object;
+    }
+  }
+}
+
+interface IconProps {
+  name: string;
+  size?: number;
+}
+
+const Icon = (props: IconProps) => <div data-size={props.size ?? 16}>{props.name}</div>;
+
+interface BadgeProps {
+  text: string;
+  tone?: string;
+}
+
+const Badge = (props: BadgeProps) => <div data-tone={props.tone ?? "plain"}>{props.text}</div>;
+
+declare function Button(props: { icon: object; children?: object }): object;
+
+export const page = () => (
+  <Button icon={<Icon name="save" />}>
+    <Badge text="new" />
+  </Button>
+);

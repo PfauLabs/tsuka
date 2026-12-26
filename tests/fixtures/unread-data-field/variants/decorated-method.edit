@@ -1,0 +1,16 @@
+The framework that reads `@Get()` calls the method and sends what it returns.
+
+--- src/controller.ts
++++
+import type { JobRecord } from "./types.js";
+
+declare function Get(): (method: unknown, context: unknown) => void;
+
+export class JobsController {
+  constructor(private readonly jobs: Map<string, JobRecord>) {}
+
+  @Get()
+  async first(id: string) {
+    return this.jobs.get(id);
+  }
+}

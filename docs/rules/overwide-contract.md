@@ -1,6 +1,6 @@
 # overwide-contract
 
-**Profile:** slop · **Severity:** error · **Category:** Overwide interfaces · **Autofix:** yes · **Precision:** 80% (12/15)
+**Profile:** slop · **Severity:** error · **Category:** Overwide interfaces · **Autofix:** yes · **Worth fixing:** 74% (25/34)
 
 Catches explicit `?`, `| null`, or `| undefined` parameters that no call (tests included) ever passes nullish — listing the dead null checks that follow — and nullable return types that never return `null` or `undefined`.
 
@@ -33,6 +33,8 @@ Truth tests count as checks only when the parameter's type, without `null` and `
 - Calls that omit the argument or pass `null`/`undefined`/`any`/a generic type parameter, or unchecked index reads (`arr[i]`, `map[k]`, explicit `{ [key: string]: T }` property reads, non-tuple array destructuring, `as` assertions) when `noUncheckedIndexedAccess` is off.
 - Overloaded functions, generator functions, parameters reassigned to a potentially nullish value inside the body, named aliases like `ReactNode`, reachable function ends, parameters with defaults or identical constants (left to `invariant-argument`), and test-only functions.
 - Functions exported from an entry point or passed around as callback values, and public, inherited, overridden, or subclassed class methods.
+- Optional parameters whose type has only optional members: a call without options means the same as one with `{}`.
+- Projects with `strictNullChecks` off, where no type says whether a value may be `null`.
 - Generated, vendored, and support files. See [`tests/fixtures/overwide-contract/variants/`](../../tests/fixtures/overwide-contract/variants/).
 
 ## Suppressing

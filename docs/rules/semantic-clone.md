@@ -1,6 +1,6 @@
 # semantic-clone
 
-**Profile:** slop · **Severity:** error · **Category:** Duplication · **Precision:** 95% (21/22)
+**Profile:** slop · **Severity:** error · **Category:** Duplication · **Worth fixing:** 83% (30/36)
 
 Catches functions and methods whose normalized bodies match once local names are alpha-renamed, erased local variable type annotations and `satisfies` expressions are stripped, free names resolve to the same declarations, and `this.<field>` accesses match by field name and type across classes. Keeps the public or exported copy and reports the duplicates.
 
@@ -20,6 +20,7 @@ error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/bil
 - Small bodies below the node threshold, test files, and copies that look alike textually but resolve to different callees or declarations.
 - Functions that differ in `async`, in being a generator, in the declared type of an `any` that they return, or in the constraints of their type parameters. Copies with small changes are for [`repeated-logic`](repeated-logic.md).
 - Type guards with different predicate target types (`x is A` vs `x is B`) and bodies differing in unary operators (`+x` vs `-x`).
+- Copies in a `migrations` directory: a migration stays as it ran.
 - Generated, vendored, and support files. See [`tests/fixtures/semantic-clone/variants/`](../../tests/fixtures/semantic-clone/variants/).
 
 ## Suppressing
