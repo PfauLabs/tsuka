@@ -1,0 +1,1 @@
+- error[overwide-contract]: `punctuation` of `greet` is optional, but every call passes it

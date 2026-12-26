@@ -783,6 +783,9 @@ pub struct Param {
     /// True when an optional (`?`) parameter is typed as a dependency-injection bag whose fields hold injected
     /// functions or modules.
     pub di_bag: bool,
+    /// An optional (`?`) parameter whose type is an object that has only optional members: to leave it out says the same
+    /// as to pass `{}`.
+    pub all_optional: bool,
     pub rest: bool,
     /// Its declared type admits `null` or `undefined`, `?` included.
     pub nullable: bool,

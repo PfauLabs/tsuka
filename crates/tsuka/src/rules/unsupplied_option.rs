@@ -15,6 +15,9 @@ pub(super) const RULE: Rule = Rule {
     checks_tests: false,
 };
 
+/// Props that components take by convention, used or not.
+const STYLING_PROPS: &[&str] = &["className", "style"];
+
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut all_supplied: BTreeSet<&SymbolKey> = BTreeSet::new();
     let mut prod_constructions: BTreeMap<&SymbolKey, usize> = BTreeMap::new();
@@ -57,6 +60,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                 || member.is_phantom
                 || member.deprecated
                 || member.key.name.starts_with(['_', '$'])
+                || STYLING_PROPS.contains(&&*member.key.name)
                 || all_supplied.contains(&member.key)
             {
                 continue;

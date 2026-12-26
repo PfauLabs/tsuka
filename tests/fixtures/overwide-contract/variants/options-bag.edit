@@ -1,0 +1,16 @@
+Every option is optional, so a call without options means the same as one with `{}`.
+
+--- src/users.ts
+export function greet(user: User | null, punctuation?: string): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${punctuation ?? "!"}`;
+}
++++
+export function greet(user: User | null, options?: { punctuation?: string }): string {
+  if (user == null) return "hi";
+  return `hi ${user?.name}${options?.punctuation ?? "!"}`;
+}
+--- src/main.ts
+console.log(greet(ada, "!"), greet(bob, "?"), requireUser("1"));
++++
+console.log(greet(ada, { punctuation: "!" }), greet(bob, { punctuation: "?" }), requireUser("1"));

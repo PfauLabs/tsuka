@@ -100,6 +100,7 @@ impl Extractor<'_> {
             at: self.loc(param),
             default,
             di_bag: question_token.is_some() && di_bag,
+            all_optional: question_token.is_some() && self.has_only_optional_members(param),
             rest: data.dot_dot_dot_token().is_some(),
             nullable: self.nullable_param(param),
             question: question_token.map(|token| self.loc(token)),
@@ -108,6 +109,15 @@ impl Extractor<'_> {
             default_arm_mask,
             union_narrowed,
         }
+    }
+
+    fn has_only_optional_members(&mut self, param: P<Node>) -> bool {
+        let declared = self.checker.get_type_at_location(param);
+        let declared = self.checker.get_non_nullable_type(declared);
+        let members = self.checker.get_properties_of_type_exported(declared);
+        declared.flags().contains(TypeFlags::Object)
+            && !members.is_empty()
+            && members.iter().all(|member| member.flags().contains(SymbolFlags::Optional))
     }
 
     fn subtree_narrows_param(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
