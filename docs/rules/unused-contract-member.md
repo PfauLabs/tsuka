@@ -1,6 +1,6 @@
 # unused-contract-member
 
-**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Autofix:** yes
+**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Autofix:** yes · **Worth fixing:** 43% (6/14)
 
 Catches members on implemented interfaces that no code (tests included) accesses through the interface or a union of its implementers. When no member is used that way, reports the interface itself.
 
@@ -23,6 +23,7 @@ warning[unused-contract-member]: no member of `Plugin` is used through `Plugin`
 ## When it stays silent
 
 - Data-only interfaces (no class implements them), `readonly` type-level phantom brand properties (`undefined`, `never`, `unique symbol`), and members used through the interface, through a base or sub-interface, through a union of implementers, or by name on a wider type.
+- The fix keeps the member on the classes when a subclass or code outside the project may use it.
 - Interfaces inspected via `keyof` or serialized whole.
 - Entry-point exports, generated, vendored, and support files. See [`tests/fixtures/unused-contract-member/variants/`](../../tests/fixtures/unused-contract-member/variants/).
 

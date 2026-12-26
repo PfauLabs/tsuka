@@ -1,6 +1,6 @@
 # stringly-matched-error
 
-**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Precision:** 100% (7/7)
+**Profile:** experimental · **Severity:** warning · **Category:** Overwide interfaces · **Worth fixing:** 88% (21/24)
 
 Catches production `catch` / `.catch(...)` branches — and error-object helper functions called from them — that distinguish project-thrown or `new Promise` rejected errors (including custom `Error` constructors with a `message`/`msg` argument and 1-hop executor reject wrappers) by matching `err.message` text (`.includes`, `.startsWith`, `.endsWith`, `===`, `.match`, presence-compared `.indexOf`, plain `/regex/` or `/a|b/` alternations, `??`/`||` fallbacks, including `const` needles and `const` thrown messages) when a reachable project `throw` / `reject` (up to 6 hops across files, including destructured `await import(...)` and bounded multi-implementer interfaces) produces matching text.
 
@@ -20,6 +20,7 @@ warning[stringly-matched-error]: distinguishes errors from `openSession` by matc
 
 - Errors originating from external libraries, Node, or databases (no matching project `throw` in the call chain), and project throws with unrelated text.
 - Structured checks (`instanceof`, `err.code`, `err.name`) and non-branching logging of `err.message`.
+- A thrown message and a check that name the same `const`: a new wording reaches both.
 - Test files, generated, vendored, and support files. See [`tests/fixtures/stringly-matched-error/variants/`](../../tests/fixtures/stringly-matched-error/variants/).
 
 ## Suppressing

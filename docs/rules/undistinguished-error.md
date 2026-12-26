@@ -1,6 +1,6 @@
 # undistinguished-error
 
-**Profile:** slop · **Severity:** error · **Category:** Overwide interfaces · **Precision:** 89% (8/9; 100% on AI)
+**Profile:** slop · **Severity:** error · **Category:** Overwide interfaces · **Worth fixing:** 33% (3/9)
 
 Catches internal `Error` subclasses that no code (tests included) tells apart via `instanceof`, `name` comparisons, type references, or read fields.
 
@@ -18,7 +18,7 @@ error[undistinguished-error]: nothing tells `NotFoundError` apart from other err
 
 ## When it stays silent
 
-- Error classes checked with `instanceof`, compared by `.name` / `['name']`, matched by `{ name: "..." }` in test matchers (`toMatchObject`, `objectContaining`, `toEqual`), named in a type signature, serialized, or distinguished in tests.
+- Error classes checked with `instanceof`, compared by `.name` / `['name']`, named by a string in a test (`toThrow`-style matchers, rows of a table) or in an array of production code, named in a type signature, serialized, or distinguished in tests.
 - Subclasses with read fields (own fields or inherited from a project base error with read fields), index signatures (`[key: string]: unknown`), or dynamic property copying (`Object.assign(this, ...)`).
 - Subclasses whose constructor passes text of its own to `super(...)`, as in `super(cause, "Check the network.")`, when they are thrown from more than one place or extend an abstract project error. The subclass keeps that wording in one place.
 - Entry-point exports, generated, vendored, and support files. See [`tests/fixtures/undistinguished-error/variants/`](../../tests/fixtures/undistinguished-error/variants/).

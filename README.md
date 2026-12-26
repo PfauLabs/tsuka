@@ -40,7 +40,7 @@ Prebuilt native binaries ship on npm for **macOS** (arm64, x64), **Linux** (x64,
 
 ```bash
 # Run directly (macOS / Linux / Windows)
-npx @pfaulabs/tsuka check --profile slop   # only the 4 highest-precision slop rules
+npx @pfaulabs/tsuka check --profile slop   # only the 4 slop rules
 npx @pfaulabs/tsuka check                  # all 24 rules (slop errors + warnings)
 npx @pfaulabs/tsuka fix --dry-run          # preview mechanical fixes verified by tsrs
 npx @pfaulabs/tsuka fix                    # apply fixes
@@ -99,7 +99,7 @@ Measured across **17 real-world TypeScript repositories** (**989K LOC** of produ
 </p>
 
 <details>
-<summary><b>Full 17-repository corpus &amp; post-fix precision tables</b></summary>
+<summary><b>Full 17-repository corpus &amp; how many findings are worth fixing</b></summary>
 
 | Repository | Kind | Prod KLOC | Findings (`all`) | /KLOC | `slop` | Wall time |
 |---|---|---:|---:|---:|---:|---:|
@@ -121,20 +121,28 @@ Measured across **17 real-world TypeScript repositories** (**989K LOC** of produ
 | [`browserbase/stagehand`](https://github.com/browserbase/stagehand) (`packages/cli`) | agent | 14.4 | 13 | 0.91 | 4 | 0.04s |
 | [`RooCodeInc/Roo-Code`](https://github.com/RooCodeInc/Roo-Code) (`src`) | agent | 80.5 | 74 | 0.92 | 14 | 0.25s |
 
-Hand-labeled post-fix precision (700 audited findings across the 41-project corpus + `v0.3.0` spot audits):
+How many findings are worth fixing, by rule. AI reviewers read the code behind 671 findings of 19 rules in 17 open-source projects; the table counts the ones that this version still reports. The first round of reviews led to fixes in the rules, so expect a little less on your code. Rules with fewer than 9 judged findings are left out:
 
-| Rule | Profile | Audited TP | Audited Total | Precision | Notes |
-|---|---|---:|---:|---:|---|
-| `semantic-clone` | `slop` | 21 | 22 | **95%** | AI corpus sample (~80–85% population) |
-| `undistinguished-error` | `slop` | 8 | 9 | **89%** | 100% (6/6) on AI apps |
-| `time-in-test` | `experimental` | 10 | 12 | **83%** | Post-fix spot audit |
-| `overwide-contract` | `slop` | 12 | 15 | **80%** | Ref noise −45% after unchecked-index & Drizzle guards |
-| `pass-through` | `slop` | 16 | 20 | **80%** | Local closures & callback `new` factories excluded |
-| `invariant-argument` | `experimental` | 11 | 14 | **79%** | Ambient DI defaults & `T \| undefined` excluded |
-| `repeated-logic` | `experimental` | 681 | 934 | **~76%** | 17 projects, judged by AI reviewers; weighted, because doubtful kinds were judged more often; about 71% in the six judged last |
-| `stringly-matched-error` | `experimental` | 7 | 7 | **100%** | `v0.3.0` 31-package audit (`zod`, `Roo-Code`, `cline`) |
-| `fake-implementation` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`continue`, `cline`) |
-| `inert-config-field` | `experimental` | 2 | 2 | **100%** | `v0.3.0` 31-package audit (`immich`, `cline`) |
+| Rule | Profile | Judged | Worth fixing | Matter of taste | Fine as it is | False |
+|---|---|---:|---:|---:|---:|---:|
+| `write-only-state` | `experimental` | 13 | **100%** | 0% | 0% | 0% |
+| `stringly-matched-error` | `experimental` | 24 | **88%** | 12% | 0% | 0% |
+| `semantic-clone` | `slop` | 36 | **83%** | 11% | 3% | 3% |
+| `unread-data-field` | `experimental` | 26 | **77%** | 23% | 0% | 0% |
+| `overwide-contract` | `slop` | 34 | **74%** | 21% | 6% | 0% |
+| `module-cycle` | `architecture` | 17 | **71%** | 18% | 12% | 0% |
+| `type-clone` | `experimental` | 27 | **70%** | 22% | 7% | 0% |
+| `unsupplied-option` | `experimental` | 29 | **55%** | 38% | 0% | 7% |
+| `speculative-generic` | `experimental` | 24 | **54%** | 17% | 8% | 21% |
+| `invariant-argument` | `experimental` | 39 | **49%** | 38% | 13% | 0% |
+| `pass-through` | `slop` | 32 | **47%** | 31% | 19% | 3% |
+| `unused-contract-member` | `experimental` | 14 | **43%** | 43% | 0% | 14% |
+| `single-impl-abstraction` | `architecture` | 19 | **42%** | 11% | 26% | 21% |
+| `field-leak` | `architecture` | 10 | **40%** | 40% | 20% | 0% |
+| `time-in-test` | `experimental` | 30 | **37%** | 23% | 40% | 0% |
+| `undistinguished-error` | `slop` | 9 | **33%** | 67% | 0% | 0% |
+
+`repeated-logic` was judged apart, on 934 findings: about **76%** worth fixing, 71% in the six projects judged last.
 
 </details>
 
@@ -195,7 +203,7 @@ The tag is the tsuka release to run. Findings become annotations on the pull req
 
 ## What it catches
 
-All **24 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Rules enter **`slop`** only after proving **~80%+ precision** on agent-written TypeScript; noisy rules were retired rather than shipped.
+All **24 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). Noisy rules were retired rather than shipped, and how often a finding of each rule is worth fixing is [measured](#measured-on-989k-lines-of-typescript).
 
 - **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`overwide-union-param`](docs/rules/overwide-union-param.md), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`unread-data-field`](docs/rules/unread-data-field.md), [`unsupplied-option`](docs/rules/unsupplied-option.md), [`unproduced-variant`](docs/rules/unproduced-variant.md), [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
 - **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`repeated-logic`](docs/rules/repeated-logic.md) (near-copies, code that repeats an existing helper, shared blocks), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
@@ -205,12 +213,12 @@ All **24 rules** run by default (`slop` as errors, `architecture` and `experimen
 <details>
 <summary><b>Full rule catalog (4 <code>slop</code>, 3 <code>architecture</code> &amp; 17 <code>experimental</code> rules)</b></summary>
 
-| Rule (`slop`) | Precision | Autofix | Catches |
+| Rule (`slop`) | Worth fixing | Autofix | Catches |
 |---|---:|:---:|---|
-| [`semantic-clone`](docs/rules/semantic-clone.md) | 95% | — | Functions with identical normalized bodies and symbols |
-| [`undistinguished-error`](docs/rules/undistinguished-error.md) | 89% | — | Internal `Error` subclasses never distinguished in code |
-| [`overwide-contract`](docs/rules/overwide-contract.md) | 80% | Yes | Optional or nullable params/returns never passed nullish |
-| [`pass-through`](docs/rules/pass-through.md) | 80% | Yes | Wrappers forwarding every parameter unchanged |
+| [`semantic-clone`](docs/rules/semantic-clone.md) | 83% | — | Functions with identical normalized bodies and symbols |
+| [`undistinguished-error`](docs/rules/undistinguished-error.md) | 33% | — | Internal `Error` subclasses never distinguished in code |
+| [`overwide-contract`](docs/rules/overwide-contract.md) | 74% | Yes | Optional or nullable params/returns never passed nullish |
+| [`pass-through`](docs/rules/pass-through.md) | 47% | Yes | Wrappers forwarding every parameter unchanged |
 
 | Group | Rules (`architecture` &amp; `experimental`) |
 |---|---|

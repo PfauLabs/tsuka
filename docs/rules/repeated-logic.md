@@ -1,6 +1,6 @@
 # repeated-logic
 
-**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** about 76%
+**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Worth fixing:** about 76%
 
 Finds code that was copied and then changed. A bug fixed in one copy stays in the others, and a reader has to compare them line by line to learn what differs. Exact copies of whole functions belong to [`semantic-clone`](semantic-clone.md).
 
