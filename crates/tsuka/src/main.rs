@@ -162,7 +162,7 @@ fn write_stdout(output: &str) -> Result<(), String> {
 
 fn help() -> String {
     let mut text = String::new();
-    let _ = writeln!(text, "{USAGE}\n\nprofiles (default: all):");
+    let _ = writeln!(text, "{USAGE}\n\nprofiles (default: all but optional):");
     for profile in tsuka::Profile::ALL {
         let _ = writeln!(text, "  {:<14} {}", profile.name(), profile.description());
     }
@@ -178,7 +178,7 @@ fn help() -> String {
             those that introduce no TypeScript errors, and counts what is left.
             --dry-run      report what would change without modifying files
             --allow-dirty  run even when git has uncommitted changes or does not track <project>
-config:     {} in <project> (profile, only, ignore, exclude_paths, [rules.<rule>] enabled)
+config:     {} in <project> (profile, only, ignore, exclude_paths, [rules.<rule>] enabled = true|false)
 suppress:   // tsuka-ignore[<rule>]: <reason>       (this line after code, or the next line of code)
             // tsuka-ignore-file[<rule>]: <reason>  (the whole file)
 exit codes: 0 no findings, 1 findings, 2 error",

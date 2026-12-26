@@ -10,7 +10,7 @@ inputs:
     description: Directory of the project, relative to the repository root
     default: "."
   profile:
-    description: "Rules to run: slop, architecture, experimental or all"
+    description: "Rules to run: slop, architecture, experimental, optional or all"
   only:
     description: Comma-separated rules to run
   ignore:

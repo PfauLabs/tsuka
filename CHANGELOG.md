@@ -8,6 +8,7 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ### Changed
 
+- `pass-through` and `undistinguished-error` are off by default. Their findings are right, but fewer than half are worth a change. Turn one on in `tsuka.toml` with `[rules.pass-through]` and `enabled = true`. They are in the new `optional` profile and are warnings now; `--profile all` still runs every rule, `--profile slop` no longer includes them, and `tsuka fix` removes wrappers only when `pass-through` is on.
 - Fewer findings that are not worth your time. We had 671 findings of the other 19 rules reviewed in 17 open-source projects and fixed what was behind most of the bad ones. On those projects the rules report 1663 findings instead of 2665. About 5% of them are false, before it was 15%. The README lists how often a finding of each rule is worth fixing.
 - What other packages of a workspace import from the project counts as public, also through a deep path such as `@app/lib/server/load` or `../lib/src/load`, and so does what `.vue`, `.svelte`, `.astro` and `.mdx` files import. tsuka cannot see how that code uses it. Entry points in `publishConfig` and in the configuration of tsup and tsdown count too, and the `GET`, `POST` and other methods of a `route.ts`.
 - `module-cycle` no longer reports directories that import each other through different files, only cycles of files. It leaves out two functions that call each other from two files, unless a longer cycle runs through them.

@@ -23,16 +23,21 @@ pub enum Profile {
     Slop,
     Architecture,
     Experimental,
+    Optional,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 3] = [Profile::Slop, Profile::Architecture, Profile::Experimental];
+    pub const ALL: [Profile; 4] = [Profile::Slop, Profile::Architecture, Profile::Experimental, Profile::Optional];
+
+    /// The profiles that run when nobody chooses one.
+    pub const DEFAULT: [Profile; 3] = [Profile::Slop, Profile::Architecture, Profile::Experimental];
 
     pub fn name(self) -> &'static str {
         match self {
             Profile::Slop => "slop",
             Profile::Architecture => "architecture",
             Profile::Experimental => "experimental",
+            Profile::Optional => "optional",
         }
     }
 
@@ -41,6 +46,7 @@ impl Profile {
             Profile::Slop => "the rules with the highest precision on code that coding agents write",
             Profile::Architecture => "module and state structure; disputable on idiomatic code",
             Profile::Experimental => "rules still being tuned on the corpus; expect more false positives",
+            Profile::Optional => "off by default: right, but most findings are not worth a change",
         }
     }
 
@@ -48,7 +54,7 @@ impl Profile {
     pub(crate) fn severity(self) -> Severity {
         match self {
             Profile::Slop => Severity::Error,
-            Profile::Architecture | Profile::Experimental => Severity::Warning,
+            Profile::Architecture | Profile::Experimental | Profile::Optional => Severity::Warning,
         }
     }
 }

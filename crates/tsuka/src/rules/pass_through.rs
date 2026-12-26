@@ -10,7 +10,7 @@ use crate::{Finding, Profile, Rule, ends_with_ignore_ascii_case};
 
 pub(super) const RULE: Rule = Rule {
     name: "pass-through",
-    profile: Profile::Slop,
+    profile: Profile::Optional,
     category: HOLLOW,
     summary: "Functions that forward their parameters unchanged to another function.",
     check: Check(check),
