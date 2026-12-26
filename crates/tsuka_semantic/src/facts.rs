@@ -281,7 +281,7 @@ pub enum HelperDelay {
 pub struct SleepCall {
     pub callee: SymbolKey,
     pub at: Location,
-    /// For each argument, whether it is other than `0`.
+    /// For each argument, whether it is long enough for a sleep, if it is the delay.
     pub args: Vec<bool>,
 }
 

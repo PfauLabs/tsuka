@@ -1,4 +1,4 @@
-A value that the test has put in may be the one from before the sleep. One that it has not is new, and the finding stays.
+A value that the test has put in may be the one from before the sleep.
 
 --- test/clock.test.ts
   let done = false;

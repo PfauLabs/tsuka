@@ -1,0 +1,14 @@
+The test made the same check before the sleep.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const send: any = later;
+  send();
+  expect(send).toHaveBeenCalled();
+  later(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(send).toHaveBeenCalled();

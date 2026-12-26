@@ -9,20 +9,7 @@ import { later } from "../src/clock.js";
 import { sleep } from "../src/sleep.js";
 
 declare function it(name: string, body: () => Promise<void>): void;
-declare function act(run: () => Promise<void>): Promise<void>;
 declare function expect(value: unknown): any;
-
-const flush = async () => {
-  await act(async () => {
-    await sleep(50);
-  });
-};
-
-async function settle(): Promise<void> {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, 50);
-  });
-}
 
 it("sleeps", async () => {
   let done = false;
@@ -30,6 +17,18 @@ it("sleeps", async () => {
   await sleep(50);
   expect(done).toBe(true);
 });
+--- test/settle.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+async function settle(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+}
 
 it("settles", async () => {
   let done = false;
@@ -37,16 +36,40 @@ it("settles", async () => {
   await settle();
   expect(done).toBe(true);
 });
+--- test/act.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function act(run: () => Promise<void>): Promise<void>;
+declare function expect(value: unknown): any;
+
+it("acts", async () => {
+  let done = false;
+  later(() => (done = true));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(done).toBe(true);
+});
 --- test/yield.test.ts
 +++
+import { later } from "../src/clock.js";
 import { sleep } from "../src/sleep.js";
 
 declare function it(name: string, body: () => Promise<void>): void;
 declare function expect(value: unknown): any;
 
 it("yields", async () => {
+  let done = false;
+  later(() => (done = true));
   await sleep(0);
-  expect(1 + 1 === 2).toBe(true);
+  expect(done).toBe(true);
+});
+
+it("races", async () => {
+  let done = false;
+  later(() => (done = true));
   await Promise.race([Promise.resolve(), sleep(5_000)]);
-  expect(1 + 1 === 2).toBe(true);
+  expect(done).toBe(true);
 });

@@ -199,7 +199,7 @@ impl Extractor<'_> {
             return None;
         }
         let resolve = own_params(executor).first()?.name()?;
-        let timer = ast::skip_parentheses(only_expression(executor.body()?)?);
+        let timer = only_expression(executor.body()?)?;
         let timer = if timer.kind() == Kind::VoidExpression { timer.expression()? } else { timer };
         if timer.kind() != Kind::CallExpression {
             return None;
@@ -529,8 +529,7 @@ fn text_before(node: P<Node>) -> &'static str {
 /// there itself, so the code has made it since.
 fn names_something_new(expected: P<Node>, sleep: P<Node>) -> bool {
     if expected.kind() == Kind::StringLiteral {
-        let text = expected.text();
-        return !text.is_empty() && !text_before(sleep).contains(text);
+        return !text_before(sleep).contains(expected.text());
     }
     expected.for_each_child(&mut |child| names_something_new(child, sleep))
 }

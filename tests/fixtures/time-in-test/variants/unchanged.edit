@@ -1,0 +1,13 @@
+The value is still the one that the test has read before the sleep.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const state = { name: "ann" };
+  const before = { name: state.name, note: "seen before" };
+  later(() => (state.name = "bob"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(state.name).toHaveBeenCalledWith(before);

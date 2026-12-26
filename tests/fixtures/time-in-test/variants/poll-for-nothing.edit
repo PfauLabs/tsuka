@@ -1,0 +1,13 @@
+`waitFor` holds from the start here, so only the sleep gives the mistake time to show up.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  const waitFor = async (check: () => void) => check();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await waitFor(() => expect(later).not.toHaveBeenCalled());

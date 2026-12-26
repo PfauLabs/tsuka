@@ -7,6 +7,4 @@ Nothing has started before the first statement of a test, so the sleep does not 
   expect(done).toBe(true);
 +++
   await new Promise((resolve) => setTimeout(resolve, 50));
-  let done = false;
-  later(() => (done = true));
-  expect(done).toBe(true);
+  expect(later).toHaveBeenCalled();

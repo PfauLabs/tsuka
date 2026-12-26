@@ -1,4 +1,5 @@
 + error[time-in-test]: test/called.test.ts sleeps for a fixed time before it checks what happened
++ error[time-in-test]: test/chai.test.ts sleeps for a fixed time before it checks what happened
 + error[time-in-test]: test/denied.test.ts sleeps for a fixed time before it checks what happened
 + error[time-in-test]: test/member.test.ts sleeps for a fixed time before it checks what happened
 + error[time-in-test]: test/more.test.ts sleeps for a fixed time before it checks what happened

@@ -9,6 +9,6 @@ The test has waited for the event. The sleep gives something else a chance to go
   let done = false;
   later(() => (done = true));
   const waitFor = async (check: () => void) => check();
-  await waitFor(() => expect(done).toBe(true));
+  await waitFor(() => expect(done).toBeTruthy());
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(done).toBe(true);

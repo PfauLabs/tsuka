@@ -68,3 +68,16 @@ it("more", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(count).toBeGreaterThan(before);
 });
+--- test/chai.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("chai", async () => {
+  const send: any = later;
+  send();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(send.calledOnce).to.equal(true);
+});

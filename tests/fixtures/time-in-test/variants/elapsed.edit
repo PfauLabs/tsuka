@@ -1,0 +1,12 @@
+The test measures how long the sleep itself takes.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const started = Date.now();
+  later(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(Date.now() - started).toBeGreaterThanOrEqual(started);

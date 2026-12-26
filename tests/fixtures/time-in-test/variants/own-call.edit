@@ -8,6 +8,6 @@ The check makes a call of its own, so it does not look at an effect of the sleep
 +++
   let done = false;
   later(() => (done = true));
-  const read = async () => done;
+  const read = async () => "finished";
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(await read()).toBe(true);
+  expect(await read()).toBe("over");

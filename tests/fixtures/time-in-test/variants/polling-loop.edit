@@ -8,8 +8,6 @@ A loop that sleeps between two looks at a condition waits for the event, not for
 +++
   let done = false;
   later(() => (done = true));
-  while (!done) await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(done).toBe(true);
   for (let i = 0; i < 9; i++) {
     if (done) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
