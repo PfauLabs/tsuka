@@ -143,18 +143,15 @@ pub struct FileFacts {
     pub bodies: Vec<BodyShape>,
     /// The text of the file, when its functions carry trees.
     pub source: String,
-    /// In a test file: calls that read the real clock or wait for real time.
-    pub clock_reads: Vec<ClockRead>,
-    /// Project functions whose body sleeps via `new Promise(r => setTimeout(r, param))` or `timers/promises`.
-    pub wait_helpers: Vec<WaitHelper>,
-    /// In a test file: calls passing a positive numeric delay to a project function (matched against `wait_helpers`).
-    pub test_delay_calls: Vec<TestDelayCall>,
+    /// In a test file: fixed sleeps, each with a check of its effect right after it.
+    pub fixed_sleeps: Vec<Location>,
+    pub sleep_helpers: Vec<SleepHelper>,
+    /// In a test file: calls that may be of `sleep_helpers`.
+    pub sleep_calls: Vec<SleepCall>,
     /// In a test file: a call of `useFakeTimers`.
     pub fake_timers: bool,
     /// Functions in test/support files that install fake timers directly or via another helper in the same file.
     pub fake_timer_helpers: BTreeSet<SymbolKey>,
-    /// In a test file: a call of `spyOn(Date, "now")` or `setSystemTime`, mocking `Date.now` without fake timers.
-    pub date_mocked: bool,
     /// In a test file: a call of `it` or `test`, so the file holds test cases rather than only setup.
     pub test_cases: bool,
     pub directives: Vec<Directive>,
@@ -262,23 +259,30 @@ pub struct AsyncCallable {
     pub is_startup_name: bool,
 }
 
+/// A function that ends with a sleep.
 #[derive(Debug)]
-pub struct WaitHelper {
+pub struct SleepHelper {
     pub key: SymbolKey,
-    pub delay_param: usize,
+    pub delay: HelperDelay,
 }
 
-#[derive(Debug)]
-pub struct DelayArg {
-    pub param: usize,
-    pub raced_long: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperDelay {
+    Fixed,
+    /// The parameter at `index` is the delay; `by_default` when a call without it sleeps too.
+    Param {
+        index: usize,
+        by_default: bool,
+    },
 }
 
+/// A call of a project function that a test awaits right before it checks an effect.
 #[derive(Debug)]
-pub struct TestDelayCall {
+pub struct SleepCall {
     pub callee: SymbolKey,
     pub at: Location,
-    pub args: Vec<DelayArg>,
+    /// For each argument, whether it is other than `0`.
+    pub args: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -500,33 +504,6 @@ pub struct Directive {
     /// Sorted; empty when the brackets are missing or empty.
     pub rules: Vec<String>,
     pub reason: Option<String>,
-}
-
-/// `Date.now()`, `process.hrtime()`, or `setTimeout` and `setInterval` with a delay, resolved to the lib or Node
-/// declarations. `new Date()` is left out: tests use it for any date at all.
-#[derive(Debug)]
-pub struct ClockRead {
-    pub call: ClockCall,
-    pub at: Location,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClockCall {
-    DateNow,
-    Hrtime,
-    SetTimeout,
-    SetInterval,
-}
-
-impl ClockCall {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::DateNow => "Date.now",
-            Self::Hrtime => "process.hrtime",
-            Self::SetTimeout => "setTimeout",
-            Self::SetInterval => "setInterval",
-        }
-    }
 }
 
 /// Extra metadata recorded for `RefKind::Write` and `RefKind::Mutate` references.

@@ -1,6 +1,0 @@
-A zero delay only yields to the event loop; it does not wait for time.
-
---- test/clock.test.ts
-setTimeout(resolve, 20)
-+++
-setTimeout(resolve, 0)

@@ -1,15 +1,16 @@
-A test helper file with no `it` or `test` cases is not flagged.
+A file without test cases is a helper.
 
 --- test/clock.test.ts
-it("stamps the current time", async () => {
-  const before = Date.now();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const started = performance.now();
-  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
+it("runs later", async () => {
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });
 +++
-export async function waitAndCheck(): Promise<void> {
-  const before = Date.now();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  if (stamp() < before) throw new Error("the clock went back");
+export async function check(): Promise<void> {
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 }

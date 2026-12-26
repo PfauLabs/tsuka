@@ -1,0 +1,12 @@
+Nothing has started before the first statement of a test, so the sleep does not wait for an effect.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  let done = false;
+  later(() => (done = true));
+  expect(done).toBe(true);

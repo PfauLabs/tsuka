@@ -1,2 +1,2 @@
-- error[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setTimeout`
-+ error[time-in-test]: test/clock.test.ts uses the real clock: `setTimeout`
++ error[time-in-test]: test/for.test.ts sleeps for a fixed time before it checks what happened
++ error[time-in-test]: test/while.test.ts sleeps for a fixed time before it checks what happened

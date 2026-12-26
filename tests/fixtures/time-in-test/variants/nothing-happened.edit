@@ -1,0 +1,17 @@
+A check that nothing has happened has no event to wait for.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(false);
+  const calls: string[] = [];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls).not.toContain("a");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls).toEqual([]);

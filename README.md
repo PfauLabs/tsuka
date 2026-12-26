@@ -75,7 +75,7 @@ cargo install --git https://github.com/PfauLabs/tsuka tsuka
 
 ```bash
 tsuka check path/to/pkg --only overwide-contract,semantic-clone
-tsuka check . --ignore time-in-test,module-cycle
+tsuka check . --ignore type-clone,module-cycle
 tsuka check . --format json
 tsuka check . --format sarif > tsuka.sarif
 tsuka check . --write-baseline tsuka-baseline.json
@@ -130,6 +130,7 @@ How many findings are worth fixing, by rule. AI reviewers read the code behind 6
 | `semantic-clone` | `slop` | 36 | **83%** | 11% | 3% | 3% |
 | `unread-data-field` | `experimental` | 26 | **77%** | 23% | 0% | 0% |
 | `overwide-contract` | `slop` | 34 | **74%** | 21% | 6% | 0% |
+| `time-in-test` | `slop` | 31 | **74%** | 15% | 11% | 0% |
 | `module-cycle` | `architecture` | 17 | **71%** | 18% | 12% | 0% |
 | `type-clone` | `experimental` | 27 | **70%** | 22% | 7% | 0% |
 | `unsupplied-option` | `experimental` | 29 | **55%** | 38% | 0% | 7% |
@@ -139,10 +140,11 @@ How many findings are worth fixing, by rule. AI reviewers read the code behind 6
 | `unused-contract-member` | `experimental` | 14 | **43%** | 43% | 0% | 14% |
 | `single-impl-abstraction` | `architecture` | 19 | **42%** | 11% | 26% | 21% |
 | `field-leak` | `architecture` | 10 | **40%** | 40% | 20% | 0% |
-| `time-in-test` | `experimental` | 30 | **37%** | 23% | 40% | 0% |
 | `undistinguished-error` | `optional` | 9 | **33%** | 67% | 0% | 0% |
 
-`repeated-logic` was judged apart, on 934 findings: about **76%** worth fixing, 71% in the six projects judged last.
+`time-in-test` was judged apart, by two reviewers for each finding, in 20 other projects that it was not tuned on.
+
+`repeated-logic` was judged apart too, on 934 findings: about **76%** worth fixing, 71% in the six projects judged last.
 
 </details>
 
@@ -176,7 +178,7 @@ Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
   #   path: packages/api                      # the project, `.` by default
   #   profile: slop                           # every rule but the optional ones by default
   #   only: overwide-contract,semantic-clone  # run just these rules
-  #   ignore: time-in-test                    # skip these rules
+  #   ignore: type-clone                      # skip these rules
   #   baseline: tsuka-baseline.json           # accept the findings in this file
   #   sarif: tsuka.sarif                      # a report for github/codeql-action/upload-sarif
   #   fail-on-findings: false                 # report without failing the step
@@ -207,16 +209,17 @@ The tag is the tsuka release to run. Findings become annotations on the pull req
 
 - **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`overwide-union-param`](docs/rules/overwide-union-param.md), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`unread-data-field`](docs/rules/unread-data-field.md), [`unsupplied-option`](docs/rules/unsupplied-option.md), [`unproduced-variant`](docs/rules/unproduced-variant.md), [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
 - **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`repeated-logic`](docs/rules/repeated-logic.md) (near-copies, code that repeats an existing helper, shared blocks), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix, off by default)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
-- **Errors, async, events &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) *(off by default)* (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or event-loop callbacks), [`unpaired-event`](docs/rules/unpaired-event.md) (orphaned `Emitter<T>` and `EventEmitter` channels), [`time-in-test`](docs/rules/time-in-test.md).
+- **Errors, async, events &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) *(off by default)* (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or event-loop callbacks), [`unpaired-event`](docs/rules/unpaired-event.md) (orphaned `Emitter<T>` and `EventEmitter` channels), [`time-in-test`](docs/rules/time-in-test.md) (tests that sleep for a fixed time and then check what happened).
 - **Module &amp; type architecture** — [`field-leak`](docs/rules/field-leak.md), [`module-cycle`](docs/rules/module-cycle.md), [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md).
 
 <details>
-<summary><b>Full rule catalog (2 <code>slop</code>, 3 <code>architecture</code>, 17 <code>experimental</code> &amp; 2 <code>optional</code> rules)</b></summary>
+<summary><b>Full rule catalog (3 <code>slop</code>, 3 <code>architecture</code>, 16 <code>experimental</code> &amp; 2 <code>optional</code> rules)</b></summary>
 
 | Rule (`slop`) | Worth fixing | Autofix | Catches |
 |---|---:|:---:|---|
 | [`semantic-clone`](docs/rules/semantic-clone.md) | 83% | — | Functions with identical normalized bodies and symbols |
 | [`overwide-contract`](docs/rules/overwide-contract.md) | 74% | Yes | Optional or nullable params/returns never passed nullish |
+| [`time-in-test`](docs/rules/time-in-test.md) | 74% | — | Tests that sleep for a fixed time and then check what happened |
 
 | Rule (`optional`, off by default) | Worth fixing | Autofix | Catches |
 |---|---:|:---:|---|
@@ -228,7 +231,7 @@ The tag is the tsuka release to run. Findings become annotations on the pull req
 | **Architecture** | [`field-leak`](docs/rules/field-leak.md) · [`module-cycle`](docs/rules/module-cycle.md) · [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md) |
 | **Hollow layers &amp; clones** | [`repeated-logic`](docs/rules/repeated-logic.md) · [`type-clone`](docs/rules/type-clone.md) · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
 | **Overwide contracts &amp; state** | [`overwide-union-param`](docs/rules/overwide-union-param.md) · [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)* · [`speculative-generic`](docs/rules/speculative-generic.md) · [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)* · [`write-only-state`](docs/rules/write-only-state.md) *(autofix)* · [`unread-data-field`](docs/rules/unread-data-field.md) · [`unsupplied-option`](docs/rules/unsupplied-option.md) · [`unproduced-variant`](docs/rules/unproduced-variant.md) · [`inert-config-field`](docs/rules/inert-config-field.md) |
-| **Errors, async, events &amp; tests** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`unpaired-event`](docs/rules/unpaired-event.md) · [`time-in-test`](docs/rules/time-in-test.md) |
+| **Errors, async &amp; events** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`unpaired-event`](docs/rules/unpaired-event.md) |
 
 </details>
 
@@ -238,7 +241,7 @@ Zero configuration required. Add `tsuka.toml` in the project root when you want 
 
 ```toml
 profile = "slop"
-ignore = ["time-in-test"]
+ignore = ["type-clone"]
 exclude_paths = ["src/legacy/**"]
 
 [rules.pass-through] # off by default

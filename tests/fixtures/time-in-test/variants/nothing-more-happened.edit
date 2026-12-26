@@ -1,0 +1,14 @@
+The sleep is for the last check. The first one holds before it.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  const errors: string[] = [];
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
+  expect(errors).toEqual([]);

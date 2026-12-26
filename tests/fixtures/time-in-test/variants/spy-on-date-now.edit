@@ -1,9 +1,0 @@
-Mocking `Date.now` with `spyOn(Date, "now")` controls `Date.now` without turning on fake timers.
-
---- test/clock.test.ts
-declare function it(name: string, body: () => Promise<void>): void;
-+++
-declare function it(name: string, body: () => Promise<void>): void;
-declare const vi: { spyOn(target: object, method: string): void };
-
-vi.spyOn(Date, "now");

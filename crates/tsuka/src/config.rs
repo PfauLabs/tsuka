@@ -120,7 +120,7 @@ mod tests {
             toml::from_str("profile = \"slop\"\nignore = [\"semantic-clone\"]\n[rules.module-cycle]\nenabled = true\n")
                 .unwrap();
         let selected = config.select(&Selection::default()).unwrap();
-        assert_eq!(selected.into_iter().collect::<Vec<_>>(), ["module-cycle", "overwide-contract"]);
+        assert_eq!(selected.into_iter().collect::<Vec<_>>(), ["module-cycle", "overwide-contract", "time-in-test"]);
         let only = Selection { only: Some(vec!["pass-through".into()]), ..Selection::default() };
         assert_eq!(config.select(&only).unwrap().into_iter().collect::<Vec<_>>(), ["pass-through"]);
         assert!(toml::from_str::<Config>("profiles = \"slop\"").is_err());

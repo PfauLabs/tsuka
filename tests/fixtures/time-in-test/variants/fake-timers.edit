@@ -1,9 +1,9 @@
 The file turns on fake timers.
 
 --- test/clock.test.ts
-declare function it(name: string, body: () => Promise<void>): void;
+declare function it(name: string, body: () => Promise<void> | void): void;
 +++
-declare function it(name: string, body: () => Promise<void>): void;
+declare function it(name: string, body: () => Promise<void> | void): void;
 declare const vi: { useFakeTimers(): void };
 
 vi.useFakeTimers();

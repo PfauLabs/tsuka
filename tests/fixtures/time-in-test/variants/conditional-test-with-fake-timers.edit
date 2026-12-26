@@ -1,22 +1,30 @@
-A test file using a conditional test callee like `(cond ? test : test.skip)` together with `vi.useFakeTimers()` must not trigger the global setup-file kill-switch and silence sibling tests.
+Fake timers in a file whose test cases are conditional are for that file only.
 
 --- test/foo.test.ts
 +++
 declare const isLinux: boolean;
-declare const test: ((name: string, body: () => void) => void) & {
-  skip(name: string, body: () => void): void;
+declare const test: ((name: string, body: () => Promise<void>) => void) & {
+  skip(name: string, body: () => Promise<void>): void;
 };
 declare const vi: { useFakeTimers(): void };
+declare function expect(value: unknown): any;
 
 vi.useFakeTimers();
 
-(isLinux ? test : test.skip)("conditional test with fake timers", () => {
-  setTimeout(() => {}, 10);
+(isLinux ? test : test.skip)("waits on fake timers", async () => {
+  let done = false;
+  setTimeout(() => (done = true), 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });
 --- test/bar.test.ts
 +++
-declare function test(name: string, body: () => void): void;
+declare function test(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
 
-test("waits on real timer", () => {
-  setTimeout(() => {}, 10);
+test("waits on real timers", async () => {
+  let done = false;
+  setTimeout(() => (done = true), 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });

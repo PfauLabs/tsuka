@@ -1,0 +1,13 @@
+The check makes a call of its own, so it does not look at an effect of the sleep.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  const read = async () => done;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(await read()).toBe(true);

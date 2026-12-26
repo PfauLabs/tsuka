@@ -1,0 +1,13 @@
+A sleep in a mock stands for slow work. The test waits for the result.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const load = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return "row";
+  };
+  expect(await load()).toBe("row");

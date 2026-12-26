@@ -1,4 +1,4 @@
-A test calling a shared fake-timer wrapper helper is silenced, while a sibling test that does not call it is still reported.
+A test that calls a shared helper for fake timers is left out, one beside it is not.
 
 --- src/test-helpers/clock.ts
 +++
@@ -7,25 +7,32 @@ function overwriteGlobals(): void {
   globalThis.setTimeout = original;
 }
 
-export function runWithFakedTimers(fn: () => void): void {
+export function runWithFakedTimers(run: () => void): void {
   overwriteGlobals();
-  fn();
+  run();
 }
 --- src/foo.test.ts
 +++
 import { runWithFakedTimers } from "./test-helpers/clock.js";
 
-declare function it(name: string, body: () => void): void;
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
 
-it("runs under faked timers", () => {
-  runWithFakedTimers(() => {
-    setTimeout(() => {}, 10);
-  });
+it("waits on fake timers", async () => {
+  runWithFakedTimers(() => {});
+  let done = false;
+  setTimeout(() => (done = true), 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });
 --- src/bar.test.ts
 +++
-declare function it(name: string, body: () => void): void;
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
 
-it("waits on real timers", () => {
-  setTimeout(() => {}, 10);
+it("waits on real timers", async () => {
+  let done = false;
+  setTimeout(() => (done = true), 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });

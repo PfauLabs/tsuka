@@ -10,6 +10,7 @@ mod enums;
 mod errors;
 mod events;
 mod refs;
+mod sleeps;
 mod stubs;
 mod types;
 
@@ -429,7 +430,7 @@ impl Extractor<'_> {
         match node.kind() {
             Kind::FunctionDeclaration if node.body().is_some() => {
                 if non_gen {
-                    self.wait_helper(node, node);
+                    self.sleep_helper(node, node);
                 }
                 if prod {
                     entered = self.function(node, node);
@@ -447,7 +448,7 @@ impl Extractor<'_> {
                 }
                 let callee_fn = non_gen.then(|| callee_function(node)).flatten();
                 if let Some(function) = callee_fn {
-                    self.wait_helper(node, function);
+                    self.sleep_helper(node, function);
                 }
                 if prod {
                     self.config_zod_schema(node);
@@ -674,6 +675,7 @@ impl Extractor<'_> {
             }
             Kind::ShorthandPropertyAssignment if self.facts.kind == FileKind::Test => self.asserted_property(node),
             Kind::StringLiteral => self.type_name_literal(node),
+            Kind::Block if self.facts.kind == FileKind::Test => self.sleeps_before_checks(node.statements()),
             _ => {}
         }
         let outer = entered.map(|entry| self.enclosing.replace(entry));

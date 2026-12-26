@@ -1,0 +1,16 @@
+How often something has happened may be a check that it has not happened again.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  const calls: string[] = [];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(calls).toHaveLength(1);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
+  expect(calls).toHaveLength(1);

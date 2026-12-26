@@ -1,0 +1,70 @@
+What shows that something has happened: a call, a value that was not there, one that a check denied before, or a string that the file has not had.
+
+--- test/called.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("called", async () => {
+  const send: any = later;
+  send();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(send).toHaveBeenCalledWith("a");
+});
+--- test/member.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("member", async () => {
+  const state: { row?: string; open: boolean } = { open: false };
+  later(() => (state.row = "a"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(state.row).toBeDefined();
+  expect(state.open).toBe(true);
+});
+--- test/denied.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("denied", async () => {
+  const row: any = later;
+  expect(row.box).not.toHaveAttribute("data-open");
+  row.click();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(row.box).toHaveAttribute("data-open");
+});
+--- test/string.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("string", async () => {
+  const names = ["ann"];
+  later(() => names.push(String(1)));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(names.join()).toBe("ann,1");
+});
+--- test/more.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("more", async () => {
+  let count = 3;
+  const before = count;
+  later(() => count++);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(count).toBeGreaterThan(before);
+});

@@ -1,0 +1,13 @@
+That a value read just now is there says nothing about the time before it.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const frame = () => "text";
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const shown = frame();
+  expect(shown).toBeDefined();
+  expect(shown.length).toBeGreaterThan(0);
