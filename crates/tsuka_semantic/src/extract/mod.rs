@@ -783,8 +783,7 @@ impl Extractor<'_> {
         let compared = match self.facts.kind {
             // `describe("NotFoundError", ...)` is a title.
             FileKind::Test => {
-                parent.kind() != Kind::CallExpression
-                    || !parent.expression().is_some_and(|callee| clock::is_test_case_callee(callee))
+                parent.kind() != Kind::CallExpression || !parent.expression().is_some_and(clock::is_test_case_callee)
             }
             FileKind::Production => parent.kind() == Kind::ArrayLiteralExpression,
             _ => false,

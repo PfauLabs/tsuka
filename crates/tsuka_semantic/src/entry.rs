@@ -150,12 +150,12 @@ pub(crate) fn public_declarations(
         if visited.insert(file.get().file_name())
             && let Some(module) = file.symbol()
         {
-            collect_exports(root, &mut checker, module, &mut visited, &mut public, &mut exported);
+            collect_exports(root, &mut checker, module, &ImportedNames::All, &mut visited, &mut public, &mut exported);
         }
     }
     for (file, names) in imported {
         if let Some(module) = file.symbol() {
-            collect_imported(root, &mut checker, module, &names, &mut public, &mut exported);
+            collect_exports(root, &mut checker, module, &names, &mut visited, &mut public, &mut exported);
         }
     }
     let mut exposure = Exposure {
@@ -250,11 +250,8 @@ fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<Stri
         if fs.file_exists(&manifest) && !(above_root && is_workspace_manifest(fs, &manifest)) {
             break Some(cur);
         }
-        if above_root || under == Some("") {
-            let git = tspath::combine_paths(&cur, &[".git"]);
-            if fs.directory_exists(&git) || fs.file_exists(&git) {
-                break None;
-            }
+        if (above_root || under == Some("")) && is_repository_root(fs, &cur) {
+            break None;
         }
         let parent = tspath::get_directory_path(&cur);
         if parent == cur {
@@ -268,7 +265,13 @@ fn nearest_package(root: &str, fs: &dyn FS, dir: &str, cache: &mut BTreeMap<Stri
     found
 }
 
-fn is_workspace_manifest(fs: &dyn FS, manifest_path: &str) -> bool {
+/// `.git` is a file in a worktree or a submodule.
+pub(crate) fn is_repository_root(fs: &dyn FS, dir: &str) -> bool {
+    let git = tspath::combine_paths(dir, &[".git"]);
+    fs.directory_exists(&git) || fs.file_exists(&git)
+}
+
+pub(crate) fn is_workspace_manifest(fs: &dyn FS, manifest_path: &str) -> bool {
     fs.read_file(manifest_path)
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .is_some_and(|manifest| manifest.get("workspaces").is_some())
@@ -357,9 +360,7 @@ impl EntryCollector<'_> {
             entries.extend(pkg_files.iter().copied());
         }
     }
-}
 
-impl EntryCollector<'_> {
     /// The source files that the configuration of tsup or tsdown names: the entries it bundles.
     fn bundled(&self, pkg_dir: &str) -> Vec<P<SourceFile>> {
         let configs =
@@ -556,41 +557,13 @@ fn files_by_output_path(program: &Program, files: &[P<SourceFile>]) -> BTreeMap<
     by_path
 }
 
-/// Adds what `module` exports to `public`, with the exports of the modules and namespaces it exports in turn.
+/// Adds what `module` exports under one of `names` to `public`, with the exports of the modules and namespaces it exports in turn.
 fn collect_exports(
     root: &str,
     checker: &mut Checker,
     module: P<Symbol>,
-    visited: &mut BTreeSet<&'static str>,
-    public: &mut BTreeSet<SymbolKey>,
-    exported: &mut Vec<P<Symbol>>,
-) {
-    for export in checker.get_exports_of_module_exported(module) {
-        let target = resolve_alias(checker, export);
-        let Some(&declaration) = target.declarations().first() else {
-            continue;
-        };
-        if declaration.kind() == Kind::SourceFile {
-            if visited.insert(declaration.as_source_file_p().get().file_name()) {
-                collect_exports(root, checker, target, visited, public, exported);
-            }
-        } else if let Some(key) = key_of_declaration(root, declaration)
-            && public.insert(key)
-        {
-            exported.push(target);
-            if target.flags().intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule) {
-                collect_exports(root, checker, target, visited, public, exported);
-            }
-        }
-    }
-}
-
-/// Adds what code that is not checked imports from `module` by name to `public`.
-fn collect_imported(
-    root: &str,
-    checker: &mut Checker,
-    module: P<Symbol>,
     names: &ImportedNames,
+    visited: &mut BTreeSet<&'static str>,
     public: &mut BTreeSet<SymbolKey>,
     exported: &mut Vec<P<Symbol>>,
 ) {
@@ -599,10 +572,20 @@ fn collect_imported(
             continue;
         }
         let target = resolve_alias(checker, export);
-        if let Some(key) = target.declarations().first().and_then(|&declaration| key_of_declaration(root, declaration))
+        let Some(&declaration) = target.declarations().first() else {
+            continue;
+        };
+        if declaration.kind() == Kind::SourceFile {
+            if visited.insert(declaration.as_source_file_p().get().file_name()) {
+                collect_exports(root, checker, target, &ImportedNames::All, visited, public, exported);
+            }
+        } else if let Some(key) = key_of_declaration(root, declaration)
             && public.insert(key)
         {
             exported.push(target);
+            if target.flags().intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule) {
+                collect_exports(root, checker, target, &ImportedNames::All, visited, public, exported);
+            }
         }
     }
 }

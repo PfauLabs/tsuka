@@ -17,7 +17,7 @@ use tsrs_vfs::FS;
 const LOADERS: &[&str] = &["from", "import(", "import", "require(", "requireActual(", "requireMock(", "importActual("];
 
 /// Files that import modules but that the checker does not read.
-pub(crate) const UNREAD_EXTENSIONS: &[&str] = &[".vue", ".svelte", ".astro", ".mdx"];
+const UNREAD_EXTENSIONS: &[&str] = &[".vue", ".svelte", ".astro", ".mdx"];
 
 pub(crate) struct Host {
     fs: Arc<dyn FS>,
@@ -123,9 +123,8 @@ pub(crate) fn importers(
     let source = |name: &str| {
         tspath::has_implementation_ts_file_extension(name) || (allow_js && tspath::has_js_file_extension(name))
     };
-    let unread_file = |name: &str| UNREAD_EXTENSIONS.iter().any(|extension| name.ends_with(extension));
     let mut files = Vec::new();
-    walk(root, fs, &skipped, &|name| source(name) || unread_file(name), &mut files);
+    walk(root, fs, &|dir| skipped.contains(dir), &|name| source(name) || is_unread(name), &mut files);
     let mut unread = Vec::new();
     let mut ambient: BTreeSet<String> = BTreeSet::new();
     let mut importers_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -133,7 +132,7 @@ pub(crate) fn importers(
         let Some(text) = fs.read_file(&file) else {
             continue;
         };
-        if unread_file(&file) {
+        if is_unread(&file) {
             unread.extend(imports(&text).filter_map(|(names, specifier)| {
                 let target = modules.resolve(specifier, &file).filter(|target| project.contains(*target))?;
                 Some(UnreadImport { file: target.to_owned(), names })
@@ -165,13 +164,25 @@ pub(crate) fn importers(
     Importers { files: found.into_iter().collect(), ambient: ambient.into_iter().collect(), unread }
 }
 
-/// Collects the files below `dir` that `source` accepts by name.
-fn walk(dir: &str, fs: &dyn FS, skipped: &BTreeSet<String>, source: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+/// Whether the checker cannot read a file that imports modules.
+pub(crate) fn is_unread(name: &str) -> bool {
+    UNREAD_EXTENSIONS.iter().any(|extension| name.ends_with(extension))
+}
+
+/// Collects the files below `dir` whose names `source` accepts, but for those in directories that `skipped` accepts by
+/// path, in dependencies and in hidden directories.
+pub(crate) fn walk(
+    dir: &str,
+    fs: &dyn FS,
+    skipped: &dyn Fn(&str) -> bool,
+    source: &dyn Fn(&str) -> bool,
+    out: &mut Vec<String>,
+) {
     let entries = fs.get_accessible_entries(dir);
     out.extend(entries.files.iter().filter(|name| source(name)).map(|name| tspath::combine_paths(dir, &[name])));
     for name in entries.directories.iter().filter(|name| name.as_str() != "node_modules" && !name.starts_with('.')) {
         let path = tspath::combine_paths(dir, &[name]);
-        if !skipped.contains(&path) {
+        if !skipped(&path) {
             walk(&path, fs, skipped, source, out);
         }
     }

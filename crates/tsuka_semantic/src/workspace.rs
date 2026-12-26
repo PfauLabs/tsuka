@@ -1,13 +1,12 @@
 //! The other packages of the workspace that the project belongs to. They are not checked with it, so what they import from
 //! it counts as public: `import { load } from "@app/lib/server/load"` calls a function that no entry point exports.
 
-use serde_json::Value;
 use tsrs_core::tspath;
 use tsrs_vfs::FS;
 
-use crate::importers::{self, ImportedNames, UNREAD_EXTENSIONS};
+use crate::entry::{is_repository_root, is_workspace_manifest};
+use crate::importers::{self, ImportedNames};
 
-const SCRIPT_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 const EMITTED_DIRECTORIES: &[&str] = &["dist", "build", "out", "coverage"];
 const READERS: usize = 4;
 
@@ -18,7 +17,14 @@ pub(crate) fn imports_of(package: &str, root: &str, fs: &dyn FS) -> Vec<(Importe
         return Vec::new();
     };
     let mut files = Vec::new();
-    list(&workspace, root, fs, &mut files);
+    let skipped =
+        |dir: &str| dir == root || dir.rsplit('/').next().is_some_and(|name| EMITTED_DIRECTORIES.contains(&name));
+    let source = |name: &str| {
+        tspath::has_implementation_ts_file_extension(name)
+            || tspath::has_js_file_extension(name)
+            || importers::is_unread(name)
+    };
+    importers::walk(&workspace, fs, &skipped, &source, &mut files);
     let read = |files: &[String]| files.iter().flat_map(|file| imports_in(file, package, fs)).collect::<Vec<_>>();
     // Reading is most of the work, and a workspace has thousands of files.
     std::thread::scope(|scope| {
@@ -36,7 +42,7 @@ fn workspace_root(root: &str, fs: &dyn FS) -> Option<String> {
     let mut found = None;
     let mut dir = root.to_owned();
     loop {
-        if fs.directory_exists(&tspath::combine_paths(&dir, &[".git"])) {
+        if is_repository_root(fs, &dir) {
             return found;
         }
         let parent = tspath::get_directory_path(&dir);
@@ -44,31 +50,11 @@ fn workspace_root(root: &str, fs: &dyn FS) -> Option<String> {
             return found;
         }
         let listed = fs.file_exists(&tspath::combine_paths(&parent, &["pnpm-workspace.yaml"]))
-            || manifest(&parent, fs).is_some_and(|manifest| manifest.get("workspaces").is_some());
+            || is_workspace_manifest(fs, &tspath::combine_paths(&parent, &["package.json"]));
         if listed {
             found = Some(parent.clone());
         }
         dir = parent;
-    }
-}
-
-fn manifest(dir: &str, fs: &dyn FS) -> Option<Value> {
-    serde_json::from_str(&fs.read_file(&tspath::combine_paths(dir, &["package.json"]))?).ok()
-}
-
-/// Collects the files below `dir` that may import a package, but for those of the project itself.
-fn list(dir: &str, project: &str, fs: &dyn FS, out: &mut Vec<String>) {
-    if dir == project {
-        return;
-    }
-    let entries = fs.get_accessible_entries(dir);
-    out.extend(
-        entries.files.iter().filter(|name| imports_modules(name)).map(|name| tspath::combine_paths(dir, &[name])),
-    );
-    for name in &entries.directories {
-        if name != "node_modules" && !name.starts_with('.') && !EMITTED_DIRECTORIES.contains(&name.as_str()) {
-            list(&tspath::combine_paths(dir, &[name]), project, fs, out);
-        }
     }
 }
 
@@ -81,11 +67,6 @@ fn imports_in(file: &str, package: &str, fs: &dyn FS) -> Vec<(ImportedNames, Str
         (path.is_empty() || path.starts_with('/')).then(|| (names, path.trim_start_matches('/').to_owned()))
     });
     below.collect()
-}
-
-fn imports_modules(name: &str) -> bool {
-    let has = |extensions: &[&str]| extensions.iter().any(|extension| name.ends_with(extension));
-    (has(SCRIPT_EXTENSIONS) || has(UNREAD_EXTENSIONS)) && !name.contains(".d.")
 }
 
 #[cfg(test)]

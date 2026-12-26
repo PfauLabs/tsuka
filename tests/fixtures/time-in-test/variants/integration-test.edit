@@ -1,4 +1,4 @@
-A test that is named an integration test runs real services, which fake timers do not reach.
+A test that imports testcontainers runs real services, which fake timers do not reach.
 
 --- test/clock.test.ts
 import { stamp } from "../src/clock.js";
