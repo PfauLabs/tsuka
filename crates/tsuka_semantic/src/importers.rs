@@ -13,8 +13,10 @@ use tsrs_module::{DefaultResolver, ResolutionHost, ResolverOptions, new_resolver
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::FS;
 
-/// The keywords and calls whose next string literal names a module; `import(` comes before its prefix `import`.
-const LOADERS: &[&str] = &["from", "import(", "import", "require(", "requireActual(", "requireMock(", "importActual("];
+/// The keywords and calls whose next string literal names a module, and the `src` of a `<script>`; `import(` comes before
+/// its prefix `import`.
+const LOADERS: &[&str] =
+    &["from", "import(", "import", "require(", "requireActual(", "requireMock(", "importActual(", "src="];
 
 /// Files that import modules but that the checker does not read.
 const UNREAD_EXTENSIONS: &[&str] = &[".vue", ".svelte", ".astro", ".mdx"];
@@ -170,7 +172,8 @@ pub(crate) fn is_unread(name: &str) -> bool {
 }
 
 /// Collects the files below `dir` whose names `source` accepts, but for those in directories that `skipped` accepts by
-/// path, in dependencies and in hidden directories.
+/// path, in dependencies and in hidden directories. A linked directory is left out: its files have a place of their own,
+/// and a link to a directory above it has no end.
 pub(crate) fn walk(
     dir: &str,
     fs: &dyn FS,
@@ -180,7 +183,12 @@ pub(crate) fn walk(
 ) {
     let entries = fs.get_accessible_entries(dir);
     out.extend(entries.files.iter().filter(|name| source(name)).map(|name| tspath::combine_paths(dir, &[name])));
-    for name in entries.directories.iter().filter(|name| name.as_str() != "node_modules" && !name.starts_with('.')) {
+    let linked = |name: &String| entries.symlinks.as_ref().is_some_and(|links| links.contains(name));
+    for name in entries
+        .directories
+        .iter()
+        .filter(|name| name.as_str() != "node_modules" && !name.starts_with('.') && !linked(name))
+    {
         let path = tspath::combine_paths(dir, &[name]);
         if !skipped(&path) {
             walk(&path, fs, skipped, source, out);
@@ -193,38 +201,37 @@ pub(crate) fn walk(
 pub(crate) fn imports(text: &str) -> impl Iterator<Item = (ImportedNames, &str)> {
     let mut rest = text.as_bytes();
     let mut in_word = false;
+    let mut last_end = 0;
     std::iter::from_fn(move || {
         while let Some((&byte, tail)) = rest.split_first() {
             let word_start = !in_word;
             in_word = is_word(byte);
-            let loader_at = text.len() - rest.len();
-            let load = std::mem::replace(&mut rest, tail);
+            let at = text.len() - rest.len();
+            rest = tail;
             // Every loader starts with one of these: most bytes need no comparison.
-            if !word_start || !matches!(byte, b'f' | b'i' | b'r') {
+            if !word_start || !matches!(byte, b'f' | b'i' | b'r' | b's') {
                 continue;
             }
-            let Some((loader, after)) =
-                LOADERS.iter().find_map(|loader| Some((*loader, load.strip_prefix(loader.as_bytes())?)))
+            let load = text.get(at..).unwrap_or_default();
+            let Some((loader, after)) = LOADERS.iter().find_map(|loader| Some((*loader, load.strip_prefix(loader)?)))
             else {
                 continue;
             };
-            let Some((&quote, body)) =
-                after.trim_ascii_start().split_first().filter(|(quote, _)| matches!(quote, b'"' | b'\'' | b'`'))
-            else {
+            let after = skip_comments(after);
+            let Some(quote) = after.chars().next().filter(|quote| matches!(quote, '"' | '\'' | '`')) else {
                 continue;
             };
-            let Some(len) = body.iter().position(|&byte| byte == quote || byte == b'\n') else {
+            let body = after.get(1..).unwrap_or_default();
+            let Some((specifier, closing)) = body.find([quote, '\n']).and_then(|len| body.split_at_checked(len)) else {
                 continue;
             };
-            let (specifier, closing) = body.split_at(len);
-            rest = closing.get(1..).unwrap_or_default();
+            rest = closing.as_bytes().get(1..).unwrap_or_default();
             in_word = false;
-            if closing.first() == Some(&quote)
-                && !specifier.is_empty()
-                && let Ok(specifier) = std::str::from_utf8(specifier)
-            {
+            if closing.starts_with(quote) && !specifier.is_empty() {
+                let since_last = text.get(last_end..at).unwrap_or_default();
+                last_end = text.len() - rest.len();
                 let names = match loader {
-                    "from" => text.get(..loader_at).map_or(ImportedNames::All, imported_names),
+                    "from" => imported_names(since_last).unwrap_or(ImportedNames::All),
                     // `import "./setup"` only runs the module.
                     "import" => ImportedNames::Listed(Vec::new()),
                     _ => ImportedNames::All,
@@ -236,29 +243,80 @@ pub(crate) fn imports(text: &str) -> impl Iterator<Item = (ImportedNames, &str)>
     })
 }
 
-/// The names of the import or export clause that ends `text`: `type A, { b as c }` is `default` and `b`.
-fn imported_names(text: &str) -> ImportedNames {
-    let keyword_ends = |keyword: &str| {
-        text.rmatch_indices(keyword).map(|(at, _)| (at, at + keyword.len())).find_map(|(at, end)| {
-            let bytes = text.as_bytes();
+/// `text` from its first character that is not a space or in a comment.
+fn skip_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(end) = comment_end(rest) {
+        rest = rest.get(end..).unwrap_or_default().trim_start();
+    }
+    rest
+}
+
+/// Where the comment that starts `text` ends.
+fn comment_end(text: &str) -> Option<usize> {
+    let (body, close) = match text.strip_prefix("//") {
+        Some(line) => (line, "\n"),
+        None => (text.strip_prefix("/*")?, "*/"),
+    };
+    Some(body.find(close).map_or(text.len(), |at| 2 + at + close.len()))
+}
+
+/// `text` with each comment replaced by a line break. It may start or end anywhere in a file, so a string without an end
+/// is no string.
+pub(crate) fn without_comments(text: &str) -> String {
+    let mut code = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, found)) = rest.find(['/', '"', '\'', '`']).and_then(|at| rest.split_at_checked(at)) {
+        code.push_str(before);
+        if let Some(end) = comment_end(found) {
+            code.push('\n');
+            rest = found.get(end..).unwrap_or_default();
+            continue;
+        }
+        let mut chars = found.chars();
+        let quote = chars.next().unwrap_or_default();
+        let end = match quote {
+            '/' => None,
+            '`' => chars.as_str().find(quote),
+            _ => chars.as_str().find([quote, '\n']),
+        };
+        let (kept, tail) = found.split_at_checked(end.map_or(1, |end| end + 2)).unwrap_or((found, ""));
+        code.push_str(kept);
+        rest = tail;
+    }
+    code.push_str(rest);
+    code
+}
+
+/// The names of the import or export clause that ends `text`: `type A, { b as c }` is `default` and `b`. `None` when it
+/// takes the whole module or is not understood.
+fn imported_names(text: &str) -> Option<ImportedNames> {
+    let code = without_comments(text);
+    let keyword_end = |keyword: &str| {
+        code.rmatch_indices(keyword).map(|(at, _)| (at, at + keyword.len())).find_map(|(at, end)| {
+            let bytes = code.as_bytes();
             let starts = at.checked_sub(1).is_none_or(|before| !bytes.get(before).copied().is_some_and(is_word));
             (starts && !bytes.get(end).copied().is_some_and(is_word)).then_some(end)
         })
     };
-    let Some(clause) = keyword_ends("import").max(keyword_ends("export")).and_then(|end| text.get(end..)) else {
-        return ImportedNames::All;
+    let clause = code.get(keyword_end("import").max(keyword_end("export"))?..)?;
+    let (default, listed) = match clause.split_once('{') {
+        Some((default, listed)) => (default, listed.trim_end().strip_suffix('}')?),
+        None => (clause, ""),
     };
-    if clause.contains('*') {
-        return ImportedNames::All;
-    }
-    let (default, listed) = clause.split_once('{').unwrap_or((clause, ""));
-    let is_default = !matches!(default.trim().trim_end_matches(',').trim_end(), "" | "type");
-    let listed = listed.trim_end().trim_end_matches('}').split(',').filter_map(|item| {
+    let default = default.trim().trim_end_matches(',').trim_end();
+    let is_name = |text: &str| !text.contains(|other: char| other.is_ascii() && !is_word(other as u8));
+    let default = match default.strip_prefix("type").map_or(default, str::trim_start) {
+        "" => None,
+        _ if is_name(default.strip_prefix("type ").unwrap_or(default).trim_start()) => Some("default".to_owned()),
+        _ => return None,
+    };
+    let listed = listed.split(',').filter_map(|item| {
         let item = item.trim();
         let mut words = item.strip_prefix("type ").unwrap_or(item).split_whitespace();
         words.next().map(str::to_owned)
     });
-    ImportedNames::Listed(is_default.then(|| "default".to_owned()).into_iter().chain(listed).collect())
+    Some(ImportedNames::Listed(default.into_iter().chain(listed).collect()))
 }
 
 fn is_word(byte: u8) -> bool {
@@ -289,5 +347,20 @@ mod tests {
         assert_eq!(taken("export { a } from './a';\nimport type { T } from './t';"), [listed(&["a"]), listed(&["T"])]);
         assert_eq!(taken("import * as ns from './a';\nimport('./b');"), [ImportedNames::All, ImportedNames::All]);
         assert_eq!(taken("import './side';"), [listed(&[])]);
+        assert_eq!(taken("<script src='./setup.ts'></script>"), [ImportedNames::All]);
+    }
+
+    #[test]
+    fn comments_do_not_hide_names() {
+        let taken = |text| imports(text).map(|(names, _)| names).collect::<Vec<_>>();
+        let listed = ImportedNames::listed;
+        assert_eq!(taken("import { load, // it's the loader\n other } from './a';"), [listed(&["load", "other"])]);
+        assert_eq!(
+            taken("import {\n  // eslint-disable-next-line import/no-deprecated\n  load,\n} from './a';"),
+            [listed(&["load"])]
+        );
+        assert_eq!(taken("const all = 'src/*';\nimport { a, /* b, */ c } from './a';"), [listed(&["a", "c"])]);
+        assert_eq!(taken("import(/* webpackChunkName: 'x' */ './a');"), [ImportedNames::All]);
+        assert_eq!(taken("export const a = b, { c } = from './a';"), [ImportedNames::All]);
     }
 }

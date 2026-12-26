@@ -1,0 +1,17 @@
+A `while` loop that only counts is a fixed delay too. One that also looks at a condition is not.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  let i = 0;
+  while (i < 3) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    i++;
+  }
+  while (i--) await new Promise((resolve) => setTimeout(resolve, 20));
+  while (stamp() < 1 && i++ < 50) await new Promise((resolve) => setTimeout(resolve, 20));
+  const rows: string[] = [];
+  while (rows.length < 3) await new Promise((resolve) => setTimeout(resolve, 20));

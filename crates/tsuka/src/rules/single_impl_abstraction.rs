@@ -28,7 +28,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         .values()
         .filter(|class| class.is_abstract && !class.decorated)
         .map(|class| (&class.key, &class.at));
-    let single: Vec<Pair<'_>> = interfaces
+    interfaces
         .chain(abstract_classes)
         .filter_map(|(key, at)| {
             let Some([only]) = index.implementers.get(key).map(Vec::as_slice) else {
@@ -37,42 +37,44 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if !is_sole_implementation(index, key, only) || modules.is_port(index, key, &only.key.file) {
                 return None;
             }
-            Some(Pair { abstraction: key, at, only })
+            Some(report(index, key, at, only))
         })
-        .collect();
-    let (mirrors, others): (Vec<_>, Vec<_>) = single.into_iter().partition(Pair::is_mirror);
-    if mirrors.len() < CONVENTION {
-        return mirrors.iter().chain(&others).map(|pair| report(index, pair)).collect();
-    }
-    others.iter().map(|pair| report(index, pair)).chain(report_convention(&mirrors)).collect()
+        .collect()
 }
 
 /// This many interfaces named after their class are one decision about the project, not a mistake in each place.
 const CONVENTION: usize = 6;
 
-struct Pair<'a> {
-    abstraction: &'a SymbolKey,
-    at: &'a Location,
-    only: &'a Class,
-}
-
-impl Pair<'_> {
-    /// `IStore` of `Store`.
-    fn is_mirror(&self) -> bool {
-        self.abstraction.name.strip_prefix('I') == Some(&self.only.key.name)
+/// Makes one finding of the interfaces named after their only class, `IStore` of `Store`, when there are many. It takes
+/// what is left once suppressed and excluded findings are out: a silenced interface neither counts nor hides the others.
+pub(crate) fn merge_convention(index: &Index<'_>, findings: &mut Vec<Finding>) {
+    let mirrors: BTreeMap<&Location, &str> = index
+        .interfaces
+        .values()
+        .filter(|interface| {
+            let only = index.implementers.get(&interface.key).and_then(|classes| classes.first());
+            only.is_some_and(|only| interface.key.name.strip_prefix('I') == Some(&only.key.name))
+        })
+        .map(|interface| (&interface.at, interface.key.name.as_ref()))
+        .collect();
+    let is_mirror = |finding: &Finding| finding.rule.name == RULE.name && mirrors.contains_key(&finding.at);
+    if findings.iter().filter(|finding| is_mirror(finding)).count() < CONVENTION {
+        return;
     }
+    let merged: Vec<Location> =
+        findings.extract_if(.., |finding| is_mirror(finding)).map(|finding| finding.at).collect();
+    findings.extend(report_convention(&merged, &mirrors));
 }
 
-fn report_convention(pairs: &[Pair<'_>]) -> Option<Finding> {
-    let first = pairs.iter().min_by_key(|pair| pair.at)?;
-    let names = list_names(pairs.iter().map(|pair| pair.abstraction.name.as_ref()).collect::<Vec<_>>());
+fn report_convention(interfaces: &[Location], names: &BTreeMap<&Location, &str>) -> Option<Finding> {
+    let names = list_names(interfaces.iter().filter_map(|at| names.get(at).copied()).collect::<Vec<_>>());
     Some(Finding {
         rule: &RULE,
         key: "convention:I".to_owned(),
-        at: first.at.clone(),
-        message: format!("{} interfaces repeat the one class that implements each: {names}", pairs.len()),
+        at: interfaces.iter().min()?.clone(),
+        message: format!("{} interfaces repeat the one class that implements each: {names}", interfaces.len()),
         evidence: vec![
-            format!("declared at {}", list(pairs.iter().map(|pair| pair.at))),
+            format!("declared at {}", list(interfaces)),
             "each has one implementation, tests included, and none is reachable from an entry point".to_owned(),
         ],
         fix: "name the classes where the interfaces are named, and remove the interfaces".to_owned(),
@@ -102,7 +104,7 @@ pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey,
         == 1
 }
 
-fn report(index: &Index<'_>, &Pair { abstraction, at, only: class }: &Pair<'_>) -> Finding {
+fn report(index: &Index<'_>, abstraction: &SymbolKey, at: &Location, class: &Class) -> Finding {
     let name = &abstraction.name;
     let class_name = &class.key.name;
     let is_interface = index.interfaces.contains_key(abstraction);

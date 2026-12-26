@@ -17,13 +17,15 @@ pub(super) const RULE: Rule = Rule {
 /// Clones in tests and generated code are left alone: that code is not checked.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for copies in index.exact_copies() {
+    for mut copies in index.exact_copies() {
+        // A migration stays as it ran.
+        copies.retain(|copy| !is_migration(&copy.key.file));
         let Some((&keeper, rest)) = copies.split_first() else {
             continue;
         };
         let kept = callable_name(index, &keeper.key);
         let at = &keeper.at;
-        for &copy in rest.iter().filter(|copy| !is_migration(&copy.key.file)) {
+        for &copy in rest {
             let others: Vec<_> = rest.iter().filter(|other| other.key != copy.key).map(|other| &other.at).collect();
             let mut evidence = vec![format!(
                 "with locals renamed, the parameters and body match `{kept}` at {at}; both use the same declarations"

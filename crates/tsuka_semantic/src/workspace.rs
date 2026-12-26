@@ -1,31 +1,36 @@
 //! The other packages of the workspace that the project belongs to. They are not checked with it, so what they import from
 //! it counts as public: `import { load } from "@app/lib/server/load"` calls a function that no entry point exports.
 
+use serde_json::Value;
 use tsrs_core::tspath;
 use tsrs_vfs::FS;
 
-use crate::entry::{is_repository_root, is_workspace_manifest};
 use crate::importers::{self, ImportedNames};
 
+/// Beside a `package.json`, these hold what a build wrote.
 const EMITTED_DIRECTORIES: &[&str] = &["dist", "build", "out", "coverage"];
 const READERS: usize = 4;
 
 /// What the rest of the workspace imports from the files of `package`, the one in `root`: the names, and the path below the
 /// package, empty for the package itself. Not only packages that list it as a dependency: a workspace links it for all.
 pub(crate) fn imports_of(package: &str, root: &str, fs: &dyn FS) -> Vec<(ImportedNames, String)> {
-    let Some(workspace) = workspace_root(root, fs).filter(|_| !package.is_empty()) else {
+    let Some(workspace) = workspace_root(root, fs) else {
         return Vec::new();
     };
     let mut files = Vec::new();
-    let skipped =
-        |dir: &str| dir == root || dir.rsplit('/').next().is_some_and(|name| EMITTED_DIRECTORIES.contains(&name));
+    let skipped = |dir: &str| {
+        dir == root
+            || dir.rsplit_once('/').is_some_and(|(parent, name)| {
+                EMITTED_DIRECTORIES.contains(&name) && fs.file_exists(&tspath::combine_paths(parent, &["package.json"]))
+            })
+    };
     let source = |name: &str| {
         tspath::has_implementation_ts_file_extension(name)
             || tspath::has_js_file_extension(name)
             || importers::is_unread(name)
     };
     importers::walk(&workspace, fs, &skipped, &source, &mut files);
-    let read = |files: &[String]| files.iter().flat_map(|file| imports_in(file, package, fs)).collect::<Vec<_>>();
+    let read = |files: &[String]| files.iter().flat_map(|file| imports_in(file, package, root, fs)).collect::<Vec<_>>();
     // Reading is most of the work, and a workspace has thousands of files.
     std::thread::scope(|scope| {
         let readers: Vec<_> =
@@ -58,12 +63,30 @@ fn workspace_root(root: &str, fs: &dyn FS) -> Option<String> {
     }
 }
 
-fn imports_in(file: &str, package: &str, fs: &dyn FS) -> Vec<(ImportedNames, String)> {
-    let Some(text) = fs.read_file(file).filter(|text| text.contains(package)) else {
+/// `.git` is a file in a worktree or a submodule.
+pub(crate) fn is_repository_root(fs: &dyn FS, dir: &str) -> bool {
+    let git = tspath::combine_paths(dir, &[".git"]);
+    fs.directory_exists(&git) || fs.file_exists(&git)
+}
+
+pub(crate) fn is_workspace_manifest(fs: &dyn FS, manifest_path: &str) -> bool {
+    fs.read_file(manifest_path)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|manifest| manifest.get("workspaces").is_some())
+}
+
+fn imports_in(file: &str, package: &str, root: &str, fs: &dyn FS) -> Vec<(ImportedNames, String)> {
+    let by_name = |text: &str| !package.is_empty() && text.contains(package);
+    let by_path = |text: &str| text.contains("../") && root.rsplit('/').next().is_some_and(|dir| text.contains(dir));
+    let Some(text) = fs.read_file(file).filter(|text| by_name(text) || by_path(text)) else {
         return Vec::new();
     };
     let below = importers::imports(&text).filter_map(|(names, specifier)| {
-        let path = specifier.strip_prefix(package)?;
+        if specifier.starts_with("../") {
+            let target = tspath::combine_paths(&tspath::get_directory_path(file), &[specifier]);
+            return Some((names, crate::under_root(root, &tspath::normalize_path(&target))?.to_owned()));
+        }
+        let path = specifier.strip_prefix(package).filter(|_| !package.is_empty())?;
         (path.is_empty() || path.starts_with('/')).then(|| (names, path.trim_start_matches('/').to_owned()))
     });
     below.collect()
@@ -108,6 +131,46 @@ mod tests {
     }
 
     #[test]
+    fn imports_reach_a_package_by_path_and_from_any_source_directory() {
+        let names = public_names(
+            "workspace-paths",
+            r#"{ "name": "@app/lib", "private": true, "exports": { "./load": "./dist/esm/load.js" } }"#,
+            &[
+                ("packages/lib/src/load.ts", "export function load() {}\nexport function own() {}\n"),
+                ("packages/lib/src/save.ts", "export function save() {}\n"),
+                ("packages/lib/src/old.ts", "export function old() {}\n"),
+                ("packages/web/package.json", "{}"),
+                ("packages/web/src/build/main.ts", "import { load } from '@app/lib/load';\n"),
+                ("packages/web/main.ts", "import { save } from '../lib/src/save';\n"),
+                ("packages/web/dist/main.js", "import { old } from '../../lib/src/old';\n"),
+            ],
+        );
+        assert_eq!(names, ["load", "save"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_workspace_has_an_end() {
+        let dir = TempDir::new("workspace-links");
+        let lib = dir.path().join("packages/lib");
+        std::fs::create_dir_all(lib.join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("packages/web")).unwrap();
+        for link in ["a", "b"] {
+            std::os::unix::fs::symlink(dir.path(), dir.path().join("packages/web").join(link)).unwrap();
+        }
+        for (path, text) in [
+            ("package.json", r#"{ "name": "@app/lib", "private": true }"#),
+            ("tsconfig.json", r#"{ "include": ["src"] }"#),
+            ("src/load.ts", "export function load() {}\n"),
+            ("src/main.ts", "import { load } from '@app/lib/src/load';\nload();\n"),
+        ] {
+            std::fs::write(lib.join(path), text).unwrap();
+        }
+        std::fs::write(dir.path().join("pnpm-workspace.yaml"), "packages: [packages/*]").unwrap();
+        assert!(analyze(&lib, &Options::default()).unwrap().public.is_empty());
+    }
+
+    #[test]
     fn publish_config_names_entry_points() {
         let names = public_names(
             "publish-config",
@@ -121,6 +184,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_publish_config_target_leaves_the_entry_points() {
+        let names = public_names(
+            "publish-config-unknown",
+            r#"{ "name": "@app/ui", "exports": "./src/index.ts", "publishConfig": { "exports": "./dist/lib.mjs" } }"#,
+            &[
+                ("packages/lib/src/index.ts", "export function button() {}\n"),
+                ("packages/lib/src/inner.ts", "export function inner() {}\n"),
+            ],
+        );
+        assert_eq!(names, ["button"]);
+    }
+
+    #[test]
     fn a_bundler_config_names_entry_points() {
         let names = public_names(
             "bundler-config",
@@ -129,6 +205,23 @@ mod tests {
                 ("packages/lib/tsup.config.js", "export default { entry: ['src/index.ts', '!src/**/*.test.ts'] };\n"),
                 ("packages/lib/src/index.ts", "export { button } from './button';\n"),
                 ("packages/lib/src/button.ts", "export function button() {}\nexport function inner() {}\n"),
+            ],
+        );
+        assert_eq!(names, ["button"]);
+    }
+
+    #[test]
+    fn a_bundler_config_names_entry_points_by_pattern() {
+        let names = public_names(
+            "bundler-config-pattern",
+            r#"{ "name": "app", "private": true }"#,
+            &[
+                (
+                    "packages/lib/tsup.config.ts",
+                    "// Don't bundle dependencies\nexport default { entry: ['src/*.ts'] };\n",
+                ),
+                ("packages/lib/src/button.ts", "export function button() {}\n"),
+                ("packages/lib/src/deep/inner.ts", "export function inner() {}\n"),
             ],
         );
         assert_eq!(names, ["button"]);

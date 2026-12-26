@@ -748,7 +748,8 @@ impl Extractor<'_> {
         }
     }
 
-    /// `expect(error).toMatchObject({ code: "busy" })` reads `code`, of a value that it says nothing about.
+    /// `expect(error).toMatchObject({ code: "busy" })` reads `code`, of a value that it says nothing about, and one of
+    /// `{ name: "busy" }` compares the name of an error.
     fn asserted_property(&mut self, property: P<Node>) {
         let Some(name) = property.name().filter(|name| matches!(name.kind(), Kind::Identifier | Kind::StringLiteral))
         else {
@@ -766,7 +767,16 @@ impl Extractor<'_> {
             .is_some_and(|callee| {
                 matches!(callee.text(), "toMatchObject" | "objectContaining" | "toEqual" | "toStrictEqual")
             });
-        if matcher && !self.facts.untyped_reads.contains(name.text()) {
+        if !matcher {
+            return;
+        }
+        if name.text() == "name"
+            && property.kind() == Kind::PropertyAssignment
+            && let Some(value) = property.initializer().and_then(string_literal)
+        {
+            self.facts.name_compares.push(value.to_owned());
+        }
+        if !self.facts.untyped_reads.contains(name.text()) {
             self.facts.untyped_reads.insert(name.text().to_owned());
         }
     }

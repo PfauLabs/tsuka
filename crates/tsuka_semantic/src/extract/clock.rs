@@ -395,21 +395,27 @@ impl Extractor<'_> {
                         }
                         Kind::SlashToken
                             if !state.narrow_offset
-                                && !state.in_seconds
+                                && state.unit == Unit::Milliseconds
                                 && data.left == node
                                 && const_number(other) == Some(1000.0) =>
                         {
-                            state.in_seconds = true;
+                            state.unit = Unit::Seconds;
                             node = parent;
                         }
-                        // Microseconds. A number this large only labels a row.
                         Kind::AsteriskToken
-                            if !state.narrow_offset && !state.in_seconds && const_number(other) == Some(1000.0) =>
+                            if !state.narrow_offset
+                                && state.unit == Unit::Milliseconds
+                                && const_number(other) == Some(1000.0) =>
                         {
+                            state.unit = Unit::Microseconds;
                             node = parent;
                         }
                         Kind::PlusToken | Kind::MinusToken => {
-                            let wide_margin = if state.in_seconds { WIDE_MARGIN_MS / 1000.0 } else { WIDE_MARGIN_MS };
+                            let wide_margin = match state.unit {
+                                Unit::Seconds => WIDE_MARGIN_MS / 1000.0,
+                                Unit::Milliseconds => WIDE_MARGIN_MS,
+                                Unit::Microseconds => WIDE_MARGIN_MS * 1000.0,
+                            };
                             if const_number(other).is_some_and(|value| value.abs() >= wide_margin) {
                                 return true;
                             }
@@ -430,8 +436,16 @@ impl Extractor<'_> {
 
 #[derive(Default, Clone, Copy)]
 struct DateNowState {
-    in_seconds: bool,
+    unit: Unit,
     narrow_offset: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Seconds,
+    #[default]
+    Milliseconds,
+    Microseconds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -662,17 +676,14 @@ fn const_number_capped(node: P<Node>, depth: u32) -> Option<f64> {
 /// test waits for the event, not for the time. A loop that only counts does not check anything.
 fn polls(wait: P<Node>) -> bool {
     std::iter::successors(wait.parent(), |node| node.parent()).take_while(|node| !is_test_body(*node)).any(|node| {
-        match node.kind() {
-            Kind::WhileStatement | Kind::DoStatement => {
-                let endless = node.expression().is_none_or(|condition| condition.kind() == Kind::TrueKeyword);
-                !endless || may_leave(node)
-            }
-            Kind::ForStatement => {
-                let counts = node.as_for_statement().condition().is_some_and(is_comparison);
-                !counts || may_leave(node)
-            }
-            _ => false,
-        }
+        let condition = match node.kind() {
+            Kind::WhileStatement | Kind::DoStatement => node.expression(),
+            Kind::ForStatement => node.as_for_statement().condition(),
+            _ => return false,
+        };
+        let checks =
+            condition.is_some_and(|condition| condition.kind() != Kind::TrueKeyword && !counts(node, condition));
+        checks || may_leave(node)
     })
 }
 
@@ -681,12 +692,48 @@ fn is_test_body(node: P<Node>) -> bool {
     node.kind() == Kind::CallExpression && node.expression().is_some_and(is_test_case_callee)
 }
 
-fn is_comparison(condition: P<Node>) -> bool {
-    condition.kind() == Kind::BinaryExpression
-        && !matches!(
-            condition.as_binary_expression().operator_token.kind(),
-            Kind::AmpersandAmpersandToken | Kind::BarBarToken
-        )
+/// Whether `condition` only looks at a number that `node`, its loop, steps: `i < 3` or `i--`, but not `rows.length < 3`.
+fn counts(node: P<Node>, condition: P<Node>) -> bool {
+    let condition = ast::skip_parentheses(condition);
+    let sides = match condition.kind() {
+        Kind::BinaryExpression => {
+            let data = condition.as_binary_expression();
+            if matches!(data.operator_token.kind(), Kind::AmpersandAmpersandToken | Kind::BarBarToken) {
+                return false;
+            }
+            [Some(data.left), Some(data.right.get())]
+        }
+        _ => [Some(condition), None],
+    };
+    sides.into_iter().flatten().any(|side| {
+        let counter = stepped(side).unwrap_or(side);
+        counter.kind() == Kind::Identifier && steps(node, counter.text())
+    })
+}
+
+/// `i` of `i++`, `--i` or `i += 1`.
+fn stepped(node: P<Node>) -> Option<P<Node>> {
+    let is_step = |operator| matches!(operator, Kind::PlusPlusToken | Kind::MinusMinusToken);
+    match node.kind() {
+        Kind::PrefixUnaryExpression => {
+            let data = node.as_prefix_unary_expression();
+            is_step(data.operator).then_some(data.operand)
+        }
+        Kind::PostfixUnaryExpression => {
+            let data = node.as_postfix_unary_expression();
+            is_step(data.operator).then_some(data.operand)
+        }
+        Kind::BinaryExpression => {
+            let data = node.as_binary_expression();
+            matches!(data.operator_token.kind(), Kind::PlusEqualsToken | Kind::MinusEqualsToken).then_some(data.left)
+        }
+        _ => None,
+    }
+}
+
+fn steps(node: P<Node>, counter: &str) -> bool {
+    stepped(node).is_some_and(|name| name.kind() == Kind::Identifier && name.text() == counter)
+        || node.for_each_child(&mut |child| steps(child, counter))
 }
 
 /// Whether a `break` or `return` may end the loop.

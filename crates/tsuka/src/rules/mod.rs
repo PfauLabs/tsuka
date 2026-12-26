@@ -25,6 +25,8 @@ mod unsupplied_option;
 mod unused_contract_member;
 mod write_only_state;
 
+pub(crate) use single_impl_abstraction::merge_convention;
+
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 

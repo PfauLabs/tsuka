@@ -20,6 +20,9 @@ pub(super) const RULE: Rule = Rule {
 struct Edge<'a> {
     symbols: BTreeSet<&'a SymbolKey>,
     first_use: &'a Location,
+    /// The two files only hold functions that call each other, such as the two halves of a walk over a tree: each needs
+    /// the other, wherever the functions are.
+    recursion: bool,
 }
 
 type Edges<'a> = BTreeMap<(&'a str, &'a str), Edge<'a>>;
@@ -45,18 +48,20 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                     edge.symbols.insert(used);
                     edge.first_use = edge.first_use.min(&reference.at);
                 })
-                .or_insert_with(|| Edge { symbols: BTreeSet::from([used]), first_use: &reference.at });
+                .or_insert_with(|| Edge {
+                    symbols: BTreeSet::from([used]),
+                    first_use: &reference.at,
+                    recursion: false,
+                });
         }
     }
 
-    drop_recursion(index, &mut edges);
+    mark_recursion(index, &mut edges);
     let graph = graph::from_edges(edges.keys().copied());
     graph::cycles(&graph).into_iter().filter_map(|component| report(&edges, &graph, &component)).collect()
 }
 
-/// Leaves out the uses of functions that call each other, such as the two halves of a walk over a tree: each file needs
-/// the other, wherever the functions are.
-fn drop_recursion(index: &Index<'_>, edges: &mut Edges<'_>) {
+fn mark_recursion(index: &Index<'_>, edges: &mut Edges<'_>) {
     let calls: BTreeSet<(&SymbolKey, &SymbolKey)> =
         index.production_files().flat_map(|file| &file.call_edges).map(|edge| (&edge.from, &edge.to)).collect();
     let recursive: Vec<(&str, &str)> = edges
@@ -71,12 +76,14 @@ fn drop_recursion(index: &Index<'_>, edges: &mut Edges<'_>) {
         .map(|(&ends, _)| ends)
         .collect();
     for ends in recursive {
-        edges.remove(&ends);
+        if let Some(edge) = edges.get_mut(&ends) {
+            edge.recursion = true;
+        }
     }
 }
 
 /// Reports a strongly connected `component` through the shortest cycle that contains its weakest edge: the one
-/// with the fewest symbols, then the first by its ends.
+/// with the fewest symbols, then the first by its ends. Mutual recursion alone makes no cycle to break.
 fn report(edges: &Edges<'_>, graph: &Graph<&str>, component: &[&str]) -> Option<Finding> {
     let inside = |node: &str| component.binary_search(&node).is_ok();
     let ((from, to), weakest) = component
@@ -86,6 +93,7 @@ fn report(edges: &Edges<'_>, graph: &Graph<&str>, component: &[&str]) -> Option<
                 .filter(move |&to| inside(to))
                 .filter_map(move |to| edges.get(&(from, to)).map(|edge| ((from, to), edge)))
         })
+        .filter(|(_, edge)| !edge.recursion)
         .min_by_key(|&((from, to), edge)| (edge.symbols.len(), from, to))?;
     let mut cycle = vec![from];
     cycle.extend(graph::shortest_path(graph, to, from, inside)?);

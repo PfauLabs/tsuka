@@ -1,0 +1,14 @@
+A comment between the names that a `.vue` file imports hides none of them.
+
+--- src/Greeting.vue
++++
+<script setup lang="ts">
+import {
+  // eslint-disable-next-line import/no-deprecated
+  greet,
+} from "./users.js";
+
+const text = greet(null);
+</script>
+
+<template>{{ text }}</template>

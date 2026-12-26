@@ -20,7 +20,7 @@ warning[module-cycle]: modules depend on each other in a cycle: src/a.ts → src
 
 - Type-only edges (`import type`, `implements`, type annotations, and property/method access on objects typed via `import type`).
 - Dynamic `import()`, unused imports, and barrels that do not create a real cycle once re-exports are resolved.
-- Functions of two files that call each other, such as the two halves of a walk over a tree.
+- Functions of two files that call each other, such as the two halves of a walk over a tree, unless a longer cycle runs through them.
 - Directories that import each other through different files: no file is part of a cycle then.
 - Generated, vendored, test, and support files. See [`tests/fixtures/module-cycle/variants/`](../../tests/fixtures/module-cycle/variants/).
 

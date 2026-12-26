@@ -211,7 +211,10 @@ pub(crate) fn evaluate(facts: &ProgramFacts, options: &Options) -> Outcome {
     }
     let directives =
         facts.files.iter().filter(|file| !excluded.contains(file.path.as_str())).flat_map(|file| &file.directives);
-    suppress::apply(findings, directives, &options.rules)
+    let mut outcome = suppress::apply(findings, directives, &options.rules);
+    rules::merge_convention(&index, &mut outcome.findings);
+    sort_findings(&mut outcome.findings);
+    outcome
 }
 
 /// Orders findings by location, then rule, message and key, so the order never depends on emission order.
