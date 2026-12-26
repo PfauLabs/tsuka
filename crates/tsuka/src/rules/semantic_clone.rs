@@ -2,6 +2,7 @@ use tsuka_semantic::facts::{BodyShape, Callee};
 
 use super::{Check, callable_key, callable_name, distinct_keys, list};
 use crate::index::Index;
+use crate::repeat::is_migration;
 use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
@@ -22,7 +23,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         };
         let kept = callable_name(index, &keeper.key);
         let at = &keeper.at;
-        for &copy in rest {
+        for &copy in rest.iter().filter(|copy| !is_migration(&copy.key.file)) {
             let others: Vec<_> = rest.iter().filter(|other| other.key != copy.key).map(|other| &other.at).collect();
             let mut evidence = vec![format!(
                 "with locals renamed, the parameters and body match `{kept}` at {at}; both use the same declarations"

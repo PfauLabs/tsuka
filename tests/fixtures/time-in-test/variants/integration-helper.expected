@@ -1,0 +1,1 @@
+- error[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setTimeout`

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use tsuka_semantic::facts::{ArgValue, Call, Class, Function, Param, Visibility};
+use tsuka_semantic::facts::{ArgValue, Call, Class, Function, Param, SymbolKey, Visibility};
 
 use super::{Check, OVERWIDE, callable_name, key, list, snippet};
 use crate::fix::FixOp;
@@ -84,6 +84,7 @@ pub(super) fn contract_scope<'a>(index: &Index<'a>, function: &Function) -> Opti
 }
 
 fn check(index: &Index<'_>) -> Vec<Finding> {
+    let shared = passed_options(index);
     let mut findings = Vec::new();
     for function in index.functions.values() {
         let Some((scope, production, in_tests)) = split_calls(index, function) else {
@@ -93,7 +94,10 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         let mut earlier_question = false;
         let mut earlier_kept_question = false;
         for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
-            let kind = classify_param(position, param, &production, &in_tests);
+            let kind = classify_param(position, param, &production, &in_tests).filter(|kind| {
+                !matches!(kind, Invariant::NeverPassed)
+                    || !option_of(&function.key, param).is_some_and(|option| shared.contains(&option))
+            });
             let removed_by_invariant = matches!(kind, Some(Invariant::NeverPassed | Invariant::AlwaysSame(_)));
             if let Some(kind) = kind {
                 let label = ParamLabel::new(param, position);
@@ -125,6 +129,32 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
     findings
+}
+
+/// An optional parameter of a named type, by the directory of its function, its name and the type.
+type SharedOption<'a> = (&'a str, &'a str, &'a str);
+
+fn option_of<'a>(function: &'a SymbolKey, param: &'a Param) -> Option<SharedOption<'a>> {
+    let directory = function.file.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let named = param.optional_type.as_deref().filter(|text| text.starts_with(char::is_uppercase))?;
+    Some((directory, param.key.as_ref()?.name.as_ref(), named))
+}
+
+/// The optional parameters that some call passes. Functions beside each other that take the same one have a common
+/// signature, such as query hooks with `options`, and the one whose callers need no options is no exception.
+fn passed_options<'a>(index: &Index<'a>) -> BTreeSet<SharedOption<'a>> {
+    let mut passed = BTreeSet::new();
+    for function in index.functions.values() {
+        for (position, param) in function.params.iter().enumerate().take_while(|(_, param)| !param.rest) {
+            let used = |call: &&Call| matches!(passed_at(call, position), Some(Passed::Value(_)));
+            if let Some(option) = option_of(&function.key, param)
+                && index.calls_of(&function.key).iter().any(used)
+            {
+                passed.insert(option);
+            }
+        }
+    }
+    passed
 }
 
 /// Positions of parameters on `function` that `invariant-argument` already reports.

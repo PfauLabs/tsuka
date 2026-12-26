@@ -49,20 +49,35 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         }
     }
 
+    drop_recursion(index, &mut edges);
+    let graph = graph::from_edges(edges.keys().copied());
+    graph::cycles(&graph).into_iter().filter_map(|component| report(&edges, &graph, &component)).collect()
+}
+
+/// Leaves out the uses of functions that call each other, such as the two halves of a walk over a tree: each file needs
+/// the other, wherever the functions are.
+fn drop_recursion(index: &Index<'_>, edges: &mut Edges<'_>) {
     let calls: BTreeSet<(&SymbolKey, &SymbolKey)> =
         index.production_files().flat_map(|file| &file.call_edges).map(|edge| (&edge.from, &edge.to)).collect();
-    let graph = graph::from_edges(edges.keys().copied());
-    graph::cycles(&graph).into_iter().filter_map(|component| report(&edges, &graph, &calls, &component)).collect()
+    let recursive: Vec<(&str, &str)> = edges
+        .iter()
+        .filter(|&(&(from, to), edge)| {
+            edges.get(&(to, from)).is_some_and(|back| {
+                edge.symbols.iter().all(|&used| {
+                    back.symbols.iter().any(|&user| calls.contains(&(user, used)) && calls.contains(&(used, user)))
+                })
+            })
+        })
+        .map(|(&ends, _)| ends)
+        .collect();
+    for ends in recursive {
+        edges.remove(&ends);
+    }
 }
 
 /// Reports a strongly connected `component` through the shortest cycle that contains its weakest edge: the one
 /// with the fewest symbols, then the first by its ends.
-fn report(
-    edges: &Edges<'_>,
-    graph: &Graph<&str>,
-    calls: &BTreeSet<(&SymbolKey, &SymbolKey)>,
-    component: &[&str],
-) -> Option<Finding> {
+fn report(edges: &Edges<'_>, graph: &Graph<&str>, component: &[&str]) -> Option<Finding> {
     let inside = |node: &str| component.binary_search(&node).is_ok();
     let ((from, to), weakest) = component
         .iter()
@@ -74,15 +89,6 @@ fn report(
         .min_by_key(|&((from, to), edge)| (edge.symbols.len(), from, to))?;
     let mut cycle = vec![from];
     cycle.extend(graph::shortest_path(graph, to, from, inside)?);
-
-    // A walk over a tree needs both functions, whichever file holds them.
-    let recursive = |used: &SymbolKey| {
-        let back = edges.get(&(to, from)).into_iter().flat_map(|edge| &edge.symbols);
-        back.into_iter().any(|&caller| calls.contains(&(caller, used)) && calls.contains(&(used, caller)))
-    };
-    if component.len() == 2 && weakest.symbols.iter().all(|&used| recursive(used)) {
-        return None;
-    }
 
     let names = |edge: &Edge<'_>| list_names(edge.symbols.iter().map(|symbol| &*symbol.name).collect::<BTreeSet<_>>());
     let mut evidence: Vec<String> = cycle

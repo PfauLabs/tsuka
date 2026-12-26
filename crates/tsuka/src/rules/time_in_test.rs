@@ -40,8 +40,14 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                         reference.kind == RefKind::Call && fake_timer_helpers.contains(&reference.to)
                     })))
     };
+    let real_services: BTreeSet<&str> =
+        index.facts.files.iter().filter(|file| file.real_services).map(|file| file.path.as_str()).collect();
+    // The helper that starts the containers may be in a file of its own.
+    let runs_services = |file: &FileFacts| {
+        file.real_services || file.refs.iter().any(|reference| real_services.contains(&*reference.to.file))
+    };
     tests()
-        .filter(|file| file.test_cases && !file.real_services && !uses_fake_timers(file))
+        .filter(|file| file.test_cases && !uses_fake_timers(file) && !runs_services(file))
         .filter_map(|file| {
             let mut sites: Vec<(&Location, &str)> = file
                 .clock_reads

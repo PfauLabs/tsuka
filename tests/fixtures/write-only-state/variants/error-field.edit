@@ -1,0 +1,11 @@
+Whoever logs an error prints its fields.
+
+--- src/counter.ts
+export class Counter {
++++
+export class Counter extends Error {
+--- src/counter.ts
+  constructor(label: string) {
++++
+  constructor(label: string) {
+    super(label);

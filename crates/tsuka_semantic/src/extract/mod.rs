@@ -254,6 +254,8 @@ fn classify_path(path: &str, generated_header: bool) -> FileKind {
         ".smoke.",
         ".vitest.",
         ".jest.",
+        ".clienttest.",
+        ".servertest.",
         "integration-test.",
         "unit-test.",
     ]

@@ -791,6 +791,8 @@ pub struct Param {
     pub nullable: bool,
     /// Exact span of the `?` token on an optional parameter (`Some` iff the parameter is optional).
     pub question: Option<Location>,
+    /// The type annotation of an optional (`?`) parameter, as written.
+    pub optional_type: Option<String>,
     /// When the explicit type annotation contains `null`/`undefined` in a union and has remaining non-nullish
     /// members, the annotation span and the replacement type text with `null` and `undefined` stripped.
     pub non_nullish_type: Option<TypeReplacement>,

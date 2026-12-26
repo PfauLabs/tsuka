@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{Class, Import, Location, RefKind, SymbolKey};
 
-use super::{Check, HOLLOW, key, list};
+use super::{Check, HOLLOW, key, list, list_names};
 use crate::graph::{self, Graph};
 use crate::index::Index;
 use crate::{Finding, Profile, Rule};
@@ -28,7 +28,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
         .values()
         .filter(|class| class.is_abstract && !class.decorated)
         .map(|class| (&class.key, &class.at));
-    interfaces
+    let single: Vec<Pair<'_>> = interfaces
         .chain(abstract_classes)
         .filter_map(|(key, at)| {
             let Some([only]) = index.implementers.get(key).map(Vec::as_slice) else {
@@ -37,9 +37,49 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             if !is_sole_implementation(index, key, only) || modules.is_port(index, key, &only.key.file) {
                 return None;
             }
-            Some(report(index, key, at, only))
+            Some(Pair { abstraction: key, at, only })
         })
-        .collect()
+        .collect();
+    let (mirrors, others): (Vec<_>, Vec<_>) = single.into_iter().partition(Pair::is_mirror);
+    if mirrors.len() < CONVENTION {
+        return mirrors.iter().chain(&others).map(|pair| report(index, pair)).collect();
+    }
+    others.iter().map(|pair| report(index, pair)).chain(report_convention(&mirrors)).collect()
+}
+
+/// This many interfaces named after their class are one decision about the project, not a mistake in each place.
+const CONVENTION: usize = 6;
+
+struct Pair<'a> {
+    abstraction: &'a SymbolKey,
+    at: &'a Location,
+    only: &'a Class,
+}
+
+impl Pair<'_> {
+    /// `IStore` of `Store`.
+    fn is_mirror(&self) -> bool {
+        self.abstraction.name.strip_prefix('I') == Some(&self.only.key.name)
+    }
+}
+
+fn report_convention(pairs: &[Pair<'_>]) -> Option<Finding> {
+    let first = pairs.iter().min_by_key(|pair| pair.at)?;
+    let names = list_names(pairs.iter().map(|pair| pair.abstraction.name.as_ref()).collect::<Vec<_>>());
+    Some(Finding {
+        rule: &RULE,
+        key: "convention:I".to_owned(),
+        at: first.at.clone(),
+        message: format!("{} interfaces repeat the one class that implements each: {names}", pairs.len()),
+        evidence: vec![
+            format!("declared at {}", list(pairs.iter().map(|pair| pair.at))),
+            "each has one implementation, tests included, and none is reachable from an entry point".to_owned(),
+        ],
+        fix: "name the classes where the interfaces are named, and remove the interfaces".to_owned(),
+        legit_if: "the project pairs every class with an interface on purpose; then turn the rule off in `tsuka.toml`"
+            .to_owned(),
+        autofix: Vec::new(),
+    })
 }
 
 /// Whether `only` is the sole implementation of a closed abstraction: a module-level production class, with no
@@ -62,7 +102,7 @@ pub(super) fn is_sole_implementation(index: &Index<'_>, abstraction: &SymbolKey,
         == 1
 }
 
-fn report(index: &Index<'_>, abstraction: &SymbolKey, at: &Location, class: &Class) -> Finding {
+fn report(index: &Index<'_>, &Pair { abstraction, at, only: class }: &Pair<'_>) -> Finding {
     let name = &abstraction.name;
     let class_name = &class.key.name;
     let is_interface = index.interfaces.contains_key(abstraction);

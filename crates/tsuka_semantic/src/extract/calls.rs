@@ -104,6 +104,7 @@ impl Extractor<'_> {
             rest: data.dot_dot_dot_token().is_some(),
             nullable: self.nullable_param(param),
             question: question_token.map(|token| self.loc(token)),
+            optional_type: question_token.and(type_node).map(|node| source_text(node).to_string()),
             non_nullish_type,
             union_arms,
             default_arm_mask,

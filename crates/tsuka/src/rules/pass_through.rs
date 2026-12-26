@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tsuka_semantic::facts::{Forward, Function, Location, SymbolKey, Target};
 
@@ -30,12 +30,31 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
             _ => None,
         })
         .collect();
+    // `createId` and `updateId` over one private `idColumn` are the names that other files know it by.
+    let mut names_of: BTreeMap<&SymbolKey, usize> = BTreeMap::new();
+    for function in index.functions.values().filter(|function| function.exported) {
+        if let Some(target) = private_target(index, function) {
+            *names_of.entry(target).or_default() += 1;
+        }
+    }
+    let one_of_several = |function: &Function| {
+        private_target(index, function).and_then(|target| names_of.get(target)).is_some_and(|&names| names > 1)
+    };
     index
         .functions
         .values()
-        .filter(|function| forward(function).is_some() && !wrapped.contains(&function.key))
+        .filter(|function| forward(function).is_some() && !wrapped.contains(&function.key) && !one_of_several(function))
         .filter_map(|head| report(index, head))
         .collect()
+}
+
+/// The function of the same file, not exported, that `function` forwards to.
+fn private_target<'a>(index: &Index<'a>, function: &'a Function) -> Option<&'a SymbolKey> {
+    let Target::Workspace(target) = &forward(function)?.target else {
+        return None;
+    };
+    index.functions.get(target).filter(|called| !called.exported && called.key.file == function.key.file)?;
+    Some(target)
 }
 
 /// A deprecated wrapper is kept for old callers on purpose.
