@@ -1,0 +1,10 @@
+A helper whose delay is `0` unless a call says otherwise only yields.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+  await tick();

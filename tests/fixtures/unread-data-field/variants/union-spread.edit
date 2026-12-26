@@ -1,0 +1,11 @@
+A spread of a union copies every field of each of its types.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope, extra?: Record<string, number>): object {
+  const row: JobRecord | Record<string, number> = extra ?? envelope.job;
+  return { ...row, id: envelope.job.id, attempts: envelope.job.attempts };
+}

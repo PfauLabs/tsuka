@@ -1,0 +1,8 @@
+The arguments come from a module that is not installed, so inference falls back to the constraint.
+
+--- src/main.ts
+const a: Item = { id: "1" };
+const b: Item = { id: "2" };
+const c: Item = { id: "3" };
++++
+import { a, b, c } from "missing-package";

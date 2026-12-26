@@ -17,7 +17,8 @@ pub(super) const RULE: Rule = Rule {
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let mut findings = Vec::new();
     for class in index.classes.values() {
-        if class.decorated || index.is_public(&class.key) || index.read_whole(&class.key) {
+        // The fields of an error are for whoever logs it whole.
+        if class.error || class.decorated || index.is_public(&class.key) || index.read_whole(&class.key) {
             continue;
         }
         let subs = index.subclasses(&class.key);

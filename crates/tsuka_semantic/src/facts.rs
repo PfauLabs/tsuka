@@ -104,6 +104,8 @@ pub enum FileKind {
 pub struct FileFacts {
     pub path: String,
     pub kind: FileKind,
+    /// A test that runs a real database or server, as its name or its import of testcontainers tells.
+    pub real_services: bool,
     /// `tsconfig.json` leaves the file out; it is read only because it imports the project, so its uses are
     /// evidence, but nothing in it is checked or fixed.
     pub outside: bool,
@@ -338,8 +340,8 @@ pub struct ConfigLoad {
 /// Static message text carried by a `throw` or `Promise.reject`.
 #[derive(Debug, Clone)]
 pub enum ErrorMessage {
-    /// A single static string literal.
-    Exact(String),
+    /// A single static string literal, and the `const` that holds it, if the message is one.
+    Exact { text: String, constant: Option<SymbolKey> },
     /// Static literal chunks of a template literal or `+` concatenation.
     Parts(Vec<String>),
 }
@@ -347,7 +349,7 @@ pub enum ErrorMessage {
 impl ErrorMessage {
     pub fn parts(&self) -> &[String] {
         match self {
-            Self::Exact(text) => std::slice::from_ref(text),
+            Self::Exact { text, .. } => std::slice::from_ref(text),
             Self::Parts(parts) => parts,
         }
     }
@@ -387,6 +389,8 @@ pub struct ErrorTextCheck {
     pub at: Location,
     pub method: TextMatchMethod,
     pub needles: Vec<String>,
+    /// The `const` that holds the needle.
+    pub constant: Option<SymbolKey>,
     pub case_insensitive: bool,
     pub source: ErrorCheckSource,
     pub holder: Option<SymbolKey>,
@@ -779,11 +783,16 @@ pub struct Param {
     /// True when an optional (`?`) parameter is typed as a dependency-injection bag whose fields hold injected
     /// functions or modules.
     pub di_bag: bool,
+    /// An optional (`?`) parameter whose type is an object that has only optional members: to leave it out says the same
+    /// as to pass `{}`.
+    pub all_optional: bool,
     pub rest: bool,
     /// Its declared type admits `null` or `undefined`, `?` included.
     pub nullable: bool,
     /// Exact span of the `?` token on an optional parameter (`Some` iff the parameter is optional).
     pub question: Option<Location>,
+    /// The type annotation of an optional (`?`) parameter, as written.
+    pub optional_type: Option<String>,
     /// When the explicit type annotation contains `null`/`undefined` in a union and has remaining non-nullish
     /// members, the annotation span and the replacement type text with `null` and `undefined` stripped.
     pub non_nullish_type: Option<TypeReplacement>,

@@ -167,7 +167,7 @@ fn are_versions(a: &str, b: &str) -> bool {
 }
 
 /// Migrations stay as they ran.
-fn is_migration(path: &str) -> bool {
+pub(crate) fn is_migration(path: &str) -> bool {
     path.split('/').any(|dir| dir == "migrations")
 }
 

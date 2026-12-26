@@ -1,6 +1,6 @@
 # type-clone
 
-**Profile:** experimental · **Severity:** error · **Category:** Duplication
+**Profile:** experimental · **Severity:** error · **Category:** Duplication · **Worth fixing:** 70% (19/27)
 
 Catches module-level `interface` declarations and object-literal `type` aliases (`>= 5` properties) in different files that declare the exact same property names, optionality, `readonly` modifiers, and resolved types. Keeps a public or exported copy as the canonical home and reports the cross-file duplicates.
 

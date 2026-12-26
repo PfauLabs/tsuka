@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use tsuka_semantic::facts::{Class, ImplementsEntry, Interface, Location, Member, RefKind, SymbolKey};
 
@@ -158,19 +159,22 @@ fn unused_member(index: &Index<'_>, interface: &Interface, member: &Member, clas
     let contract = &interface.key.name;
     let name = &member.key.name;
     let implementers = list_names(classes.iter().map(|class| class.key.name.as_ref()));
-    let direct: BTreeSet<&Location> = classes
+    let family: Vec<&Class> =
+        classes.iter().flat_map(|class| iter::once(*class).chain(index.subclasses(&class.key))).collect();
+    let direct: BTreeSet<&Location> = family
         .iter()
         .flat_map(|class| &class.members)
         .filter(|implemented| &implemented.key.name == name)
         .flat_map(|implemented| index.refs_of(&implemented.key))
         .map(|reference| &reference.at)
         .collect();
-    let structurally_used_on_class = classes
+    let structurally_used_on_class = family
         .iter()
         .flat_map(|class| &class.members)
         .filter(|implemented| &implemented.key.name == name)
         .any(|implemented| index.field_read_structurally(&implemented.key));
-    let keep_on_classes = !direct.is_empty() || structurally_used_on_class;
+    let public = family.iter().any(|class| index.is_public(&class.key));
+    let keep_on_classes = !direct.is_empty() || structurally_used_on_class || public;
     let autofix = member_autofix(index, interface, member, classes, keep_on_classes);
     let (used, fix) = if !direct.is_empty() {
         (
@@ -180,6 +184,11 @@ fn unused_member(index: &Index<'_>, interface: &Interface, member: &Member, clas
     } else if structurally_used_on_class {
         (
             format!("code reads `{name}` structurally on {implementers}"),
+            format!("remove `{name}` from `{contract}`; the classes keep it"),
+        )
+    } else if public {
+        (
+            format!("code outside the project may use `{name}` on {implementers}"),
             format!("remove `{name}` from `{contract}`; the classes keep it"),
         )
     } else {
@@ -554,5 +563,52 @@ use(new ImplB());
             ],
             "reported: {reported:#?}"
         );
+    }
+
+    #[test]
+    fn a_member_that_a_subclass_uses_stays_on_the_classes() {
+        let findings = super::super::tests::check_project(
+            "unused-contract-subclass",
+            &["unused-contract-member"],
+            &[
+                (
+                    "sync.ts",
+                    r#"
+export interface Sync {
+  run(): void;
+  diff(): string;
+}
+
+export abstract class BaseSync implements Sync {
+  run() {}
+  abstract diff(): string;
+}
+
+export class UserSync extends BaseSync {
+  diff() { return "users"; }
+}
+
+export class NoSync implements Sync {
+  run() {}
+  diff() { return ""; }
+}
+"#,
+                ),
+                (
+                    "main.ts",
+                    r#"
+import { NoSync, UserSync, type Sync } from "./sync.js";
+
+const start = (sync: Sync) => sync.run();
+const users = new UserSync();
+start(users);
+start(new NoSync());
+users.diff();
+"#,
+                ),
+            ],
+        );
+        let fixes: Vec<&str> = findings.iter().map(|finding| finding.fix.as_str()).collect();
+        assert_eq!(fixes, ["remove `diff` from `Sync`; the classes keep it"]);
     }
 }

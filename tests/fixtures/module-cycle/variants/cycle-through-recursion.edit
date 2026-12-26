@@ -1,0 +1,30 @@
+Two functions of two files call each other, and a third file closes a longer cycle through one of them.
+
+--- src/a.ts
+export function label(id: number): string {
+  return format(id).trim();
+}
++++
+export function label(id: number): string {
+  return id > 0 ? format(id - 1).trim() : PREFIX;
+}
+--- src/b.ts
+import { PREFIX } from "./a.js";
+
+export function format(id: number): string {
+  return `${PREFIX}${id}`;
+}
++++
+import { label } from "./a.js";
+import { suffix } from "./c.js";
+
+export function format(id: number): string {
+  return `${label(id)}${id}${suffix()}`;
+}
+--- src/c.ts
++++
+import { PREFIX } from "./a.js";
+
+export function suffix(): string {
+  return PREFIX.repeat(2);
+}

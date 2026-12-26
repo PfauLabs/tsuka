@@ -1,0 +1,1 @@
+- error[speculative-generic]: type parameter `T` of `firstOf` is `Item` in every use

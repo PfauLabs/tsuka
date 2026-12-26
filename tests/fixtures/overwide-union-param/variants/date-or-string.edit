@@ -1,0 +1,10 @@
+Dates become strings in JSON, whatever the types of the callers say.
+
+--- src/format.ts
+export function formatId(input: string | number): string {
+  return typeof input === "number" ? `#${input}` : input.trim();
+}
++++
+export function formatId(input: Date | string): string {
+  return typeof input === "string" ? input.trim() : input.toISOString();
+}

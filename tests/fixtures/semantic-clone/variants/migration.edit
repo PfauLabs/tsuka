@@ -1,0 +1,23 @@
+A migration stays as it ran.
+
+--- src/main.ts
+import { showTotal } from "./cart/total.js";
++++
+import { showTotal } from "./migrations/0001-totals.js";
+--- src/cart/total.ts
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};
++++
+export {};
+--- src/migrations/0001-totals.ts
++++
+export const showTotal = (value: number, unit: string): string => {
+  const rounded = Math.round(value * 100) / 100;
+  const [whole, cents = "00"] = rounded.toFixed(2).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${unit} ${grouped}.${cents}`;
+};

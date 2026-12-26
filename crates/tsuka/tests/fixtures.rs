@@ -18,37 +18,52 @@ use std::path::{Path, PathBuf};
 
 use tsuka::{Options, Outcome};
 
+/// Projects checked at a time. Each run of tsuka has threads of its own.
+const WORKERS: usize = 6;
+
 #[test]
 fn fixtures() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let bless = std::env::var_os("TSUKA_BLESS").is_some();
+    let rules = sorted(&root).into_iter().filter(|path| path.is_dir());
+    let cases: Vec<PathBuf> =
+        rules.flat_map(|rule| sorted(&rule)).filter(|case| case.is_dir() && !case.ends_with("variants")).collect();
     let mut failed = Vec::new();
-    for rule in sorted(&root).into_iter().filter(|path| path.is_dir()) {
-        let mut base = None;
-        for case in sorted(&rule).into_iter().filter(|case| case.is_dir() && !case.ends_with("variants")) {
-            let report = run(&case, None);
-            assert_eq!(report, run(&case, Some(1)), "{}: output depends on the checker count", case.display());
-            compare(&case.join("expected.txt"), &report, bless, &mut failed);
-            if case.ends_with("reported") {
-                base = Some((case, report));
-            }
+    let reports = in_parallel(&cases, |case| {
+        let report = run(case, None);
+        assert_eq!(report, run(case, Some(1)), "{}: output depends on the checker count", case.display());
+        report
+    });
+    let mut edits = Vec::new();
+    for (case, report) in cases.iter().zip(&reports) {
+        compare(&case.join("expected.txt"), report, bless, &mut failed);
+        let variants = case.with_file_name("variants");
+        if case.ends_with("reported") && variants.exists() {
+            let files = sorted(&variants).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "edit"));
+            edits.extend(files.map(|edit| (case, report, edit)));
         }
-        let variants = rule.join("variants");
-        if !variants.exists() {
-            continue;
-        }
-        let (reported, base) = base.unwrap_or_else(|| panic!("{}: variants need a reported case", rule.display()));
-        for edit in sorted(&variants).into_iter().filter(|path| path.extension().is_some_and(|ext| ext == "edit")) {
-            let project = apply(&reported, &edit);
-            let changes = changes(&base, &run(&project, None));
-            if changes.is_empty() {
-                failed.push(format!("{}: the edit changes no finding\n", edit.display()));
-            } else {
-                compare(&edit.with_extension("expected"), &changes, bless, &mut failed);
-            }
+    }
+    let changed = in_parallel(&edits, |(reported, base, edit)| changes(base, &run(&apply(reported, edit), None)));
+    for ((_, _, edit), changes) in edits.iter().zip(&changed) {
+        if changes.is_empty() {
+            failed.push(format!("{}: the edit changes no finding\n", edit.display()));
+        } else {
+            compare(&edit.with_extension("expected"), changes, bless, &mut failed);
         }
     }
     assert!(failed.is_empty(), "snapshots differ (TSUKA_BLESS=1 to accept):\n\n{}", failed.join("\n"));
+}
+
+/// What `work` gives for each item, in their order.
+fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let work = &work;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = items
+            .chunks(items.len().div_ceil(WORKERS).max(1))
+            .map(|chunk| scope.spawn(move || chunk.iter().map(work).collect::<Vec<_>>()))
+            .collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    })
 }
 
 fn run(case: &Path, checkers: Option<usize>) -> String {

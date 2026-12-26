@@ -1,0 +1,9 @@
+A file-based router calls `GET` by its name, so it is exported under it, not removed.
+
+--- src/app/users/route.ts
++++
+import { findUser, type User } from "../../repo.js";
+
+export function GET(id: string): User {
+  return findUser(id);
+}

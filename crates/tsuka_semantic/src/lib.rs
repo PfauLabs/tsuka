@@ -12,6 +12,7 @@ mod extract;
 pub mod facts;
 mod importers;
 mod overlay;
+mod workspace;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,7 +163,14 @@ fn analyze_here(
     diagnostics: Diagnostics,
 ) -> Result<(ProgramFacts, Vec<TypeError>), Error> {
     let (loaded, outside) = load_own_files(root, options, overlay)?;
-    let surface = entry::public_declarations(&loaded.root, &*loaded.fs, &loaded.program, &loaded.ctx, &loaded.files)?;
+    let surface = entry::public_declarations(
+        &loaded.root,
+        &*loaded.fs,
+        &loaded.program,
+        &loaded.ctx,
+        &loaded.files,
+        &outside.unread,
+    )?;
     let (mut files_facts, mut raw_errors) = extract_facts(&loaded, &surface.public, options, diagnostics)?;
     let fake_timers_everywhere = fake_timers_everywhere(&loaded.root, &*loaded.fs);
     let project: BTreeSet<String> = files_facts.iter().map(|facts| facts.path.clone()).collect();
@@ -199,6 +207,7 @@ fn extract_facts(
     let structural_owners = OnceLock::new();
     let host = importers::Host::new(Arc::clone(&loaded.fs), &loaded.root);
     let modules = importers::Modules::new(&host, loaded.program.options());
+    let compiler_options = loaded.program.options();
     let own_module = |specifier: &str, containing: &str| {
         modules
             .resolve(specifier, containing)
@@ -212,8 +221,8 @@ fn extract_facts(
             root: &loaded.root,
             public,
             outside: loaded.outside,
-            no_unchecked_indexed_access: loaded.program.options().no_unchecked_indexed_access
-                == tsrs_core::Tristate::True,
+            no_unchecked_indexed_access: compiler_options.no_unchecked_indexed_access == tsrs_core::Tristate::True,
+            strict_null_checks: compiler_options.get_strict_option_value(compiler_options.strict_null_checks),
             code: options.code && !loaded.outside,
             own_module: &own_module,
             files: &loaded.files,
@@ -320,6 +329,8 @@ struct Outside {
     /// The project's files, and the importers, that declare globals or augment modules. A program has only its roots
     /// and what they import, so without these roots an outside file sees other types than in the project.
     ambient: Vec<String>,
+    /// What files that the checker cannot read import from the project.
+    unread: Vec<importers::UnreadImport>,
 }
 
 /// Builds a program for each batch of importers and visits it with its files that are neither in the project
@@ -477,7 +488,7 @@ fn load_own_files(
     } else {
         ambient_files(&root, &program).into_iter().chain(found.ambient).collect()
     };
-    let outside = Outside { importers: found.files, ambient };
+    let outside = Outside { importers: found.files, ambient, unread: found.unread };
     Ok((LoadedProgram { root, fs, ctx: Context::default(), files, outside: false, program }, outside))
 }
 
@@ -559,41 +570,16 @@ fn fake_timers_everywhere(root: &str, fs: &dyn FS) -> bool {
     }
     ["jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs"].into_iter().any(|file| {
         fs.read_file(&tspath::combine_paths(root, &[file])).is_some_and(|config| {
-            let compact = compact_js_without_line_comments(&config);
+            let compact = compact_js(&config);
             ["enableGlobally:true", "timers:fake", "timers:modern"].iter().any(|setting| compact.contains(setting))
         })
     })
 }
 
-/// Strips `//` line comments (outside string/template literals), whitespace, and quotes for lightweight JS config matching.
-fn compact_js_without_line_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for line in text.lines() {
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if b == q {
-                    quote = None;
-                }
-            } else if matches!(b, b'"' | b'\'' | b'`') {
-                quote = Some(b);
-            } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                break;
-            }
-            i += 1;
-        }
-        // A backslash ending the line steps `i` past its end; the whole line is code then.
-        let code = line.get(..i).unwrap_or(line);
-        out.extend(code.chars().filter(|&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'')));
-    }
-    out
+/// A configuration file in JavaScript without comments, spaces and quotes, to look for a setting in it.
+fn compact_js(text: &str) -> String {
+    let code = importers::without_comments(text);
+    code.chars().filter(|&ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'')).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -933,10 +919,13 @@ pub(crate) mod tests {
         assert!(json_enables_fake_timers(&modern));
 
         let commented = "export default {\n  // enableGlobally: true,\n  timers: 'real',\n};\n";
-        assert!(!compact_js_without_line_comments(commented).contains("enableGlobally:true"));
+        assert!(!compact_js(commented).contains("enableGlobally:true"));
+        assert!(!compact_js("export default { /* timers: 'fake' */ };\n").contains("timers:fake"));
+        let quoted = "export default { note: 'it\\'s // here', timers: 'fake' };\n";
+        assert!(compact_js(quoted).contains("timers:fake"));
         let active = "export default { fakeTimers: { enableGlobally: true } };\n";
-        assert!(compact_js_without_line_comments(active).contains("enableGlobally:true"));
+        assert!(compact_js(active).contains("enableGlobally:true"));
         let continued = "export default { timers: 'fake', note: 'line \\\n  continues' };\n";
-        assert!(compact_js_without_line_comments(continued).contains("timers:fake"));
+        assert!(compact_js(continued).contains("timers:fake"));
     }
 }

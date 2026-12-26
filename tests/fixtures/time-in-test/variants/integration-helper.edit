@@ -1,0 +1,16 @@
+The helper that starts the containers is in a file of its own.
+
+--- test/clock.test.ts
+import { stamp } from "../src/clock.js";
++++
+import { stamp } from "../src/clock.js";
+import { start } from "./start.js";
+
+start();
+--- test/start.ts
++++
+import { container } from "testcontainers";
+
+export function start(): void {
+  container();
+}

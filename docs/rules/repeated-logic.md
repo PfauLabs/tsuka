@@ -1,6 +1,6 @@
 # repeated-logic
 
-**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Precision:** 80% (111/139)
+**Profile:** experimental · **Severity:** warning · **Category:** Duplication · **Worth fixing:** about 76%
 
 Finds code that was copied and then changed. A bug fixed in one copy stays in the others, and a reader has to compare them line by line to learn what differs. Exact copies of whole functions belong to [`semantic-clone`](semantic-clone.md).
 
@@ -25,7 +25,9 @@ warning[repeated-logic]: `minutes` and `hours` are the same code but for 2 place
 
 Names of locals, quotes, parentheses, braces around a single statement, type annotations, and the order of properties in objects and elements do not matter. Everything else is compared by what it resolves to, so the same text that calls two different functions is different code. Methods, accessors, functions in class fields, and callbacks at the top of a file, such as route handlers, are compared too.
 
-The precision is from 139 findings in 4 open-source projects that were not used to tune the rule. AI reviewers judged them by reading the source, without knowing what reported them, before the last changes to the rule, which made it a little quieter. The other 28 were real copies that a good engineer would leave alone. None were wrong. In these projects the rule finds about two thirds of the copies worth sharing that it or a loose text search turned up.
+The precision is an estimate from 934 findings in 17 open-source projects. AI reviewers judged them by reading the source, without knowing what reported them, and 681 were worth doing. Doubtful kinds were judged more often than others, so the estimate weighs each kind by how common it is. In the six projects that were judged last and that nothing was tuned on it is about 71%. Most of the others are real copies that a good engineer would leave alone.
+
+In four projects that were not used to tune the rule it finds about two thirds of the copies worth sharing that it or a loose text search turned up.
 
 ## When it stays silent
 

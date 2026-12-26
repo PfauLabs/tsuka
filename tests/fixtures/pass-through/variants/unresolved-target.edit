@@ -1,0 +1,15 @@
+Nothing is known of a function from a module that is not installed.
+
+--- src/service.ts
+import { findUser, Cache, type User } from "./repo.js";
+
+export function getUser(id: string): User {
+  return findUser(id);
+}
++++
+import { findUser as load } from "missing-package";
+import { findUser, Cache, type User } from "./repo.js";
+
+export function getUser(id: string): User {
+  return load(id);
+}

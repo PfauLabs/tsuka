@@ -1,0 +1,18 @@
+Two exported names of one private function say what it is used for in other files.
+
+--- src/service.ts
+export function getUser(id: string): User {
+  return findUser(id);
+}
+
+export const loadUser = (id: string): User => getUser(id);
++++
+function read(id: string): User {
+  return { ...findUser(id) };
+}
+
+export function getUser(id: string): User {
+  return read(id);
+}
+
+export const loadUser = (id: string): User => read(id);

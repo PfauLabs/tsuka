@@ -1,0 +1,10 @@
+Components take `className` by convention, whether or not a use passes it yet.
+
+--- src/options.ts
+  dryRun?: boolean;
++++
+  className?: string;
+--- src/options.ts
+  const mode = opts.dryRun ? "dry" : "live";
++++
+  const mode = opts.className ? "dry" : "live";

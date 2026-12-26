@@ -1,0 +1,14 @@
+The rest of a `Readonly<JobRecord>` goes to another function whole.
+
+--- src/jobs.ts
+export function summarize(envelope: OuterEnvelope): string {
+  return `${envelope.job.id}:${envelope.job.attempts}`;
+}
++++
+export function summarize(envelope: OuterEnvelope): string {
+  return describe(envelope.job);
+}
+
+function describe({ id, ...rest }: Readonly<JobRecord>): string {
+  return `${id}:${JSON.stringify({ ...rest })}`;
+}

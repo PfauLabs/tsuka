@@ -1,6 +1,6 @@
 # time-in-test
 
-**Profile:** experimental · **Severity:** warning · **Category:** Tests · **Precision:** 83% (10/12)
+**Profile:** experimental · **Severity:** warning · **Category:** Tests · **Worth fixing:** 37% (11/30)
 
 Catches unit tests that read the real clock (`Date.now()`, `process.hrtime()`) or sleep with `setTimeout` / `setInterval` or project wait helpers (`new Promise(r => setTimeout(r, ms))`, `timers/promises` `setTimeout`) with delay > 0 without fake timers.
 
@@ -20,7 +20,9 @@ warning[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setT
 
 - Fake timers enabled in the test file, via a called fake-timer helper (such as `runWithFakedTimers`), in a setup file, or in Jest config, and `spyOn(Date, "now")` / `setSystemTime`.
 - Zero-delay yields, hang timeout guards (`abort`/`kill`/`reject`/`throw` or `Promise.race`, including a local `const` timeout promise), and project functions that happen to share a timer name.
-- Fixture dates (`new Date(Date.now() ± ...)`), object-literal timestamp fields (`{ ts: Date.now() }` and shorthand `{ ts }`), unique string IDs, and wide offsets (`>= 10_000` ms, or `>= 10` s after `/ 1000`), including through local `const` bindings.
+- Fixture dates (`new Date(Date.now() ± ...)`), object-literal timestamp fields (`{ ts: Date.now() }` and shorthand `{ ts }`), unique string IDs, and wide offsets (`>= 10_000` ms, or `>= 10` s after `/ 1000`), in milliseconds or microseconds, including through local `const` bindings.
+- Steps of a loop that ends when its condition holds (`while (!ready()) await sleep(5)`), and helpers whose delay is `0` by default.
+- Integration tests: `*.integration.test.*`, `*.servertest.*`, a directory named `integration`, or an import of testcontainers in the test or in a file it uses. Fake timers do not move a real database.
 - Helper files without `it`/`test`, performance/benchmark files (`*.perf.*`, `*.bench.*`), E2E suites (`*.e2e.*`, `e2e.test.*`), generated, vendored, and support files. See [`tests/fixtures/time-in-test/variants/`](../../tests/fixtures/time-in-test/variants/).
 
 ## Suppressing

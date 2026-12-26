@@ -24,6 +24,7 @@ error[overwide-union-param]: `formatId`'s `input` accepts `number`, which no cal
 - Pure same-family literal unions (such as `"GET" | "POST" | "PUT"` or `0 | 1 | 2`), overlapping union arms (`Sub | Base`), and named type aliases (not expanded).
 - Arms exercised by a test call or by the parameter's default initializer, and parameters already reported by `invariant-argument`.
 - Variable-annotated functions (`const f: Handler = (x: A | B) => ...`), overloaded functions, functions exported from an entry point or passed around as values, and public, inherited, overridden, or subclassed class methods.
+- `Date | string`: JSON turns dates into strings, whatever the types of the callers say.
 - Generated, vendored, and support files. See [`tests/fixtures/overwide-union-param/variants/`](../../tests/fixtures/overwide-union-param/variants/).
 
 ## Suppressing

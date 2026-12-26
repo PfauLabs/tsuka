@@ -100,14 +100,25 @@ impl Extractor<'_> {
             at: self.loc(param),
             default,
             di_bag: question_token.is_some() && di_bag,
+            all_optional: question_token.is_some() && self.has_only_optional_members(param),
             rest: data.dot_dot_dot_token().is_some(),
             nullable: self.nullable_param(param),
             question: question_token.map(|token| self.loc(token)),
+            optional_type: question_token.and(type_node).map(|node| source_text(node).to_string()),
             non_nullish_type,
             union_arms,
             default_arm_mask,
             union_narrowed,
         }
+    }
+
+    fn has_only_optional_members(&mut self, param: P<Node>) -> bool {
+        let declared = self.checker.get_type_at_location(param);
+        let declared = self.checker.get_non_nullable_type(declared);
+        let members = self.checker.get_properties_of_type_exported(declared);
+        declared.flags().contains(TypeFlags::Object)
+            && !members.is_empty()
+            && members.iter().all(|member| member.flags().contains(SymbolFlags::Optional))
     }
 
     fn subtree_narrows_param(&mut self, node: P<Node>, param_sym: P<Symbol>) -> bool {
@@ -209,6 +220,8 @@ impl Extractor<'_> {
         let plain_identifier = callee.kind() == Kind::Identifier;
         let target = match callee_symbol.and_then(|symbol| self.callable_key(symbol)) {
             Some(key) => Target::Workspace(key),
+            // Nothing is known of a function from a module that was not found.
+            None if self.checker.get_type_at_location(callee).flags().contains(TypeFlags::Any) => return None,
             None => Target::External(callee_text.clone()),
         };
         Some(Forward { target, construct: call.kind() == Kind::NewExpression, callee_text, plain_identifier })
@@ -624,6 +637,15 @@ impl Extractor<'_> {
         let Some(target) = self.instantiation_target(call, declaration, generic) else {
             return;
         };
+        // Inference from a value of an unknown type, as when a dependency is not installed, falls back to the constraint.
+        let guessed = call.type_arguments().is_empty()
+            && call.arguments().iter().any(|&argument| {
+                let argument = self.checker.get_type_at_location(argument);
+                self.gives_any(argument, 0)
+            });
+        if guessed {
+            return self.instantiation(call, target, generic, &[]);
+        }
         let signature = self.checker.get_resolved_signature_exported(call);
         let arguments = self.checker.get_type_arguments_for_resolved_signature(signature);
         self.instantiation(call, target, generic, &arguments);
