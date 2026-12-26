@@ -1,0 +1,15 @@
+A request that is still pending has not ended.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let query: any;
+  const isPending = false;
+  query = { isPending };
+  later(() => {});
+  expect(query.isPending).not.toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(query.isPending).toBe(true);

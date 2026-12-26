@@ -1,8 +1,0 @@
-A `setTimeout` callback that aborts or rejects is a hang timeout guard, not a sleep.
-
---- test/clock.test.ts
-  await new Promise((resolve) => setTimeout(resolve, 20));
-+++
-  const controller = new AbortController();
-  const guard = setTimeout(() => controller.abort(), 5_000);
-  clearTimeout(guard);

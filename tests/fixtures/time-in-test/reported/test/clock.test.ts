@@ -1,10 +1,11 @@
-import { stamp } from "../src/clock.js";
+import { later } from "../src/clock.js";
 
-declare function it(name: string, body: () => Promise<void>): void;
+declare function it(name: string, body: () => Promise<void> | void): void;
+declare function expect(value: unknown): any;
 
-it("stamps the current time", async () => {
-  const before = Date.now();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const started = performance.now();
-  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
+it("runs later", async () => {
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
 });

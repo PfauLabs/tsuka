@@ -1,0 +1,16 @@
+A sleep in the callback of a poll runs until the check holds.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  const waitFor = async (check: () => Promise<void>) => check();
+  await waitFor(async () => {
+    later(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(done).toBe(true);
+  });

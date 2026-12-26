@@ -1,29 +1,35 @@
 # time-in-test
 
-**Profile:** experimental · **Severity:** warning · **Category:** Tests · **Worth fixing:** 37% (11/30)
+**Profile:** slop · **Severity:** error · **Category:** Tests · **Worth fixing:** 74% (46 of 62 verdicts on 31 findings)
 
-Catches unit tests that read the real clock (`Date.now()`, `process.hrtime()`) or sleep with `setTimeout` / `setInterval` or project wait helpers (`new Promise(r => setTimeout(r, ms))`, `timers/promises` `setTimeout`) with delay > 0 without fake timers.
+Catches unit tests that sleep for a fixed time and then check what has happened. A sleep that is too short fails on a slow machine, and one that is long enough makes every run wait.
 
 ```text
-warning[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setTimeout`
-  --> test/clock.test.ts:6:18
+error[time-in-test]: test/clock.test.ts sleeps for a fixed time before it checks what happened
+  --> test/clock.test.ts:9:34
    |
- 6 |   const before = Date.now();
-   |                  ^^^^^^^^^^
-   = evidence: calls at test/clock.test.ts:6:18, test/clock.test.ts:7:34
+ 9 |   await new Promise((resolve) => setTimeout(resolve, 50));
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: `setTimeout` at test/clock.test.ts:9:34, each with a check right after it
    = evidence: neither this file, a setup file nor the test runner configuration turns on fake timers
-   = fix: turn on fake timers (`vi.useFakeTimers()`, `jest.useFakeTimers()`) and set the time the test needs; instead of a fixed delay, wait for the event itself
-   = legit if: the test measures real time on purpose, such as a benchmark or a timeout of real I/O
+   = fix: wait for the effect itself, as `await vi.waitFor(() => expect(...))` or `await screen.findByText(...)` do, or turn on fake timers and advance them; remove the sleep if the effect is there without it
+   = legit if: the test measures real time on purpose, such as a timeout of real I/O
 ```
+
+The sleep may be `new Promise((resolve) => setTimeout(resolve, ms))`, `setTimeout(ms)` of `timers/promises`, one of these in `act(...)`, a helper of the project that ends with one, or a loop that only counts.
+
+The check has to show that something has changed: a mock was called, a flag that starts as `false` is `true`, a counter has grown, or a value has a string that the file does not have before the sleep. A sleep of 100 ms or more right before `await waitFor(...)` is reported too, as `waitFor` waits by itself.
 
 ## When it stays silent
 
-- Fake timers enabled in the test file, via a called fake-timer helper (such as `runWithFakedTimers`), in a setup file, or in Jest config, and `spyOn(Date, "now")` / `setSystemTime`.
-- Zero-delay yields, hang timeout guards (`abort`/`kill`/`reject`/`throw` or `Promise.race`, including a local `const` timeout promise), and project functions that happen to share a timer name.
-- Fixture dates (`new Date(Date.now() ± ...)`), object-literal timestamp fields (`{ ts: Date.now() }` and shorthand `{ ts }`), unique string IDs, and wide offsets (`>= 10_000` ms, or `>= 10` s after `/ 1000`), in milliseconds or microseconds, including through local `const` bindings.
-- Steps of a loop that ends when its condition holds (`while (!ready()) await sleep(5)`), and helpers whose delay is `0` by default.
+- Checks that nothing has happened (`not.toHaveBeenCalled()`, `toBe(false)`, `toEqual([])`), or that something has happened just once. There is no event to wait for.
+- Values that may be the ones from before the sleep, and sleeps after a `waitFor` for the same effect.
+- Sleeps of up to 20 ms, polling loops, and sleeps in mocks and in the callback of `waitFor`.
+- Fake timers in the test file, in a helper that it calls, in a setup file or in the Jest configuration.
 - Integration tests: `*.integration.test.*`, `*.servertest.*`, a directory named `integration`, or an import of testcontainers in the test or in a file it uses. Fake timers do not move a real database.
-- Helper files without `it`/`test`, performance/benchmark files (`*.perf.*`, `*.bench.*`), E2E suites (`*.e2e.*`, `e2e.test.*`), generated, vendored, and support files. See [`tests/fixtures/time-in-test/variants/`](../../tests/fixtures/time-in-test/variants/).
+- Skipped tests, helper files without `it` or `test`, performance files (`*.perf.*`, `*.bench.*`), E2E suites (`*.e2e.*`, `e2e.test.*`), generated, vendored, and support files. See [`tests/fixtures/time-in-test/variants/`](../../tests/fixtures/time-in-test/variants/).
+
+Uses of `Date.now()` in tests are not reported. Nearly all of the ones we looked at were test data, or had enough room.
 
 ## Suppressing
 

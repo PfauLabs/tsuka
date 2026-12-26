@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use tsuka_semantic::facts::{ClockCall, FileFacts, FileKind, Location, RefKind, SymbolKey};
+use tsuka_semantic::facts::{FileFacts, FileKind, HelperDelay, Location, RefKind, SleepCall, SymbolKey};
 
 use super::{Check, list, list_names};
 use crate::index::Index;
@@ -8,15 +8,15 @@ use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
     name: "time-in-test",
-    profile: Profile::Experimental,
+    profile: Profile::Slop,
     category: "Tests",
-    summary: "Unit tests that read the real clock or wait for real time without fake timers.",
+    summary: "Unit tests that sleep for a fixed time and then check what has happened.",
     check: Check(check),
     checks_tests: true,
 };
 
-/// Test files that read the real clock or wait for real time, so they pass or fail with the machine's speed and
-/// the hour they run at. Fake timers in the file, in a setup file or in the Jest configuration silence it.
+/// Test files that sleep and then check what has happened: too short a sleep fails on a slow machine, and too long a one
+/// makes every run wait. Fake timers in the file, in a setup file or in the Jest configuration silence it.
 fn check(index: &Index<'_>) -> Vec<Finding> {
     let tests = || index.facts.files.iter().filter(|file| file.kind == FileKind::Test);
     if index.facts.fake_timers_everywhere
@@ -26,12 +26,18 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     }
     let fake_timer_helpers: BTreeSet<&SymbolKey> =
         index.facts.files.iter().flat_map(|file| file.fake_timer_helpers.iter()).collect();
-    let wait_helpers: BTreeMap<&SymbolKey, usize> = index
+    let sleep_helpers: BTreeMap<&SymbolKey, HelperDelay> = index
         .facts
         .files
         .iter()
-        .flat_map(|file| file.wait_helpers.iter().map(|helper| (&helper.key, helper.delay_param)))
+        .flat_map(|file| &file.sleep_helpers)
+        .map(|helper| (&helper.key, helper.delay))
         .collect();
+    let sleeps = |call: &&SleepCall| match sleep_helpers.get(&call.callee) {
+        Some(HelperDelay::Fixed) => true,
+        Some(&HelperDelay::Param { index, by_default }) => call.args.get(index).copied().unwrap_or(by_default),
+        None => false,
+    };
     let uses_fake_timers = |file: &FileFacts| {
         file.fake_timers
             || (!fake_timer_helpers.is_empty()
@@ -49,36 +55,24 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
     tests()
         .filter(|file| file.test_cases && !uses_fake_timers(file) && !runs_services(file))
         .filter_map(|file| {
-            let mut sites: Vec<(&Location, &str)> = file
-                .clock_reads
-                .iter()
-                .filter(|read| !(file.date_mocked && read.call == ClockCall::DateNow))
-                .map(|read| (&read.at, read.call.label()))
-                .collect();
-            for call in &file.test_delay_calls {
-                if let Some(&idx) = wait_helpers.get(&call.callee)
-                    && call.args.iter().any(|arg| arg.param == idx && !arg.raced_long)
-                {
-                    sites.push((&call.at, &call.callee.name));
-                }
-            }
-            sites.sort_by(|(a, name_a), (b, name_b)| a.cmp(b).then_with(|| name_a.cmp(name_b)));
+            let mut sites: Vec<(&Location, &str)> = file.fixed_sleeps.iter().map(|at| (at, "setTimeout")).collect();
+            sites.extend(file.sleep_calls.iter().filter(sleeps).map(|call| (&call.at, &*call.callee.name)));
+            sites.sort_unstable();
             let &(first_at, _) = sites.first()?;
             let calls: BTreeSet<&str> = sites.iter().map(|&(_, label)| label).collect();
             Some(Finding {
                 rule: &RULE,
                 key: file.path.clone(),
                 at: first_at.clone(),
-                message: format!("{} uses the real clock: {}", file.path, list_names(calls)),
+                message: format!("{} sleeps for a fixed time before it checks what happened", file.path),
                 evidence: vec![
-                    format!("calls at {}", list(sites.iter().map(|&(at, _)| at))),
+                    format!("{} at {}, each with a check right after it", list_names(calls), list(sites.iter().map(|&(at, _)| at))),
                     "neither this file, a setup file nor the test runner configuration turns on fake timers".to_owned(),
                 ],
-                fix: "turn on fake timers (`vi.useFakeTimers()`, `jest.useFakeTimers()`) and set the time the test \
-                      needs; instead of a fixed delay, wait for the event itself"
+                fix: "wait for the effect itself, as `await vi.waitFor(() => expect(...))` or `await screen.findByText(...)` \
+                      do, or turn on fake timers and advance them; remove the sleep if the effect is there without it"
                     .to_owned(),
-                legit_if: "the test measures real time on purpose, such as a benchmark or a timeout of real I/O"
-                    .to_owned(),
+                legit_if: "the test measures real time on purpose, such as a timeout of real I/O".to_owned(),
                 autofix: Vec::new(),
             })
         })

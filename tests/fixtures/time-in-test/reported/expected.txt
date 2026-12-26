@@ -1,7 +1,7 @@
-error[time-in-test]: test/clock.test.ts uses the real clock: `Date.now`, `setTimeout`
-  --> test/clock.test.ts:6:18
-   = evidence: calls at test/clock.test.ts:6:18, test/clock.test.ts:7:34
+error[time-in-test]: test/clock.test.ts sleeps for a fixed time before it checks what happened
+  --> test/clock.test.ts:9:34
+   = evidence: `setTimeout` at test/clock.test.ts:9:34, each with a check right after it
    = evidence: neither this file, a setup file nor the test runner configuration turns on fake timers
-   = fix: turn on fake timers (`vi.useFakeTimers()`, `jest.useFakeTimers()`) and set the time the test needs; instead of a fixed delay, wait for the event itself
-   = legit if: the test measures real time on purpose, such as a benchmark or a timeout of real I/O
+   = fix: wait for the effect itself, as `await vi.waitFor(() => expect(...))` or `await screen.findByText(...)` do, or turn on fake timers and advance them; remove the sleep if the effect is there without it
+   = legit if: the test measures real time on purpose, such as a timeout of real I/O
 

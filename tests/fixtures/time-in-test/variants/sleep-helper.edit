@@ -1,36 +1,75 @@
-A project wait helper (`sleep`) called with a positive delay is reported, while `sleep(0)`, long `Promise.race` timeouts, and hang-guard `rejectAfter` helpers stay silent.
+A helper that sleeps counts where a test calls it: with a delay of its own, with the one it gets, and from another file.
 
 --- src/sleep.ts
 +++
-export const sleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-export const rejectAfter = (ms: number): Promise<never> =>
-  new Promise((_resolve, reject) => setTimeout(() => reject(new Error("timeout")), ms));
-
-export class Stream {
-  sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-}
---- test/sleep-reported.test.ts
+export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+--- test/sleep.test.ts
 +++
+import { later } from "../src/clock.js";
 import { sleep } from "../src/sleep.js";
 
 declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
 
-it("sleeps for real time", async () => {
+it("sleeps", async () => {
+  let done = false;
+  later(() => (done = true));
   await sleep(50);
+  expect(done).toBe(true);
 });
---- test/sleep-silenced.test.ts
+--- test/settle.test.ts
 +++
-import { Stream, rejectAfter, sleep } from "../src/sleep.js";
+import { later } from "../src/clock.js";
 
 declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
 
-it("allows zero delay, raced timeout, hang guard, and class method under test", async () => {
+async function settle(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 50);
+  });
+}
+
+it("settles", async () => {
+  let done = false;
+  later(() => (done = true));
+  await settle();
+  expect(done).toBe(true);
+});
+--- test/act.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function act(run: () => Promise<void>): Promise<void>;
+declare function expect(value: unknown): any;
+
+it("acts", async () => {
+  let done = false;
+  later(() => (done = true));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(done).toBe(true);
+});
+--- test/yield.test.ts
++++
+import { later } from "../src/clock.js";
+import { sleep } from "../src/sleep.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("yields", async () => {
+  let done = false;
+  later(() => (done = true));
   await sleep(0);
+  expect(done).toBe(true);
+});
+
+it("races", async () => {
+  let done = false;
+  later(() => (done = true));
   await Promise.race([Promise.resolve(), sleep(5_000)]);
-  await Promise.race([Promise.resolve(), rejectAfter(50)]);
-  await new Stream().sleep(50);
+  expect(done).toBe(true);
 });

@@ -1,0 +1,11 @@
+A value that the test has put in may be the one from before the sleep.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const names = ["ann"];
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(names).toEqual(["ann"]);

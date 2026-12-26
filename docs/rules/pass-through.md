@@ -1,11 +1,11 @@
 # pass-through
 
-**Profile:** slop · **Severity:** error · **Category:** Hollow layers · **Autofix:** yes · **Worth fixing:** 47% (15/32)
+**Profile:** optional (off by default) · **Severity:** warning · **Category:** Hollow layers · **Autofix:** yes · **Worth fixing:** 47% (15/32)
 
 Catches module-level functions whose body only forwards every parameter unchanged to another function with identical parameter and return types. Chains (`A → B → C`) are reported once at the head.
 
 ```text
-error[pass-through]: `loadUser` only passes its arguments on: loadUser → getUser → findUser
+warning[pass-through]: `loadUser` only passes its arguments on: loadUser → getUser → findUser
   --> src/service.ts:7:14
    |
  7 | export const loadUser = (id: string): User => getUser(id);
@@ -19,6 +19,15 @@ error[pass-through]: `loadUser` only passes its arguments on: loadUser → getUs
 ## Fixing automatically
 
 `tsuka fix` turns public wrappers into direct re-exports (`export { target as name };`) and inlines/deletes non-exported internal wrappers whose references all stay in the same file. Exported internal wrappers and cross-file internal wrappers are left for a person.
+
+## Turning it on
+
+Its findings are right, but most of them are not worth a change, so the rule runs only when you ask for it in `tsuka.toml`:
+
+```toml
+[rules.pass-through]
+enabled = true
+```
 
 ## When it stays silent
 

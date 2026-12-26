@@ -1,0 +1,12 @@
+The sleep lets things settle before the test reads a value to compare with later on.
+
+--- test/clock.test.ts
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let count = 0;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const before = count;
+  expect(done).toBe(true);
+  later(() => count++);
+  expect(count).toBe(before);

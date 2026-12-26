@@ -1,0 +1,12 @@
+A flag that nothing shows to have been off may have been on before the sleep.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  const lease: any = later;
+  lease.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(lease.held).toBe(true);

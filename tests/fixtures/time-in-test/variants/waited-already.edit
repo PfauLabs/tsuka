@@ -1,0 +1,14 @@
+The test has waited for the event. The sleep gives something else a chance to go wrong.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  const waitFor = async (check: () => void) => check();
+  await waitFor(() => expect(done).toBeTruthy());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);

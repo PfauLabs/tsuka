@@ -1,9 +1,9 @@
 A project function with the name of a lib one is not the clock.
 
 --- test/clock.test.ts
-declare function it(name: string, body: () => Promise<void>): void;
+declare function it(name: string, body: () => Promise<void> | void): void;
 +++
-declare function it(name: string, body: () => Promise<void>): void;
+declare function it(name: string, body: () => Promise<void> | void): void;
 
 function setTimeout(resolve: (value: unknown) => void, _ms: number): void {
   resolve(undefined);

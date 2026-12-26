@@ -1,0 +1,13 @@
+A skipped test does not run.
+
+--- test/clock.test.ts
+declare function it(name: string, body: () => Promise<void> | void): void;
++++
+declare function it(name: string, body: () => Promise<void> | void): void;
+declare namespace it {
+  function skip(name: string, body: () => Promise<void> | void): void;
+}
+--- test/clock.test.ts
+it("runs later", async () => {
++++
+it.skip("runs later", async () => {

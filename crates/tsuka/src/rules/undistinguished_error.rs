@@ -6,7 +6,7 @@ use crate::{Finding, Profile, Rule};
 
 pub(super) const RULE: Rule = Rule {
     name: "undistinguished-error",
-    profile: Profile::Slop,
+    profile: Profile::Optional,
     category: OVERWIDE,
     summary: "Internal `Error` subclasses that no code tells apart from other errors.",
     check: Check(check),

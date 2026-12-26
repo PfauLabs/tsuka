@@ -1,0 +1,12 @@
+A loop that ends with the event waits for it.
+
+--- test/clock.test.ts
+  let done = false;
+  later(() => (done = true));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);
++++
+  let done = false;
+  later(() => (done = true));
+  while (!done) await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(done).toBe(true);

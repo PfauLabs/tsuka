@@ -1,0 +1,16 @@
+`waitFor` waits by itself, so a long sleep before it only costs time.
+
+--- test/poll.test.ts
++++
+import { later } from "../src/clock.js";
+
+declare function it(name: string, body: () => Promise<void>): void;
+declare function expect(value: unknown): any;
+
+it("poll", async () => {
+  let done = false;
+  later(() => (done = true));
+  const waitFor = async (check: () => void) => check();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await waitFor(() => expect(done).toBe(true));
+});
