@@ -14,6 +14,8 @@ use tsrs_vfs::FS;
 use crate::Error;
 use crate::extract::{enum_decl_of_type, key_of_declaration, resolve_alias};
 use crate::facts::{Package, SymbolKey};
+use crate::importers::{ImportedNames, UnreadImport};
+use crate::workspace;
 
 const ASSET_EXTENSIONS: &[&str] = &[
     ".json", ".css", ".scss", ".less", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".wasm", ".md", ".txt",
@@ -22,6 +24,8 @@ const ASSET_EXTENSIONS: &[&str] = &[
 const SOURCE_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".mts", ".cts"];
 const NON_SOURCE_MODULE_EXTENSIONS: &[&str] = &[".d.ts", ".d.mts", ".d.cts", ".js", ".mjs", ".cjs"];
 const EMIT_PREFIXES: &[&str] = &["dist/", "lib/", "build/", "out/"];
+
+const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 const SERVER_DEPS: &[&str] = &[
     "express",
@@ -59,6 +63,7 @@ pub(crate) fn public_declarations(
     program: &Program,
     ctx: &Context,
     files: &[P<SourceFile>],
+    unread: &[UnreadImport],
 ) -> Result<PackageSurface, Error> {
     let packages = group_by_package(root, fs, files);
     if packages.is_empty() {
@@ -73,6 +78,16 @@ pub(crate) fn public_declarations(
     let by_output = files_by_output_path(program, files);
     let collector = EntryCollector { root, fs, by_output: &by_output };
     let mut entries = Vec::new();
+    let mut imported: Vec<(P<SourceFile>, ImportedNames)> = Vec::new();
+    for import in unread {
+        if let Some(&file) = by_output.get(&import.file) {
+            imported.push((file, import.names.clone()));
+        }
+    }
+    // File-based routers call what a route file exports under the name of a method.
+    imported.extend(
+        files.iter().filter(|file| is_route_file(file.file_name())).map(|&file| (file, ImportedNames::listed(METHODS))),
+    );
     let mut cli_only_packages = BTreeSet::new();
     let mut listed = BTreeMap::new();
     for (pkg_dir, pkg_files) in &packages {
@@ -95,13 +110,21 @@ pub(crate) fn public_declarations(
         if is_cli_only_manifest(&manifest) {
             cli_only_packages.insert(rel.unwrap_or("").to_owned());
         }
+        // With `exports`, only the paths it lists can be imported, and those are entries already.
+        if is_root && manifest.get("exports").is_none() {
+            let package = manifest.get("name").and_then(Value::as_str).unwrap_or("");
+            imported.extend(workspace::imports_of(package, pkg_dir, fs).into_iter().filter_map(|(names, path)| {
+                let path = if path.is_empty() { "index" } else { &path };
+                Some((resolve_entry(pkg_dir, path, &by_output)?, names))
+            }));
+        }
         if nested && private {
             continue;
         }
         collector.collect(pkg_dir, is_ancestor, &manifest, private, pkg_files, &mut entries);
     }
 
-    if entries.is_empty() {
+    if entries.is_empty() && imported.is_empty() {
         return Ok(PackageSurface {
             public: BTreeSet::new(),
             public_inputs: BTreeSet::new(),
@@ -122,6 +145,11 @@ pub(crate) fn public_declarations(
             collect_exports(root, &mut checker, module, &mut visited, &mut public, &mut exported);
         }
     }
+    for (file, names) in imported {
+        if let Some(module) = file.symbol() {
+            collect_imported(root, &mut checker, module, &names, &mut public, &mut exported);
+        }
+    }
     let mut exposure = Exposure {
         root,
         checker: &mut checker,
@@ -133,6 +161,10 @@ pub(crate) fn public_declarations(
     };
     exposure.run(exported);
     Ok(PackageSurface { public, public_inputs, cli_only_packages, packages: listed })
+}
+
+fn is_route_file(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| matches!(name, "route.ts" | "route.tsx"))
 }
 
 /// The packages that may be missing: no place for code that this one needs.
@@ -252,15 +284,17 @@ impl EntryCollector<'_> {
     ) {
         let mut groups: Vec<Vec<&str>> = Vec::new();
         let mut root_group = Vec::new();
+        // Package managers put the fields of `publishConfig` in place of the ones beside it when they publish.
+        let manifests = [Some(manifest), manifest.get("publishConfig")];
         for field in ["main", "module", "types", "typings"] {
-            if let Some(value) = manifest.get(field) {
+            for value in manifests.into_iter().flatten().filter_map(|manifest| manifest.get(field)) {
                 collect_strings(value, &mut root_group);
             }
         }
         if !root_group.is_empty() {
             groups.push(root_group);
         }
-        if let Some(exports) = manifest.get("exports") {
+        for exports in manifests.into_iter().flatten().filter_map(|manifest| manifest.get("exports")) {
             collect_export_groups(exports, &mut groups);
         }
 
@@ -521,6 +555,28 @@ fn collect_exports(
             if target.flags().intersects(SymbolFlags::NamespaceModule | SymbolFlags::ValueModule) {
                 collect_exports(root, checker, target, visited, public, exported);
             }
+        }
+    }
+}
+
+/// Adds what code that is not checked imports from `module` by name to `public`.
+fn collect_imported(
+    root: &str,
+    checker: &mut Checker,
+    module: P<Symbol>,
+    names: &ImportedNames,
+    public: &mut BTreeSet<SymbolKey>,
+    exported: &mut Vec<P<Symbol>>,
+) {
+    for export in checker.get_exports_of_module_exported(module) {
+        if matches!(names, ImportedNames::Listed(names) if !names.iter().any(|name| name == export.name())) {
+            continue;
+        }
+        let target = resolve_alias(checker, export);
+        if let Some(key) = target.declarations().first().and_then(|&declaration| key_of_declaration(root, declaration))
+            && public.insert(key)
+        {
+            exported.push(target);
         }
     }
 }

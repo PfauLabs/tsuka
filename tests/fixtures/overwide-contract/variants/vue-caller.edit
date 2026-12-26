@@ -1,0 +1,11 @@
+A `.vue` file calls `greet`. The checker does not read it, so what it passes is unknown.
+
+--- src/Greeting.vue
++++
+<script setup lang="ts">
+import { greet } from "./users.js";
+
+const text = greet(null);
+</script>
+
+<template>{{ text }}</template>

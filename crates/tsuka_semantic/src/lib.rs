@@ -12,6 +12,7 @@ mod extract;
 pub mod facts;
 mod importers;
 mod overlay;
+mod workspace;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -162,7 +163,14 @@ fn analyze_here(
     diagnostics: Diagnostics,
 ) -> Result<(ProgramFacts, Vec<TypeError>), Error> {
     let (loaded, outside) = load_own_files(root, options, overlay)?;
-    let surface = entry::public_declarations(&loaded.root, &*loaded.fs, &loaded.program, &loaded.ctx, &loaded.files)?;
+    let surface = entry::public_declarations(
+        &loaded.root,
+        &*loaded.fs,
+        &loaded.program,
+        &loaded.ctx,
+        &loaded.files,
+        &outside.unread,
+    )?;
     let (mut files_facts, mut raw_errors) = extract_facts(&loaded, &surface.public, options, diagnostics)?;
     let fake_timers_everywhere = fake_timers_everywhere(&loaded.root, &*loaded.fs);
     let project: BTreeSet<String> = files_facts.iter().map(|facts| facts.path.clone()).collect();
@@ -199,6 +207,7 @@ fn extract_facts(
     let structural_owners = OnceLock::new();
     let host = importers::Host::new(Arc::clone(&loaded.fs), &loaded.root);
     let modules = importers::Modules::new(&host, loaded.program.options());
+    let compiler_options = loaded.program.options();
     let own_module = |specifier: &str, containing: &str| {
         modules
             .resolve(specifier, containing)
@@ -212,8 +221,8 @@ fn extract_facts(
             root: &loaded.root,
             public,
             outside: loaded.outside,
-            no_unchecked_indexed_access: loaded.program.options().no_unchecked_indexed_access
-                == tsrs_core::Tristate::True,
+            no_unchecked_indexed_access: compiler_options.no_unchecked_indexed_access == tsrs_core::Tristate::True,
+            strict_null_checks: compiler_options.get_strict_option_value(compiler_options.strict_null_checks),
             code: options.code && !loaded.outside,
             own_module: &own_module,
             files: &loaded.files,
@@ -320,6 +329,8 @@ struct Outside {
     /// The project's files, and the importers, that declare globals or augment modules. A program has only its roots
     /// and what they import, so without these roots an outside file sees other types than in the project.
     ambient: Vec<String>,
+    /// What files that the checker cannot read import from the project.
+    unread: Vec<importers::UnreadImport>,
 }
 
 /// Builds a program for each batch of importers and visits it with its files that are neither in the project
@@ -477,7 +488,7 @@ fn load_own_files(
     } else {
         ambient_files(&root, &program).into_iter().chain(found.ambient).collect()
     };
-    let outside = Outside { importers: found.files, ambient };
+    let outside = Outside { importers: found.files, ambient, unread: found.unread };
     Ok((LoadedProgram { root, fs, ctx: Context::default(), files, outside: false, program }, outside))
 }
 

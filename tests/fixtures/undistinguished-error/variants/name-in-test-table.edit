@@ -1,0 +1,23 @@
+A test compares the name of the error with a row of a table.
+
+--- test/find.test.ts
++++
+import { find } from "../src/main.js";
+
+declare function it(name: string, body: () => void): void;
+declare function expect(value: unknown): { toBe(expected: unknown): void };
+
+const cases = [
+  { id: "x", error: "NotFoundError" },
+  { id: "", error: "ValidationError" },
+];
+
+it("TimeoutError", () => {
+  for (const row of cases) {
+    try {
+      find(row.id);
+    } catch (error) {
+      expect((error as Error).name).toBe(row.error);
+    }
+  }
+});

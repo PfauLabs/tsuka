@@ -41,7 +41,7 @@ fn check(index: &Index<'_>) -> Vec<Finding> {
                     })))
     };
     tests()
-        .filter(|file| file.test_cases && !uses_fake_timers(file))
+        .filter(|file| file.test_cases && !file.real_services && !uses_fake_timers(file))
         .filter_map(|file| {
             let mut sites: Vec<(&Location, &str)> = file
                 .clock_reads

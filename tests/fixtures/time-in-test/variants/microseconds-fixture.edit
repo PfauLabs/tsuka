@@ -1,0 +1,10 @@
+The current time in microseconds is a property of a row.
+
+--- test/clock.test.ts
+  const before = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = performance.now();
+  if (stamp() < before || performance.now() < started) throw new Error("the clock went back");
++++
+  const row = { start_time: Date.now() * 1000 };
+  if (!row.start_time) throw new Error("no time");

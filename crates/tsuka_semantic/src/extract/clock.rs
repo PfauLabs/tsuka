@@ -238,6 +238,9 @@ impl Extractor<'_> {
         if numeric_args.is_empty() {
             return;
         }
+        if polls(call) {
+            return;
+        }
         let Some(symbol) = pre_resolved.or_else(|| self.resolve(name)).filter(|&sym| !declared_in_libs(sym)) else {
             return;
         };
@@ -271,6 +274,9 @@ impl Extractor<'_> {
         if delay.kind() == Kind::NumericLiteral && delay.text() == "0" {
             return false;
         }
+        if self.defaults_to_zero(delay) || polls(call) {
+            return false;
+        }
         if timer == Timer::Interval {
             return true;
         }
@@ -278,6 +284,15 @@ impl Extractor<'_> {
             return false;
         }
         !(const_number(delay).is_some_and(|ms| ms >= 1_000.0) && self.raced_timeout(call, promised))
+    }
+
+    /// Whether `delay` is a parameter with the default `0`: `tick = (ms = 0) => ...`. Calls that pass a longer delay count
+    /// on their own.
+    fn defaults_to_zero(&mut self, delay: P<Node>) -> bool {
+        delay.kind() == Kind::Identifier
+            && self.resolve_decl(delay).is_some_and(|declaration| {
+                declaration.kind() == Kind::Parameter && declaration.initializer().and_then(const_number) == Some(0.0)
+            })
     }
 
     fn raced_timeout(&mut self, call: P<Node>, promised: bool) -> bool {
@@ -385,6 +400,12 @@ impl Extractor<'_> {
                                 && const_number(other) == Some(1000.0) =>
                         {
                             state.in_seconds = true;
+                            node = parent;
+                        }
+                        // Microseconds. A number this large only labels a row.
+                        Kind::AsteriskToken
+                            if !state.narrow_offset && !state.in_seconds && const_number(other) == Some(1000.0) =>
+                        {
                             node = parent;
                         }
                         Kind::PlusToken | Kind::MinusToken => {
@@ -635,6 +656,43 @@ fn const_number_capped(node: P<Node>, depth: u32) -> Option<f64> {
         }
         _ => None,
     }
+}
+
+/// Whether a wait is the step of a loop that ends as soon as its condition holds: `while (!ready()) await sleep(5)`. The
+/// test waits for the event, not for the time. A loop that only counts does not check anything.
+fn polls(wait: P<Node>) -> bool {
+    std::iter::successors(wait.parent(), |node| node.parent()).take_while(|node| !is_test_body(*node)).any(|node| {
+        match node.kind() {
+            Kind::WhileStatement | Kind::DoStatement => {
+                let endless = node.expression().is_none_or(|condition| condition.kind() == Kind::TrueKeyword);
+                !endless || may_leave(node)
+            }
+            Kind::ForStatement => {
+                let counts = node.as_for_statement().condition().is_some_and(is_comparison);
+                !counts || may_leave(node)
+            }
+            _ => false,
+        }
+    })
+}
+
+/// `it("...", async () => { ... })`: a loop around it repeats the test.
+fn is_test_body(node: P<Node>) -> bool {
+    node.kind() == Kind::CallExpression && node.expression().is_some_and(is_test_case_callee)
+}
+
+fn is_comparison(condition: P<Node>) -> bool {
+    condition.kind() == Kind::BinaryExpression
+        && !matches!(
+            condition.as_binary_expression().operator_token.kind(),
+            Kind::AmpersandAmpersandToken | Kind::BarBarToken
+        )
+}
+
+/// Whether a `break` or `return` may end the loop.
+fn may_leave(node: P<Node>) -> bool {
+    matches!(node.kind(), Kind::BreakStatement | Kind::ReturnStatement)
+        || (!ast::is_function_like(node) && node.for_each_child(&mut |child| may_leave(child)))
 }
 
 /// A `setTimeout` callback that rejects, throws, aborts or kills a child process is a hang timeout guard, not a
