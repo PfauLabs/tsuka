@@ -144,7 +144,7 @@ function main() {
       `$1="https://raw.githubusercontent.com/PfauLabs/tsuka/v${version}/$2"`
     )
     .replace(
-      /\((docs\/rules\/[^)]+|AGENTS\.md|LICENSE)\)/g,
+      /\((docs\/[^)]+|AGENTS\.md|LICENSE)\)/g,
       `(https://github.com/PfauLabs/tsuka/blob/v${version}/$1)`
     );
   fs.writeFileSync(path.join(mainOutDir, "README.md"), readme, "utf8");

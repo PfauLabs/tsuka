@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.jpg" alt="tsuka — Compiler-grade anti-slop linter for TypeScript." width="900" />
+  <img src="assets/banner.jpg" alt="tsuka" width="900" />
 </p>
 
 <p align="center">
@@ -11,42 +11,288 @@
 </p>
 
 <p align="center">
+  <a href="#what-it-catches-that-tsc-and-eslint-miss">Examples</a> ·
   <a href="#install">Install</a> ·
-  <a href="#measured-on-989k-lines-of-typescript">Benchmarks</a> ·
-  <a href="#coding-agents--ci">Coding agents</a> ·
+  <a href="#running-in-ci">CI</a> ·
+  <a href="#on-real-typescript-repositories">Repos</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#what-it-catches">What it catches</a> ·
-  <a href="#configuration--suppressions">Config</a>
+  <a href="#configuration-and-suppressions">Config</a> ·
+  <a href="#limitations-and-when-to-skip-it">Limitations</a>
 </p>
 
-> **`tsc --noEmit` passes. ESLint is silent. Every test is green — and cross-file bloat still ships.**
+tsuka is a whole-program TypeScript linter built in Rust on [`tsrs`](https://github.com/oxc-project/tsrs) (TypeScript 7). It type-checks a `tsconfig.json` project across files and tests to catch cross-file bugs and bloat that `tsc`, Oxlint, Biome, and ESLint miss.
 
-`tsc`, Oxlint, Biome, and ESLint inspect one file at a time; Knip finds dead exports. Coding agents fail *between* files: optional parameters every caller passes non-null, copy-pasted logic with renamed locals, hollow wrappers, unreferenced config fields, and blocking sync I/O hidden behind async helpers. LLM reviewers are slow, pricey, and say something different on every run.
+We built it for code written by coding agents, and ended up running it on our own hand-written TypeScript too because the same problems turn up in both.
 
-**tsuka** type-checks your whole `tsconfig.json` project in Rust on [`tsrs`](https://github.com/oxc-project/tsrs) (TypeScript 7) and **proves cross-file defects and AI-generated bloat deterministically**:
+## What it catches that tsc and ESLint miss
 
-- **Sees the whole program** — traces calls, types, and `package.json` entry points across every file, including tests and callers outside `tsconfig.json`.
-- **Zero LLMs, byte-identical output** — **0.19s** on `valibot` (59K LOC), **0.44s** on `Roo-Code` (80K LOC, full `node_modules`), **0.73s** on `outline` (286K LOC), **19.8s** on `vscode` (4.69M LOC).
-- **Prebuilt native binary** — runs directly via `npx @pfaulabs/tsuka` on macOS, Linux, and Windows with Node 18+ and no Rust toolchain.
-- **Verified `tsuka fix`** — narrows overwide types and dead null guards, deletes write-only state and unused contract members, and verifies every batch in memory with `tsrs`.
+### Nullable parameters no caller ever passes null
 
-<p align="center">
-  <img src="assets/demo.gif" width="900" alt="tsc and eslint pass with 0 warnings, then tsuka check catches overwide-contract and semantic-clone on Roo-Code, and tsuka fix narrows optional parameters and dead null guards verified in memory with tsrs">
-</p>
+In `src/users.ts`, `formatDisplayName` accepts `User | null` and guards for it:
+
+```ts
+export interface User {
+  id: string;
+  name: string;
+}
+
+export function formatDisplayName(user: User | null): string {
+  if (user == null) return "anonymous";
+  return user.name.trim();
+}
+```
+
+Every call site in the repo lives in `src/profile.ts`, and none of them pass `null`:
+
+```ts
+import { formatDisplayName, type User } from "./users";
+
+export function renderHeader(user: User): string {
+  return formatDisplayName(user);
+}
+
+export function renderCard(user: User): string {
+  return formatDisplayName(user);
+}
+```
+
+A single-file linter has no way to know whether some other module passes `null`. tsuka checks all callers across the project (tests and files outside `tsconfig.json` that import it) and checks that `formatDisplayName` is not exported from `package.json`:
+
+```text
+error[overwide-contract]: `user` of `formatDisplayName` admits `null` or `undefined`, but no call passes either
+  --> src/users.ts:6:35
+   |
+ 6 | export function formatDisplayName(user: User | null): string {
+   |                                   ^^^^^^^^^^^^^^^^^
+   = evidence: 2 calls, tests included, pass a value whose type rules out `null` and `undefined`: src/profile.ts:4:10, src/profile.ts:8:10
+   = evidence: `formatDisplayName` is not passed around as a value and is not reachable from an entry point
+   = evidence: these checks of `user` are then dead: src/users.ts:7:7
+   = fix: remove `null` and `undefined` from the type of `user`, and remove the checks
+   = legit if: callers outside the project leave it out; then export `formatDisplayName` from an entry point
+```
+
+Running `tsuka fix` drops `| null` and deletes the dead `if (user == null)` check after re-checking the edit with `tsrs`.
+
+### Copy-pasted functions across files
+
+When an agent writes a helper in `src/cart/total.ts` without noticing `formatPrice` already exists in `src/billing/price.ts`, local variable names usually differ so grep misses it. tsuka compares normalized bodies after resolving imports, so two functions that happen to look alike while calling different modules do not match.
+
+```ts
+// src/billing/price.ts
+export function formatPrice(amount: number, currency: string): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const sign = safe < 0 ? "-" : "";
+  const rounded = Math.round(Math.abs(safe) * 100) / 100;
+  return `${sign}${currency.trim().toUpperCase()} ${rounded.toFixed(2)}`;
+}
+
+// src/cart/total.ts
+export function showTotal(value: number, unit: string): string {
+  const clean = Number.isFinite(value) ? value : 0;
+  const prefix = clean < 0 ? "-" : "";
+  const cents = Math.round(Math.abs(clean) * 100) / 100;
+  return `${prefix}${unit.trim().toUpperCase()} ${cents.toFixed(2)}`;
+}
+```
+
+```text
+error[semantic-clone]: `showTotal` repeats the logic of `formatPrice` in src/billing/price.ts
+  --> src/cart/total.ts:1:17
+   |
+ 1 | export function showTotal(value: number, unit: string): string {
+   |                 ^^^^^^^^^
+   = evidence: with locals renamed, the parameters and body match `formatPrice` at src/billing/price.ts:1:17; both use the same declarations
+   = fix: call `formatPrice` from `src/billing/price.ts` instead, and remove `showTotal`
+   = legit if: the copies are meant to change apart, for example in features owned by different teams
+```
+
+### More examples
+
+<details>
+<summary><img src="https://img.shields.io/static/v1?label=error&message=time-in-test&color=dc2626&style=flat-square" alt="error: time-in-test"> &nbsp;<b>Fixed sleeps in unit tests</b></summary>
+
+<br>
+
+Unit tests that sleep for a fixed delay before asserting on a state change get flagged when fake timers are off. Integration tests, E2E suites, and checks that nothing happened are left alone.
+
+```ts
+// test/queue.test.ts
+test("flushes pending jobs", async () => {
+  let flushed = false;
+  setTimeout(() => { flushed = true; }, 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(flushed).toBe(true);
+});
+```
+
+```text
+error[time-in-test]: test/queue.test.ts sleeps for a fixed time before it checks what happened
+  --> test/queue.test.ts:7:34
+   |
+ 7 |   await new Promise((resolve) => setTimeout(resolve, 50));
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: `setTimeout` at test/queue.test.ts:7:34, each with a check right after it
+   = evidence: neither this file, a setup file nor the test runner configuration turns on fake timers
+   = fix: wait for the effect itself, as `await vi.waitFor(() => expect(...))` or `await screen.findByText(...)` do, or turn on fake timers and advance them; remove the sleep if the effect is there without it
+   = legit if: the test measures real time on purpose, such as a timeout of real I/O
+```
+
+</details>
+
+<details>
+<summary><img src="https://img.shields.io/static/v1?label=warning&message=blocking-in-async&color=ca8a04&style=flat-square" alt="warning: blocking-in-async"> &nbsp;<b>Blocking Node I/O hidden behind another file</b></summary>
+
+<br>
+
+`src/templates.ts` has a plain synchronous helper:
+
+```ts
+import { readFileSync } from "node:fs";
+
+export function loadTemplate(name: string): string {
+  return readFileSync(`templates/${name}.html`, "utf8");
+}
+```
+
+`src/server.ts` calls it from an async handler:
+
+```ts
+import { loadTemplate } from "./templates";
+
+export async function handleRequest(name: string): Promise<string> {
+  return loadTemplate(name);
+}
+```
+
+tsuka follows up to four synchronous hops out of async code and reports once on the leaf helper so one blocking function does not spam every caller.
+
+```text
+warning[blocking-in-async]: sync `loadTemplate` blocks the event loop via `fs.readFileSync` when called from async code
+  --> src/templates.ts:3:17
+   |
+ 3 | export function loadTemplate(name: string): string {
+   |                 ^^^^^^^^^^^^
+   = evidence: reached from async callers: `handleRequest`
+   = evidence: call chain: handleRequest → loadTemplate
+   = evidence: src/templates.ts:4:10: `fs.readFileSync`
+   = fix: make `loadTemplate` async and use the async equivalents (`fs.readFileSync` → `fs/promises.readFile`)
+   = legit if: this runs once during startup or in a short-lived CLI script where blocking the event loop is fine
+```
+
+CLI packages and worker threads are skipped.
+
+</details>
+
+<details>
+<summary><img src="https://img.shields.io/static/v1?label=warning&message=stringly-matched-error&color=ca8a04&style=flat-square" alt="warning: stringly-matched-error"> &nbsp;<b>Catch blocks matching project error messages by text</b></summary>
+
+<br>
+
+`src/session.ts` throws a plain `Error`, and `src/handler.ts` branches on its message text. tsuka follows `throw` and `reject` sites up to six hops across files and only reports checks that match a project-thrown string:
+
+```ts
+// src/session.ts
+export function openSession(token: string): string {
+  if (!token) {
+    throw new Error("rate limited: retry after 30s");
+  }
+  return token;
+}
+
+// src/handler.ts
+export function connect(token: string): number {
+  try {
+    openSession(token);
+    return 200;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("rate limited")) {
+      return 429;
+    }
+    throw err;
+  }
+}
+```
+
+```text
+warning[stringly-matched-error]: distinguishes errors from `openSession` by matching message text `"rate limited"` with `includes`
+  --> src/handler.ts:8:33
+   |
+ 8 |     if (err instanceof Error && err.message.includes("rate limited")) {
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = evidence: matches thrown message at src/session.ts:3:5
+   = evidence: error messages are prose for humans: rewording the message silently breaks this branch
+   = fix: throw a dedicated `Error` subclass (or attach a typed `code` field) from `openSession` and check it instead of matching the message text
+   = legit if: the error text originates outside this project and exposes no error class or code to match on
+```
+
+</details>
+
+<details>
+<summary><img src="https://img.shields.io/static/v1?label=warning&message=repeated-logic&color=ca8a04&style=flat-square" alt="warning: repeated-logic"> &nbsp;<b>Functions copied and edited in a few places</b></summary>
+
+<br>
+
+When code is copied and tweaked in a few places, exact clone checks miss it. `repeated-logic` lines up the bodies and names each difference. It also catches shared statement or JSX blocks and code that writes out an existing helper:
+
+```ts
+// src/durations.ts
+export function parseMinutes(text: string): number | undefined {
+  const trimmed = text.trim();
+  const match = /^(\d+)\s*m$/.exec(trimmed);
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return value * 60;
+}
+
+export function parseHours(text: string): number | undefined {
+  const trimmed = text.trim();
+  const match = /^(\d+)\s*h$/.exec(trimmed);
+  if (!match) return undefined;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return value * 3600;
+}
+```
+
+```text
+warning[repeated-logic]: `parseMinutes` and `parseHours` are the same code but for 2 places
+  --> src/durations.ts:1:17
+   |
+ 1 | export function parseMinutes(text: string): number | undefined {
+   |                 ^^^^^^^^^^^^
+   = evidence: 40 of the 42 nodes of `parseMinutes` are in all of them
+   = evidence: src/durations.ts:10:17: `parseHours` has `/^(\d+)\s*h$/` for `/^(\d+)\s*m$/`, `3600` for `60`
+   = fix: write the code once, as a function that takes a value for `/^(\d+)\s*m$/`, a value for `60` in this file, and call it from each
+   = legit if: the functions are alike by chance and each will change for reasons of its own
+```
+
+</details>
+
+### Rules and profiles
+
+Rules are split into four profiles, with everything except `optional` on by default:
+
+- `--profile slop` (errors by default): `overwide-contract`, `semantic-clone`, and `time-in-test`. Good starting point for a CI gate.
+- `--profile architecture` (warnings by default): `module-cycle`, `field-leak`, and `single-impl-abstraction`.
+- `--profile experimental` (warnings by default): newer whole-program checks still being tuned on the corpus, such as blocking sync I/O in async code, string-matched errors, near-duplicate logic (`repeated-logic`), dead state and config fields, unpaired events, overwide unions, and stub implementations.
+- `--profile optional` (warnings, off by default): `pass-through` and `undistinguished-error`. Their findings are right, though fewer than half are worth changing, so turn one on in `tsuka.toml` or pass `--profile all`.
+
+See [`docs/rules.md`](docs/rules.md) for the full rule catalog and individual rule pages.
 
 ## Install
 
-Prebuilt native binaries ship on npm for **macOS** (arm64, x64), **Linux** (x64, arm64 glibc), and **Windows** (x64) — works on Node 18+ against any `tsconfig.json` with no Rust toolchain needed:
+Prebuilt native binaries ship on npm for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64). tsuka runs on Node 18+ with no Rust toolchain and works with or without a `tsconfig.json`.
 
 ```bash
 # Run directly (macOS / Linux / Windows)
-npx @pfaulabs/tsuka check --profile slop   # only the 4 slop rules
-npx @pfaulabs/tsuka check                  # all 24 rules (slop errors + warnings)
-npx @pfaulabs/tsuka fix --dry-run          # preview mechanical fixes verified by tsrs
+npx @pfaulabs/tsuka check --profile slop   # error rules only
+npx @pfaulabs/tsuka check                  # slop errors + default warnings
+npx @pfaulabs/tsuka fix --dry-run          # preview mechanical fixes
 npx @pfaulabs/tsuka fix                    # apply fixes
 ```
 
-Or add it as a project devDependency with npm, pnpm, or Bun:
+Or install it as a devDependency:
 
 ```bash
 npm install -D @pfaulabs/tsuka   # then `npx tsuka check`
@@ -54,49 +300,67 @@ pnpm add -D @pfaulabs/tsuka      # then `pnpm tsuka check`
 bun add -d @pfaulabs/tsuka       # then `bunx tsuka check`
 ```
 
+`tsuka fix` automates mechanical cleanup for `overwide-contract`, `write-only-state`, `unused-contract-member`, overridden defaults in `invariant-argument`, `pass-through` (when enabled), and stale suppressions. It checks candidate edits in memory with `tsrs`, drops any edit that breaks type checking, and writes the remaining changes once. Pass `--allow-dirty` if your git working tree has uncommitted or untracked files.
+
 <details>
-<summary><b>Nix, Cargo, standalone archives &amp; CLI flags</b></summary>
+<summary><b>Nix, Cargo from source, standalone archives &amp; CLI flags</b></summary>
 
-**Nix (binary cache via `pfaulabs.cachix.org`):**
-
-```bash
-nix run github:PfauLabs/tsuka -- check .
-```
-
-**Cargo (from source):**
-
-```bash
-cargo install --git https://github.com/PfauLabs/tsuka tsuka
-```
-
-**Standalone binaries:** prebuilt `.tar.gz` (macOS / Linux) and `.zip` (Windows x64) archives with `SHA256SUMS.txt` are attached to every [GitHub Release](https://github.com/PfauLabs/tsuka/releases).
-
-**Useful flags:**
-
-```bash
-tsuka check path/to/pkg --only overwide-contract,semantic-clone
-tsuka check . --ignore type-clone,module-cycle
-tsuka check . --format json
-tsuka check . --format sarif > tsuka.sarif
-tsuka check . --write-baseline tsuka-baseline.json
-tsuka check . --baseline tsuka-baseline.json
-tsuka fix . --only overwide-contract --allow-dirty
-```
-
-Supports `--profile` (`slop`, `architecture`, `experimental`, `optional`, `all`), `--only`, `--ignore`, `--format` (`text`, `json`, `sarif`), `--color` (`auto`, `always`, `never`), `--baseline`, `--write-baseline`, `--dry-run`, and `--allow-dirty`. Exit codes: `0` clean, `1` findings, `2` config or I/O error.
+- Nix (binary cache via `pfaulabs.cachix.org`): `nix run github:PfauLabs/tsuka -- check .`
+- Cargo from source: `cargo install --git https://github.com/PfauLabs/tsuka --locked tsuka`
+- Standalone archives: `.tar.gz` (macOS, Linux) and `.zip` (Windows x64) with `SHA256SUMS.txt` on every [GitHub Release](https://github.com/PfauLabs/tsuka/releases)
+- Full CLI flags, exit codes, and `tsuka.toml` options: [`docs/configuration.md`](docs/configuration.md)
 
 </details>
 
-## Measured on 989K lines of TypeScript
+## Running in CI
 
-Measured across **17 real-world TypeScript repositories** (**989K LOC** of production TypeScript), after tuning and hand-labeling **700 findings** across a 41-project corpus. Speed (`v0.3.1`, all 17 rules, Apple Silicon): `valibot` (59K LOC) in **0.19s**, `continue/core` (87K LOC) in **0.22s**, `Roo-Code` (80K LOC, full `node_modules`) in **0.44s**, `outline` (286K LOC, source-only) in **0.73s**.
+The GitHub Action pulls the tagged release, runs `tsuka check`, and posts findings as pull request annotations:
+
+```yaml
+- uses: actions/checkout@v7
+- run: npm ci
+- uses: PfauLabs/tsuka@vX.Y.Z
+  with:
+    profile: slop
+    # path: packages/api                      # project directory, `.` by default
+    # only: overwide-contract,semantic-clone
+    # ignore: type-clone
+    # baseline: tsuka-baseline.json           # fail only on new findings
+    # sarif: tsuka.sarif                      # upload with github/codeql-action/upload-sarif
+    # fail-on-findings: false                 # annotate PR without failing the step
+```
+
+Put shared rule settings in `tsuka.toml` so local runs and CI agree, and leave `with:` for CI-only inputs like `sarif`.
+
+On an existing codebase, record current findings once to fail CI only on new ones. Baseline entries hash the rule and declaration key instead of line numbers, so unrelated edits above a finding keep the baseline valid:
+
+```bash
+tsuka check . --write-baseline tsuka-baseline.json
+tsuka check . --baseline tsuka-baseline.json
+```
+
+## On real TypeScript repositories
+
+Wall times measured locally on Apple Silicon:
+
+| Repository | Size | Wall time | Version / notes |
+|---|---:|---:|---|
+| `fabian-hiller/valibot` (`library`) | 59K LOC | 0.19s | `v0.3.1`, 17 rules |
+| `continuedev/continue` (`core`) | 87K LOC | 0.22s | `v0.3.1`, 17 rules |
+| `RooCodeInc/Roo-Code` (`src`) | 80K LOC | 0.44s | `v0.3.1`, 17 rules, full `node_modules` |
+| `outline/outline` | 286K LOC | 0.73s | `v0.3.1`, 17 rules, source-only |
+| `microsoft/vscode` | 4.69M LOC | 8.7s | `v0.5.1`, 4.9 GB peak RAM |
+
+We track a 17-repository corpus (989K LOC of production TypeScript) across reference libraries, apps, and agent-written repos. The density chart below comes from `tsuka 0.3.1` (17 rules):
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/leaderboard-dark.png">
-    <img src="assets/leaderboard-light.png" width="880" alt="Findings per 1,000 lines of TypeScript across 17 real repositories (989K LOC)">
+    <img src="assets/leaderboard-light.png" width="840" alt="Findings per 1,000 lines of TypeScript across 17 real repositories (tsuka 0.3.1, 989K LOC)">
   </picture>
 </p>
+
+After reviewing findings from those 17 repos in `tsuka 0.6.2`, we fixed the false positives that turned up and moved `pass-through` and `undistinguished-error` to the `optional` profile (off by default).
 
 <details>
 <summary><b>Full 17-repository corpus &amp; how many findings are worth fixing</b></summary>
@@ -121,7 +385,7 @@ Measured across **17 real-world TypeScript repositories** (**989K LOC** of produ
 | [`browserbase/stagehand`](https://github.com/browserbase/stagehand) (`packages/cli`) | agent | 14.4 | 13 | 0.91 | 4 | 0.04s |
 | [`RooCodeInc/Roo-Code`](https://github.com/RooCodeInc/Roo-Code) (`src`) | agent | 80.5 | 74 | 0.92 | 14 | 0.25s |
 
-How many findings are worth fixing, by rule. AI reviewers read the code behind 671 findings of 19 rules in 17 open-source projects; the table counts the ones that this version still reports. The first round of reviews led to fixes in the rules, so expect a little less on your code. Rules with fewer than 9 judged findings are left out:
+AI reviewers read the code behind 671 findings across 19 rules in those 17 open-source projects; the table counts what `0.6.2` still reports. The first round of reviews led to fixes in the rules, so expect slightly lower numbers on new code. Rules with fewer than 9 judged findings are left out:
 
 | Rule | Profile | Judged | Worth fixing | Matter of taste | Fine as it is | False |
 |---|---|---:|---:|---:|---:|---:|
@@ -142,51 +406,9 @@ How many findings are worth fixing, by rule. AI reviewers read the code behind 6
 | `field-leak` | `architecture` | 10 | **40%** | 40% | 20% | 0% |
 | `undistinguished-error` | `optional` | 9 | **33%** | 67% | 0% | 0% |
 
-`time-in-test` was judged apart, by two reviewers for each finding, in 20 other projects that it was not tuned on.
+`time-in-test` was judged separately, by two reviewers per finding, across 20 other projects it was not tuned on.
 
-`repeated-logic` was judged apart too, on 934 findings: about **76%** worth fixing, 71% in the six projects judged last.
-
-</details>
-
-## Coding agents &amp; CI
-
-Every finding (`--format json`) is structured as a repair contract — `evidence`, `fix`, `legit_if`, a `fixable` flag, a ready-to-paste `suppress` comment, and a line-free `fingerprint` (or `--format sarif` for GitHub Code Scanning).
-
-Install the [**deslop-linters** agent plugin](https://github.com/PfauLabs/linters-agent-plugins) once for Claude Code, Codex, and Antigravity so coding agents run `tsuka fix` first and repair structural defects instead of muting warnings:
-
-```bash
-# Claude Code
-claude plugin install deslop-linters --marketplace PfauLabs/linters-agent-plugins
-# Codex
-codex plugin marketplace add PfauLabs/linters-agent-plugins && codex plugin add deslop-linters@deslop-linters
-# Antigravity
-agy plugin install https://github.com/PfauLabs/linters-agent-plugins
-```
-
-Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
-
-> After TypeScript changes, run `npx @pfaulabs/tsuka check --format json` and fix what it reports (or add `// tsuka-ignore[<rule>]: <reason>` only when `legit if` holds).
-
-<details>
-<summary><b>GitHub Action</b></summary>
-
-```yaml
-- uses: actions/checkout@v7
-- run: npm ci
-- uses: PfauLabs/tsuka@vX.Y.Z
-  # with:
-  #   path: packages/api                      # the project, `.` by default
-  #   profile: slop                           # every rule but the optional ones by default
-  #   only: overwide-contract,semantic-clone  # run just these rules
-  #   ignore: type-clone                      # skip these rules
-  #   baseline: tsuka-baseline.json           # accept the findings in this file
-  #   sarif: tsuka.sarif                      # a report for github/codeql-action/upload-sarif
-  #   fail-on-findings: false                 # report without failing the step
-```
-
-Set up the rules in `tsuka.toml`, so that local runs and CI agree, and leave `with:` for what only CI needs, such as `sarif`.
-
-The tag is the tsuka release to run. Findings become annotations on the pull request and fail the step. Settings from `tsuka.toml` apply, and `with:` overrides them.
+`repeated-logic` was also judged separately on 934 findings: about **76%** worth fixing, and 71% across the six projects judged last.
 
 </details>
 
@@ -199,68 +421,63 @@ The tag is the tsuka release to run. Findings become annotations on the pull req
   </picture>
 </p>
 
-- **Published packages stay safe.** Reads `package.json` (`exports` including prefix wildcards, `main`, `module`, `types`, monorepo workspaces, and enclosing manifests for sub-project `tsconfig.json`s) plus types reachable from exported surfaces so library APIs never get closed-world findings; CLI-only `bin` apps (without `exports` or server/MCP deps) are handled accordingly.
-- **Tests and callers outside `tsconfig.json` count.** Tests count as real call-site variation (`*.test-d.*` type tests and `e2e.*` suites are classified accurately); files below the project root outside `tsconfig.json` that import project files are read as evidence and type-checked by `tsuka fix` (never reported or edited); modules loaded via untyped `require()`, `@generated`, `@ts-nocheck`, stories, and mocks are handled honestly.
-- **Deterministic &amp; verified autofix.** Runs on ordered `BTreeMap`/`BTreeSet` structures for byte-identical output across threads, respects TS1016 parameter ordering and unchecked index access when `noUncheckedIndexedAccess` is off, and verifies every `tsuka fix` batch in memory with `tsrs` (bisecting out any breaking edit and refusing dirty/untracked files without `--allow-dirty`).
+tsuka runs the project through `tsrs` once to build a whole-program graph of calls, types, and normalized function bodies, then evaluates the active rules in parallel. Internal maps are ordered, so findings come out byte-identical across runs.
 
-## What it catches
+Public entry points stay out of closed-world rules. tsuka reads `package.json` exports, tsup/tsdown configs, `route.ts` handlers, and imports from sibling workspace packages or `.vue`, `.svelte`, `.astro`, and `.mdx` files. Tests and files outside `tsconfig.json` that import project code still count as callers and get type-checked by `tsuka fix`. Generated files, mocks, and stories are ignored.
 
-**22 of the 24 rules** run by default (`slop` as errors, `architecture` and `experimental` as warnings). The other two, `pass-through` and `undistinguished-error`, are `optional`: their findings are right, but most are not worth a change, so [`tsuka.toml`](#configuration) has to turn them on. Noisy rules were retired rather than shipped, and how often a finding of each rule is worth fixing is [measured](#measured-on-989k-lines-of-typescript).
+## Configuration and suppressions
 
-- **Overwide contracts &amp; dead state** — [`overwide-contract`](docs/rules/overwide-contract.md) *(autofix)* (optional or nullable params/returns never passed nullish), [`overwide-union-param`](docs/rules/overwide-union-param.md), [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)*, [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)*, [`write-only-state`](docs/rules/write-only-state.md) *(autofix)*, [`unread-data-field`](docs/rules/unread-data-field.md), [`unsupplied-option`](docs/rules/unsupplied-option.md), [`unproduced-variant`](docs/rules/unproduced-variant.md), [`speculative-generic`](docs/rules/speculative-generic.md), [`inert-config-field`](docs/rules/inert-config-field.md).
-- **Hollow layers &amp; clones** — [`semantic-clone`](docs/rules/semantic-clone.md) (identical normalized bodies with renamed locals across files), [`repeated-logic`](docs/rules/repeated-logic.md) (near-copies, code that repeats an existing helper, shared blocks), [`type-clone`](docs/rules/type-clone.md) (identical 5+ field interfaces/aliases across files), [`pass-through`](docs/rules/pass-through.md) *(autofix, off by default)* (wrappers forwarding every parameter unchanged), [`pass-through-layer`](docs/rules/pass-through-layer.md), [`fake-implementation`](docs/rules/fake-implementation.md).
-- **Errors, async, events &amp; tests** — [`undistinguished-error`](docs/rules/undistinguished-error.md) *(off by default)* (internal `Error` subclasses never distinguished in code), [`stringly-matched-error`](docs/rules/stringly-matched-error.md) (branching on project error text across `throw`/`reject` and catch helpers), [`blocking-in-async`](docs/rules/blocking-in-async.md) (sync Node/runtime I/O reached from `async` functions or event-loop callbacks), [`unpaired-event`](docs/rules/unpaired-event.md) (orphaned `Emitter<T>` and `EventEmitter` channels), [`time-in-test`](docs/rules/time-in-test.md) (tests that sleep for a fixed time and then check what happened).
-- **Module &amp; type architecture** — [`field-leak`](docs/rules/field-leak.md), [`module-cycle`](docs/rules/module-cycle.md), [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md).
-
-<details>
-<summary><b>Full rule catalog (3 <code>slop</code>, 3 <code>architecture</code>, 16 <code>experimental</code> &amp; 2 <code>optional</code> rules)</b></summary>
-
-| Rule (`slop`) | Worth fixing | Autofix | Catches |
-|---|---:|:---:|---|
-| [`semantic-clone`](docs/rules/semantic-clone.md) | 83% | — | Functions with identical normalized bodies and symbols |
-| [`overwide-contract`](docs/rules/overwide-contract.md) | 74% | Yes | Optional or nullable params/returns never passed nullish |
-| [`time-in-test`](docs/rules/time-in-test.md) | 74% | — | Tests that sleep for a fixed time and then check what happened |
-
-| Rule (`optional`, off by default) | Worth fixing | Autofix | Catches |
-|---|---:|:---:|---|
-| [`pass-through`](docs/rules/pass-through.md) | 47% | Yes | Wrappers forwarding every parameter unchanged |
-| [`undistinguished-error`](docs/rules/undistinguished-error.md) | 33% | — | Internal `Error` subclasses never distinguished in code |
-
-| Group | Rules (`architecture` &amp; `experimental`) |
-|---|---|
-| **Architecture** | [`field-leak`](docs/rules/field-leak.md) · [`module-cycle`](docs/rules/module-cycle.md) · [`single-impl-abstraction`](docs/rules/single-impl-abstraction.md) |
-| **Hollow layers &amp; clones** | [`repeated-logic`](docs/rules/repeated-logic.md) · [`type-clone`](docs/rules/type-clone.md) · [`pass-through-layer`](docs/rules/pass-through-layer.md) · [`fake-implementation`](docs/rules/fake-implementation.md) |
-| **Overwide contracts &amp; state** | [`overwide-union-param`](docs/rules/overwide-union-param.md) · [`invariant-argument`](docs/rules/invariant-argument.md) *(autofix)* · [`speculative-generic`](docs/rules/speculative-generic.md) · [`unused-contract-member`](docs/rules/unused-contract-member.md) *(autofix)* · [`write-only-state`](docs/rules/write-only-state.md) *(autofix)* · [`unread-data-field`](docs/rules/unread-data-field.md) · [`unsupplied-option`](docs/rules/unsupplied-option.md) · [`unproduced-variant`](docs/rules/unproduced-variant.md) · [`inert-config-field`](docs/rules/inert-config-field.md) |
-| **Errors, async &amp; events** | [`stringly-matched-error`](docs/rules/stringly-matched-error.md) · [`blocking-in-async`](docs/rules/blocking-in-async.md) · [`unpaired-event`](docs/rules/unpaired-event.md) |
-
-</details>
-
-## Configuration &amp; suppressions
-
-Zero configuration required. Add `tsuka.toml` in the project root when you want to pin a profile or exclude paths:
+No config file is needed. To change which rules run or exclude paths, add `tsuka.toml` in the project directory:
 
 ```toml
 profile = "slop"
 ignore = ["type-clone"]
 exclude_paths = ["src/legacy/**"]
 
-[rules.pass-through] # off by default
+[rules.pass-through]   # off by default
 enabled = true
 ```
 
-As with tsconfig `exclude`, an `exclude_paths` entry that names a directory (no wildcard in the last segment, or a trailing `/`) excludes everything below it.
-
-Suppressions always require a reason; stale ones are reported as notes and removed by `tsuka fix`:
+Inline suppressions require a reason after the colon. Bare comments are ignored with a note, and stale suppressions that no longer match a finding are noted and removed by `tsuka fix`:
 
 ```ts
 // tsuka-ignore[pass-through]: pins the store type for every component
 export const useAppDispatch = () => useDispatch<AppDispatch>();
 
-// tsuka-ignore-file[module-cycle]: intentional mutually recursive AST visitor
+// tsuka-ignore-file[module-cycle]: mutually recursive AST visitor
 ```
 
-Adopt incrementally with `--write-baseline tsuka-baseline.json` / `--baseline tsuka-baseline.json` (hashes line-free fingerprints), or upload `--format sarif` directly to GitHub Code Scanning.
+See [`docs/configuration.md`](docs/configuration.md) for the rest of the config options, baselines, and CLI flags.
 
----
+## Using with coding agents
 
-Part of the [Pfau Labs `#deslop` linters](https://github.com/orgs/PfauLabs/repositories?q=topic:deslop) — **tsuka** for TypeScript, [`korsai`](https://github.com/PfauLabs/korsai) for Rust, [`kotachi`](https://github.com/PfauLabs/kotachi) for Kotlin, and [`jakiri`](https://github.com/PfauLabs/jakiri) for Java. See [`AGENTS.md`](AGENTS.md) for development notes and invariants. Licensed under [MIT](LICENSE).
+If you use coding agents on your repo, `--format json` outputs structured findings with `evidence`, `fix`, `legit_if`, `fixable`, and a symbol-keyed `fingerprint`. Our [`deslop-linters` plugin](https://github.com/PfauLabs/linters-agent-plugins) tells agents to run `tsuka fix` first and fix structural issues instead of muting warnings:
+
+```bash
+# Claude Code
+claude plugin install deslop-linters --marketplace PfauLabs/linters-agent-plugins
+
+# Codex
+codex plugin marketplace add PfauLabs/linters-agent-plugins && codex plugin add deslop-linters@deslop-linters
+
+# Antigravity
+agy plugin install https://github.com/PfauLabs/linters-agent-plugins
+```
+
+Without the plugin, add one line to `AGENTS.md` or `CLAUDE.md`:
+
+> After TypeScript changes, run `npx @pfaulabs/tsuka check --format json` and fix what it reports (or add `// tsuka-ignore[<rule>]: <reason>` only when `legit if` holds).
+
+## Limitations and when to skip it
+
+If you maintain a small published library where most exports are public API, tsuka won't report much. Closed-world rules skip declarations reachable from `package.json`.
+
+tsuka runs alongside `tsc` and your usual per-file linter (ESLint, Oxlint, Biome) or dead-file checker (Knip). It does not check formatting, style, or unused packages.
+
+Each run checks one `tsconfig.json`. If your root config only lists project `references` and has no files of its own, run tsuka on each referenced project. Static analysis also cannot trace calls through `any`, untyped `require()`, or runtime DI containers, so tsuka either stays silent there or needs a suppression. Projects with `strictNullChecks` off skip nullability rules like `overwide-contract`.
+
+tsuka bundles a pinned [`tsrs`](https://github.com/oxc-project/tsrs) TypeScript 7 preview (`7.1.0-rc.3`) and ignores the `typescript` package in `node_modules`. Custom compiler plugins or syntax newer than that build need a newer tsuka release.
+
+## License
+
+Part of the [Pfau Labs linters](https://github.com/orgs/PfauLabs/repositories?q=topic:deslop) alongside [`korsai`](https://github.com/PfauLabs/korsai) (Rust), [`kotachi`](https://github.com/PfauLabs/kotachi) (Kotlin), and [`jakiri`](https://github.com/PfauLabs/jakiri) (Java). Notes for contributors are in [`AGENTS.md`](AGENTS.md). Licensed under [MIT](LICENSE).
