@@ -6,6 +6,8 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
 ### Added
 
 - `tsuka check --since origin/main` reports only the findings that a branch adds, also those in files that it did not touch. `--since HEAD` reports what uncommitted changes add. The JSON report has the new number `preexisting`, and the GitHub Action the input `since`.
@@ -299,7 +301,8 @@ All notable changes to `tsuka` are documented here. The format follows
 - Closed-world public-API awareness reading `package.json` entry points (`exports`, `main`, `module`, `types`, `typings`) across single packages and monorepo workspaces.
 - Prebuilt native binaries via `@onemorelint/tsuka` on npm (`npx @onemorelint/tsuka check`) and GitHub Releases for macOS (arm64, x64), Linux (x64, arm64 glibc), and Windows (x64).
 
-[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.6.2...HEAD
+[unreleased]: https://github.com/OneMoreLint/tsuka/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/OneMoreLint/tsuka/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/OneMoreLint/tsuka/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/OneMoreLint/tsuka/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/OneMoreLint/tsuka/compare/v0.5.1...v0.6.0
