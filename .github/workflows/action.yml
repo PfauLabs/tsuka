@@ -54,6 +54,13 @@ jobs:
           path: ${{ env.PROJECT }}
           only: time-in-test
 
+      - name: No new findings
+        uses: ./
+        with:
+          path: ${{ env.PROJECT }}
+          only: write-only-state
+          since: HEAD
+
       - name: An unknown rule
         id: unknown
         continue-on-error: true
