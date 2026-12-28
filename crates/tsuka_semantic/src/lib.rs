@@ -150,6 +150,7 @@ pub fn reads_file(name: &str) -> bool {
     tspath::has_ts_file_extension(name)
         || tspath::has_js_file_extension(name)
         || tspath::has_json_file_extension(name)
+        || name.ends_with(".jsonc") // a tsconfig.json may extend one
         || importers::is_unread(name)
 }
 

@@ -154,8 +154,9 @@ const NULLABLE: &str = "export declare function name(): string | null;\n";
 #[test]
 fn takes_ignored_files_as_they_are() {
     let generated = [
-        (".gitignore", "generated/\n.next/\n*.gen.ts\n"),
-        ("app/tsconfig.json", TSCONFIG),
+        (".gitignore", "generated/\n.next/\n*.gen.ts\n*.jsonc\n"),
+        ("app/tsconfig.json", r#"{ "extends": "./base.jsonc" }"#),
+        ("app/base.jsonc", TSCONFIG),
         ("app/src/directory.ts", &greeting("./generated/name")),
         ("app/src/file.ts", &greeting("./name.gen")),
         ("app/src/installed.ts", &greeting("dependency")),

@@ -102,7 +102,8 @@ impl Base {
     /// Copies the files at `from` that tsuka may read. What cannot be read is left out, as in every check.
     fn copy_code(&self, older: &Path, from: &Path, to: &Path) -> io::Result<()> {
         if from.is_dir() {
-            if is_linked_worktree(from) {
+            // The directory for temporary files may be an ignored one.
+            if to.starts_with(from) || is_linked_worktree(from) {
                 return Ok(());
             }
             for entry in fs::read_dir(from).into_iter().flatten().flatten() {
@@ -241,7 +242,7 @@ fn with_slashes(path: &Path) -> String {
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
-    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] {
         command.env_remove(name);
     }
     // Git LFS would download the older files, into the repository.
