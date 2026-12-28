@@ -6,6 +6,10 @@ All notable changes to `tsuka` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tsuka check --since origin/main` reports only the findings that a branch adds, also those in files that it did not touch. `--since HEAD` reports what uncommitted changes add. The JSON report has the new number `preexisting`, and the GitHub Action the input `since`.
+
 ## [0.6.2] - 2026-12-26
 
 ### Changed

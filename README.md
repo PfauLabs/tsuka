@@ -325,6 +325,7 @@ The GitHub Action pulls the tagged release, runs `tsuka check`, and posts findin
     # path: packages/api                      # project directory, `.` by default
     # only: overwide-contract,semantic-clone
     # ignore: type-clone
+    # since: HEAD^                            # only what a pull request adds; needs `fetch-depth: 2` in checkout
     # baseline: tsuka-baseline.json           # fail only on new findings
     # sarif: tsuka.sarif                      # upload with github/codeql-action/upload-sarif
     # fail-on-findings: false                 # annotate PR without failing the step
@@ -332,7 +333,13 @@ The GitHub Action pulls the tagged release, runs `tsuka check`, and posts findin
 
 Put shared rule settings in `tsuka.toml` so local runs and CI agree, and leave `with:` for CI-only inputs like `sarif`.
 
-On an existing codebase, record current findings once to fail CI only on new ones. Baseline entries hash the rule and declaration key instead of line numbers, so unrelated edits above a finding keep the baseline valid:
+On an existing codebase, `--since` reports only what a branch adds. tsuka checks the whole project twice, now and as it was when the branch left `origin/main`, so it also sees that a change in one file leaves code in another one unused:
+
+```bash
+tsuka check . --since origin/main
+```
+
+In a pull request, use `since: HEAD^` with `fetch-depth: 2` in `actions/checkout`. Without git history, record current findings once and hide those. Baseline entries hash the rule and declaration key instead of line numbers, so unrelated edits above a finding keep the baseline valid:
 
 ```bash
 tsuka check . --write-baseline tsuka-baseline.json

@@ -58,6 +58,9 @@ pub fn pretty(root: &Path, outcome: &Outcome, color: bool) -> String {
     if outcome.baselined > 0 {
         extras.push(format!("{} baselined", outcome.baselined));
     }
+    if outcome.preexisting > 0 {
+        extras.push(format!("{} not new since {}", outcome.preexisting, outcome.since));
+    }
     let extras = if extras.is_empty() { String::new() } else { format!(" ({})", extras.join(", ")) };
     let count = outcome.findings.len();
     if count == 0 {
@@ -111,6 +114,7 @@ struct Json<'a> {
     count: usize,
     suppressed: usize,
     baselined: usize,
+    preexisting: usize,
     findings: Vec<JsonFinding<'a>>,
     notes: Vec<JsonNote<'a>>,
 }
@@ -193,6 +197,7 @@ pub fn json(outcome: &Outcome) -> String {
         count: outcome.findings.len(),
         suppressed: outcome.suppressed,
         baselined: outcome.baselined,
+        preexisting: outcome.preexisting,
         findings,
         notes,
     };
@@ -490,7 +495,7 @@ mod tests {
         };
         let note =
             Note { at: at(3, 1, 30), message: "unused tsuka-ignore[pass-through]".into(), removable_directive: false };
-        Outcome { findings: vec![finding], suppressed: 2, baselined: 0, notes: vec![note] }
+        Outcome { findings: vec![finding], suppressed: 2, notes: vec![note], ..Outcome::default() }
     }
 
     #[test]
@@ -518,6 +523,8 @@ mod tests {
 
         let clean = Outcome { baselined: 1, ..Outcome::default() };
         assert_eq!(pretty(dir.path(), &clean, false), "tsuka: no findings (1 baselined)\n");
+        let since = Outcome { suppressed: 1, preexisting: 2, since: "main".into(), ..Outcome::default() };
+        assert_eq!(pretty(dir.path(), &since, false), "tsuka: no findings (1 suppressed, 2 not new since main)\n");
     }
 
     #[test]
@@ -526,6 +533,7 @@ mod tests {
         assert_eq!(report["schema_version"], 1);
         assert_eq!(report["count"], 1);
         assert_eq!(report["suppressed"], 2);
+        assert_eq!(report["preexisting"], 0);
         let finding = &report["findings"][0];
         assert_eq!(finding["severity"], "warning");
         assert_eq!(finding["profile"], "experimental");

@@ -2,6 +2,7 @@
 
 mod baseline;
 mod config;
+mod since;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -11,7 +12,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: tsuka check [<project>] [--format text|json|sarif] [--color auto|always|never]
                    [--profile <profile>] [--only <rule>,...] [--ignore <rule>,...]
-                   [--baseline <file>] [--write-baseline <file>]
+                   [--since <revision>] [--baseline <file>] [--write-baseline <file>]
        tsuka fix [<project>] [--dry-run] [--allow-dirty]
                  [--profile <profile>] [--only <rule>,...] [--ignore <rule>,...]
                  [--baseline <file>]
@@ -63,6 +64,7 @@ struct CheckCommand {
     selection: config::Selection,
     baseline: Option<PathBuf>,
     write_baseline: Option<PathBuf>,
+    since: Option<String>,
 }
 
 #[derive(Debug)]
@@ -116,6 +118,8 @@ fn load_options(root: &Path, selection: &config::Selection) -> Result<tsuka::Opt
 fn run_check(command: &CheckCommand) -> Result<ExitCode, String> {
     let root = command.root.as_deref().unwrap_or(Path::new("."));
     let options = load_options(root, &command.selection)?;
+    // Before the check: a wrong revision should not take a whole check to notice.
+    let base = command.since.as_deref().map(|revision| since::Base::find(root, revision)).transpose()?;
     let mut outcome = tsuka::check(root, &options).map_err(|error| error.to_string())?;
     if let Some(path) = &command.write_baseline {
         baseline::write(path, &outcome.findings)?;
@@ -126,6 +130,10 @@ fn run_check(command: &CheckCommand) -> Result<ExitCode, String> {
     }
     if let Some(path) = &command.baseline {
         outcome.hide_baselined(&baseline::read(path)?);
+    }
+    if let Some(base) = base.filter(|_| !outcome.findings.is_empty()) {
+        let known = base.fingerprints(root, &options).map_err(|error| format!("--since {}: {error}", base.revision))?;
+        outcome.hide_preexisting(&known, base.revision);
     }
     let output = match command.format {
         Format::Text => tsuka::report::pretty(root, &outcome, command.color.enabled()),
@@ -178,6 +186,8 @@ fn help() -> String {
             those that introduce no TypeScript errors, and counts what is left.
             --dry-run      report what would change without modifying files
             --allow-dirty  run even when git has uncommitted changes or does not track <project>
+since:      --since <revision> reports only what is new since the branch left <revision>, such
+            as origin/main; HEAD is the last commit
 config:     {} in <project> (profile, only, ignore, exclude_paths, [rules.<rule>] enabled = true|false)
 suppress:   // tsuka-ignore[<rule>]: <reason>       (this line after code, or the next line of code)
             // tsuka-ignore-file[<rule>]: <reason>  (the whole file)
@@ -214,6 +224,7 @@ fn parse_check(args: &mut impl Iterator<Item = OsString>) -> Result<Command, Str
     let mut format = Format::Text;
     let mut color = Color::Auto;
     let mut write_baseline = None;
+    let mut since = None;
     let Some(common) = parse_flags(args, |flag, inline, rest| {
         match flag {
             "--format" => {
@@ -233,6 +244,12 @@ fn parse_check(args: &mut impl Iterator<Item = OsString>) -> Result<Command, Str
                 };
             }
             "--write-baseline" => write_baseline = Some(take_path(flag, inline, rest)?),
+            "--since" => {
+                since = Some(take_string(flag, inline, rest)?);
+                if since.as_deref() == Some("") {
+                    return Err("`--since` needs a value".to_owned());
+                }
+            }
             _ => return Err(format!("unknown option `{flag}`")),
         }
         Ok(())
@@ -240,6 +257,9 @@ fn parse_check(args: &mut impl Iterator<Item = OsString>) -> Result<Command, Str
     else {
         return Ok(Command::Help);
     };
+    if since.is_some() && write_baseline.is_some() {
+        return Err("`--since` hides findings, and `--write-baseline` records all of them; use one".to_owned());
+    }
     Ok(Command::Check(CheckCommand {
         root: common.root,
         format,
@@ -247,6 +267,7 @@ fn parse_check(args: &mut impl Iterator<Item = OsString>) -> Result<Command, Str
         selection: common.selection,
         baseline: common.baseline,
         write_baseline,
+        since,
     }))
 }
 
@@ -402,6 +423,9 @@ mod tests {
             (&["check", "--dry-run"], "unknown option `--dry-run`"),
             (&["fix", "--format=json"], "unknown option `--format`"),
             (&["check", "a", "b"], "unexpected argument `b`"),
+            (&["check", "--since="], "`--since` needs a value"),
+            (&["check", "--since", "main", "--write-baseline", "b.json"], "`--since` hides findings"),
+            (&["fix", "--since", "main"], "unknown option `--since`"),
         ] {
             let err = parse(os_args(args)).unwrap_err();
             assert!(err.contains(expected), "{args:?}: {err}");

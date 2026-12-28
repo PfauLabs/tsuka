@@ -145,6 +145,14 @@ pub fn diagnose(
     run_on_worker(|| diagnose_here(root, options, overlay))
 }
 
+/// Whether a check may read a file of this name: code, or a file that code imports from.
+pub fn reads_file(name: &str) -> bool {
+    tspath::has_ts_file_extension(name)
+        || tspath::has_js_file_extension(name)
+        || tspath::has_json_file_extension(name)
+        || importers::is_unread(name)
+}
+
 fn run_on_worker<T: Send>(job: impl FnOnce() -> Result<T, Error> + Send) -> Result<T, Error> {
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
