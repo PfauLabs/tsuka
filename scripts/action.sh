@@ -50,6 +50,7 @@ flags=(--color never)
 [ -z "$INPUT_ONLY" ] || flags+=(--only "$INPUT_ONLY")
 [ -z "$INPUT_IGNORE" ] || flags+=(--ignore "$INPUT_IGNORE")
 [ -z "$INPUT_BASELINE" ] || flags+=(--baseline "$INPUT_BASELINE")
+[ -z "$INPUT_SINCE" ] || flags+=(--since "$INPUT_SINCE")
 check() {
     "$dir/tsuka" check "${flags[@]}" "$@" -- "$INPUT_PATH"
 }

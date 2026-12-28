@@ -141,18 +141,31 @@ pub struct Outcome {
     pub findings: Vec<Finding>,
     pub suppressed: usize,
     pub baselined: usize,
+    /// The findings that `--since` hides, and its revision.
+    pub preexisting: usize,
+    pub since: String,
     pub notes: Vec<Note>,
 }
 
 impl Outcome {
     /// Drops the findings whose fingerprints are in `accepted` and records how many were hidden.
     pub fn hide_baselined(&mut self, accepted: &BTreeSet<String>) {
-        if accepted.is_empty() {
-            return;
+        self.baselined += self.hide(accepted);
+    }
+
+    /// Drops the findings that the project had at the git revision `since`, by their fingerprints, and records how many.
+    pub fn hide_preexisting(&mut self, known: &BTreeSet<String>, since: String) {
+        self.preexisting += self.hide(known);
+        self.since = since;
+    }
+
+    fn hide(&mut self, known: &BTreeSet<String>) -> usize {
+        if known.is_empty() {
+            return 0;
         }
         let before = self.findings.len();
-        self.findings.retain(|finding| !accepted.contains(&finding.fingerprint()));
-        self.baselined += before - self.findings.len();
+        self.findings.retain(|finding| !known.contains(&finding.fingerprint()));
+        before - self.findings.len()
     }
 }
 

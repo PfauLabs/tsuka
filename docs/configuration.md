@@ -49,9 +49,38 @@ Placement rules:
 - Trailing on a code line, or inline as `/* tsuka-ignore[rule]: reason */ code();`: covers that line.
 - Multiple rules can share one comment: `// tsuka-ignore[rule-a, rule-b]: <reason>`.
 
+## Only new findings
+
+`--since` leaves out the findings that the project had before a branch or a change:
+
+```bash
+tsuka check . --since origin/main   # what this branch adds
+tsuka check . --since HEAD          # what the uncommitted changes add
+```
+
+tsuka checks the whole project a second time as it was, in a temporary directory, and hides the findings of that run. A comparison of changed lines would miss code that a change somewhere else leaves unused. If the first run finds nothing, there is no second one.
+
+- The older state is the commit where `HEAD` left the history of the revision, so later commits on `origin/main` do not matter.
+- Both runs use the `tsuka.toml` of today. Turning a rule on brings no old findings.
+- A finding is known by the rule and the names of the code, as in a baseline. Renaming or moving the code makes it new.
+- Files that git ignores, such as `node_modules` and generated types, are taken as they are today. Packages of the same workspace are taken as they were. After a change of dependencies, the types of the older code may differ from what they were, and with them a few findings.
+- Installed packages are linked, never copied or written to. On Windows, where symbolic links need administrator rights or developer mode, tsuka makes junctions.
+
+In GitHub Actions, `actions/checkout` fetches a single commit. For a pull request, two are enough:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 2
+- run: npm ci
+- uses: PfauLabs/tsuka@vX.Y.Z
+  with:
+    since: HEAD^
+```
+
 ## Baselines
 
-On an existing codebase, record current findings once so CI only fails on new ones:
+A baseline does the same with a file in place of the git history. Record current findings once so CI only fails on new ones:
 
 ```bash
 tsuka check . --write-baseline tsuka-baseline.json
@@ -65,7 +94,7 @@ tsuka check . --baseline tsuka-baseline.json
 ```text
 tsuka check [<project>] [--format text|json|sarif] [--color auto|always|never]
             [--profile <profile>] [--only <rule>,...] [--ignore <rule>,...]
-            [--baseline <file>] [--write-baseline <file>]
+            [--since <revision>] [--baseline <file>] [--write-baseline <file>]
 tsuka fix [<project>] [--dry-run] [--allow-dirty]
           [--profile <profile>] [--only <rule>,...] [--ignore <rule>,...]
           [--baseline <file>]
@@ -79,6 +108,7 @@ Common invocations:
 ```bash
 tsuka check path/to/pkg --only overwide-contract,semantic-clone
 tsuka check . --ignore type-clone,module-cycle
+tsuka check . --since origin/main
 tsuka check . --format json
 tsuka check . --format sarif > tsuka.sarif
 tsuka check . --color always            # auto (default, respects NO_COLOR), always, never

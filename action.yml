@@ -17,6 +17,8 @@ inputs:
     description: Comma-separated rules to leave out
   baseline:
     description: Baseline file with findings to accept, relative to the repository root
+  since:
+    description: "Report only what is new since the branch left this git revision; HEAD^ for a pull request, with fetch-depth: 2 in actions/checkout"
   sarif:
     description: Also write the findings to this SARIF file, relative to the repository root, for code scanning
   fail-on-findings:
@@ -34,5 +36,6 @@ runs:
         INPUT_ONLY: ${{ inputs.only }}
         INPUT_IGNORE: ${{ inputs.ignore }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SINCE: ${{ inputs.since }}
         INPUT_SARIF: ${{ inputs.sarif }}
         INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
